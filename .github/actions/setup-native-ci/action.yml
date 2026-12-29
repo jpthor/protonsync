@@ -1,0 +1,68 @@
+name: Setup native CI
+description: Restore Blood, Go, C, and npm caches and install the pinned Blood toolchain.
+inputs:
+  arch:
+    required: true
+  sha:
+    required: true
+  runner-temp:
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v6
+      with:
+        go-version-file: proton/crypto/go.mod
+        cache-dependency-path: proton/crypto/go.sum
+    - uses: actions/cache@v4
+      with:
+        path: ${{ inputs.runner-temp }}/blood-dist
+        key: blood-bin-v0.0.22-${{ inputs.arch }}-${{ inputs.sha }}
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cache/blood
+          ~/.local/state/blood
+        key: blood-cache-v0.0.22-${{ inputs.arch }}-${{ github.sha }}
+        restore-keys: |
+          blood-cache-v0.0.22-${{ inputs.arch }}-
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: go-cache-${{ inputs.arch }}-${{ hashFiles('proton/crypto/go.mod', 'proton/crypto/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          go-cache-${{ inputs.arch }}-${{ hashFiles('proton/crypto/go.mod', 'proton/crypto/go.sum') }}-
+          go-cache-${{ inputs.arch }}-
+    - uses: actions/cache@v4
+      with:
+        path: ~/.ccache
+        key: ccache-${{ inputs.arch }}-${{ github.sha }}
+        restore-keys: |
+          ccache-${{ inputs.arch }}-
+    - uses: actions/cache@v4
+      with:
+        path: ~/.npm
+        key: npm-cache-${{ inputs.arch }}-${{ hashFiles('native/portal/package-lock.json') }}
+        restore-keys: |
+          npm-cache-${{ inputs.arch }}-
+    - name: Install pinned Blood and build dependencies
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y openssl sqlite3 time jq libssl-dev clang-18 libclang-rt-18-dev gnupg tzdata build-essential ccache
+        mkdir -p "${{ inputs.runner-temp }}/blood" "${{ inputs.runner-temp }}/blood-dist"
+        tarball="${{ inputs.runner-temp }}/blood-dist/blood-0.0.22-linux-${{ inputs.arch }}.tar.gz"
+        if [[ ! -f $tarball ]]; then
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-${{ inputs.arch }}.tar.gz -o "$tarball"
+        fi
+        echo "${{ inputs.sha }}  $tarball" | sha256sum --check
+        tar -xzf "$tarball" -C "${{ inputs.runner-temp }}/blood"
+        echo "${{ inputs.runner-temp }}/blood" >> "$GITHUB_PATH"
+        ccache --set-config=cache_dir="$HOME/.ccache"
+        ccache --set-config=max_size=1G
+        echo "/usr/lib/ccache" >> "$GITHUB_PATH"
+        echo "CC=ccache cc" >> "$GITHUB_ENV"
+        echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+        echo "PROTONSYNC_BUILD_JOBS=2" >> "$GITHUB_ENV"
