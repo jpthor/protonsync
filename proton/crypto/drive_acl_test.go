@@ -51,6 +51,11 @@ func startDriveFixture(t *testing.T, scope record, prepare ...func(string)) (str
 	}
 	cmd := exec.Command(bin)
 	cmd.Env = []string{"PROTONSYNC_AUTH_DIR=" + dir, "PROTONSYNC_MOCK_DIR=" + dir, "VM_EVENT_CAPTURE=1", "VM_CLEANUP_CAPTURE=1", "VM_MAIL_CAPTURE=1", "VM_FILTER_CAPTURE=1", "VM_MAIL_PAGES=1", "VM_LABEL_CAPTURE=1", "VM_BULK=1"}
+	for _, key := range []string{"VM_CONTACT_SCAN_NS", "VM_EXPORT_DELAY_MS", "VM_BULK_CAPTURE"} {
+		if value := os.Getenv(key); value != "" {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

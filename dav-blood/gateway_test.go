@@ -916,3 +916,124 @@ func TestStandaloneDAV(t *testing.T) {
 	probe("first", host, 401)
 	probe("second", host, 207)
 }
+
+func TestContactScanTimeoutHealth(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
+	if bin == "" {
+		t.Skip("set PROTONSYNC_DAV_BLOOD_BIN")
+	}
+	if !filepath.IsAbs(bin) || os.Geteuid() == 0 {
+		t.Fatal("requires absolute binary and unprivileged account")
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := os.MkdirTemp("/tmp", "dav-scan-")
+	must(err)
+	defer os.RemoveAll(dir)
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("guest:"+rand.Text()+rand.Text()))
+	account, base := digest("owner"), digest("base")
+	key := digest("fixture")
+	path := filepath.Join(dir, "socket")
+	const card = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person\r\nFN:Fixture Contact\r\nEND:VCARD\r\n"
+	config := map[string]any{
+		"uid": os.Geteuid(), "socket": path, "address": "mock@example.invalid", "token": key,
+		"account_identity": account, "calendar_identity": base,
+		"start": "20261224T000000Z", "end": "20261225T000000Z",
+		"devices": []map[string]any{{"authorization_sha256": digest(auth), "scope": "contacts"}},
+	}
+	raw, err := json.Marshal(config)
+	must(err)
+	must(os.WriteFile(filepath.Join(dir, "config.json"), raw, 0600))
+	server, err := net.Listen("unix", path)
+	must(err)
+	defer server.Close()
+	var ready atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, e := server.Accept()
+			if e != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				conn.SetDeadline(time.Now().Add(2 * time.Second))
+				var frame []any
+				if json.NewDecoder(conn).Decode(&frame) != nil || len(frame) != 3 || frame[0] != key {
+					t.Error("unexpected fixture request")
+					return
+				}
+				resp := map[string]any{"account_identity": account}
+				switch frame[1] {
+				case "check_contact_account":
+					resp["matches"] = true
+				case "contact_snapshot":
+					if !ready.Load() {
+						resp = map[string]any{"contact_error": "ReadTimeout", "page": 9, "pages": 23}
+						break
+					}
+					resp["cards"] = []string{card}
+				case "list_calendars":
+					resp["identities"] = map[string]any{"default": base}
+				default:
+					resp = nil
+				}
+				json.NewEncoder(conn).Encode(resp)
+			}(conn)
+		}
+	}()
+	cmd := exec.Command(bin, "serve")
+	cmd.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir}
+	out, err := cmd.StdoutPipe()
+	must(err)
+	must(cmd.Start())
+	defer func() { cmd.Process.Kill(); cmd.Wait(); server.Close(); <-done }()
+	line, err := bufio.NewReader(out).ReadString('\n')
+	must(err)
+	port, err := strconv.ParseUint(strings.TrimSpace(line), 10, 16)
+	must(err)
+	origin := fmt.Sprintf("http://127.0.0.1:%d", port)
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	syncContacts := func(status int) {
+		t.Helper()
+		req, e := http.NewRequest("REPORT", origin+"/protonsync/contacts/", strings.NewReader(`<sync-collection xmlns="DAV:"><sync-token/><sync-level>1</sync-level><prop><getetag/></prop></sync-collection>`))
+		must(e)
+		req.Header.Set("Authorization", auth)
+		resp, e := client.Do(req)
+		must(e)
+		resp.Body.Close()
+		if resp.StatusCode != status {
+			t.Fatalf("contacts sync got %d want %d", resp.StatusCode, status)
+		}
+	}
+	syncContacts(503)
+	health, err := os.ReadFile(filepath.Join(dir, "health.json"))
+	must(err)
+	var metrics struct {
+		Collections map[string]struct {
+			Phase, Error string
+			Step         int
+			Records      int
+		}
+	}
+	must(json.Unmarshal(health, &metrics))
+	status := metrics.Collections["contacts"]
+	if status.Phase != "retrying" || status.Error != "timeout" || status.Step != 9 || status.Records != 0 {
+		t.Fatal("timeout progress missing from health", string(health))
+	}
+	ready.Store(true)
+	syncContacts(207)
+	health, err = os.ReadFile(filepath.Join(dir, "health.json"))
+	must(err)
+	must(json.Unmarshal(health, &metrics))
+	status = metrics.Collections["contacts"]
+	if status.Phase != "ready" || status.Records != 1 || status.Error != "" {
+		t.Fatal("contacts never reached ready after resume", string(health))
+	}
+}

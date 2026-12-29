@@ -44,6 +44,27 @@ fn contact_failure(raw:str,writing:bool) -> str {
     response("503 Service Unavailable","Retry-After: 30\r\n","",false)
 }
 
+fn contact_scan_fault(raw:str) -> (str,u64) {
+    if raw.len()>512 {return ("inventory",0)}
+    let doc=std.json.Doc.parse(raw) ?? return ("inventory",0)
+    if doc.is_empty() || !doc.root().is_object() {return ("inventory",0)}
+    let row=doc.root()
+    let kind=field(row,"contact_error")
+    if kind=="ReadTimeout" {
+        let page=0u64
+        if row.get("page") is .Some(value) {page=value.as_u64() ?? 0}
+        return ("timeout",page)
+    }
+    if kind=="APIError" {
+        let http=0u64
+        if row.get("http") is .Some(code) {http=code.as_u64() ?? 0}
+        if http==429 {return ("rate-limit",0)}
+        if http>=500 && http<=599 {return ("http-$http",0)}
+    }
+    if kind=="ConnectionError" {return ("connector",0)}
+    ("inventory",0)
+}
+
 priv fn submission_reply(raw: str, creating: bool) -> str {
     let uncertain = error_reply("502 Bad Gateway")
     let failure=contact_failure(raw,true)
@@ -77,6 +98,9 @@ test "DAV contact failures expose only bounded retry signals and never acknowled
     assert submission_reply(r#"{"contact_error":"APIError","http":412}"#,false).starts_with("HTTP/1.1 412 ")
     assert submission_reply(r#"{"contact_error":"APIError","http":422}"#,false).starts_with("HTTP/1.1 422 ")
     assert submission_reply(r#"{"contact_error":"ReadTimeout"}"#,false).contains("Retry-After: 30\r\n")
+    let timed=contact_scan_fault(r#"{"contact_error":"ReadTimeout","page":9,"pages":23}"#)
+    assert timed.0=="timeout" && timed.1==9
+    assert contact_scan_fault("{}").0=="inventory"
     assert submission_reply(r#"{"accepted":true,"contact_error":"ReadTimeout"}"#,true).starts_with("HTTP/1.1 502 ")
 }
 

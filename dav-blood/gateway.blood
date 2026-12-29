@@ -106,7 +106,7 @@ priv fn load_cards(doc:std.json.Doc,identity:str,mut snapshot:Store) -> bool {
     true
 }
 
-priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store, mut failure:str,mut validation:ReportValidation) -> bool needs { std.os.Libc } {
+priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store, mut failure:str,mut validation:ReportValidation,mut health:CollectionHealth) -> bool needs { std.os.Libc } {
     if card {
         let conditional=if validation.sent!="" {",\"report_lease\":\"${validation.sent}\""} else {""}
         let args = "{\"address\":${std.json.encode(cfg.address)},\"account_identity\":\"${cfg.account_identity}\"$conditional}"
@@ -115,7 +115,10 @@ priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store
         // Transport errors and failed snapshots must never trigger a retry.
         if raw=="null" && validation.sent!="" {return false}
         if raw != "null" {
-            let doc=std.json.Doc.parse(raw) ?? return false
+            let doc=std.json.Doc.parse(raw) ?? {
+                health.error="inventory"
+                return false
+            }
             if !doc.is_empty() && doc.root().get("unchanged").is_some() {
                 validation.hit=confirmed_report(doc,cfg.account_identity,validation.sent)
                 return validation.hit
@@ -127,8 +130,12 @@ priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store
             }
             let reply=contact_failure(raw,false)
             if reply!="" {failure=move reply}
+            let fault=contact_scan_fault(raw)
+            health.error=fault.0.clone()
+            health.step=fault.1
             return false
         }
+        health.error="inventory"
     }
     if !pinned(conn, cfg, card) { return false }
     let handles: Vec<str> = []
@@ -338,7 +345,7 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     let query=report_key(req,raw,body)
     let validation=ReportValidation {}
     if report_matches(work.prior,query,started) {validation.sent=work.prior.lease.clone()}
-    if !inventory(conn,cfg,card,mut snapshot,mut unavailable,mut validation) {return unavailable}
+    if !inventory(conn,cfg,card,mut snapshot,mut unavailable,mut validation,mut work.health) {return unavailable}
     // Fail closed if the owner revoked the device or replaced the
     // configuration during a multi-call inventory.
     let current = private_config(work.dir) ?? return unavailable
