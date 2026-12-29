@@ -24,13 +24,31 @@ priv fn join_snapshot(s:JoinState) -> str {
 }
 
 priv fn join_transient(res:HttpReply) -> bool {
-    res.timed_out || res.status==0 || res.status==429 || res.status>=500
+    res.timed_out || res.status==0
+}
+
+priv fn join_safe_http(res:HttpReply) -> u64 {
+    if res.status>=100 && res.status<=599 {res.status} else {0}
+}
+
+priv fn join_safe_code(res:HttpReply) -> u64 {
+    let code=login_code(res)
+    if code>=1000000 {0} else {code}
+}
+
+priv fn join_note_failure(mut s:JoinState,res:HttpReply,stage:str) needs {std.sys.Stdio} {
+    if successful(res) || login_code(res)==9001 {return}
+    s.http_status=join_safe_http(res)
+    s.proton_code=join_safe_code(res)
+    s.fail_reason=if s.step=="verify" || s.challenge!="" {"verify"} else {"proof"}
+    let step=s.step.clone()
+    std.sys.Stdio.eprintln("web-join upstream failure step=$step stage=$stage http=${s.http_status} code=${s.proton_code}")
 }
 
 priv fn verify_page(mut s:JoinState,res:HttpReply,stage:str) -> str {
     if login_code(res)!=9001 {
         // Stay on verify only while Proton still requires the check, or the
-        // attempt failed for a transient network/timeout/5xx reason.
+        // attempt failed for a transient network or timeout reason.
         if s.url!="" && join_transient(res) && (s.step=="verify" || stage==s.retry) {return join_retry_verify(s)}
         return ""
     }
@@ -73,9 +91,10 @@ priv fn verify_page(mut s:JoinState,res:HttpReply,stage:str) -> str {
     "{\"step\":\"verify\",\"url\":${quoted(url)}}"
 }
 
-priv fn join_proof(mut s:JoinState,res:HttpReply) -> str {
+priv fn join_proof(mut s:JoinState,res:HttpReply) -> str needs {std.sys.Stdio} {
     if !successful(res) {
         let page=verify_page(mut s,res,"proof")
+        if login_code(res)!=9001 {join_note_failure(mut s,res,"proof")}
         if page!="" {return page}
         return ""
     }
@@ -99,9 +118,10 @@ priv fn join_proof(mut s:JoinState,res:HttpReply) -> str {
     "{\"step\":\"confirm\",\"proof\":${quoted(proof)},\"second\":${s.second}}"
 }
 
-priv fn join_salts(mut s:JoinState,salts:HttpReply) -> str needs {ProtonCurl} {
+priv fn join_salts(mut s:JoinState,salts:HttpReply) -> str needs {ProtonCurl,std.sys.Stdio} {
     if !successful(salts) {
         let page=verify_page(mut s,salts,"salts")
+        if login_code(salts)!=9001 {join_note_failure(mut s,salts,"salts")}
         if page!="" {return page}
         return ""
     }
@@ -122,9 +142,10 @@ priv fn join_salts(mut s:JoinState,salts:HttpReply) -> str needs {ProtonCurl} {
     "{\"step\":\"unlock\",\"mode\":${s.mode},\"salt\":${quoted(salt)}}"
 }
 
-priv fn join_identity(mut s:JoinState,res:HttpReply) -> str needs {ProtonCurl} {
+priv fn join_identity(mut s:JoinState,res:HttpReply) -> str needs {ProtonCurl,std.sys.Stdio} {
     if !successful(res) {
         let page=verify_page(mut s,res,"identity")
+        if login_code(res)!=9001 {join_note_failure(mut s,res,"identity")}
         if page!="" {return page}
         return ""
     }
@@ -145,7 +166,7 @@ priv fn join_identity(mut s:JoinState,res:HttpReply) -> str needs {ProtonCurl} {
 }
 
 fn join_step(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
-    needs {std.os.Libc,std.sys.Random,std.sys.Clock,PrivateOwner,Vault,ProtonCurl} {
+    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Stdio,PrivateOwner,Vault,ProtonCurl} {
     if s.step=="proof" && owner_fields(req,["action","ticket","nonce","client","proof"]) {
         let client=provider_string(req,"client")
         let answer=provider_string(req,"proof")

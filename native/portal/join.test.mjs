@@ -5,7 +5,7 @@ import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
     JOIN_MESSAGES, STORE_KEY, createJoinSession, liveNonce, loadJoinState,
-    noticeForBegin, persistPayload, requestBody
+    noticeForBegin, noticeForRetry, persistPayload, requestBody
 } from './join-flow.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)));
@@ -131,12 +131,47 @@ test('join.js wires the recovery helpers and never persists a null nonce', () =>
     assert.match(js, /requestBody\(action, ticket, nonce, fields\)/);
     assert.match(js, /loadJoinState\(location\.hash, sessionStorage\)/);
     assert.match(js, /noticeForBegin\(r\)/);
+    assert.match(js, /noticeForRetry\(r\)/);
     assert.match(js, /nonce = undefined/);
     assert.equal(js.includes('nonce = null'), false);
     assert.equal(js.includes('ticket = nonce = null'), false);
     assert.equal(js.includes('JSON.stringify({action, ticket, nonce'), false);
     assert.equal(flow.includes('nonce: null'), false);
     assert.match(js, /JOIN_MESSAGES|noticeForBegin/);
+});
+
+test('auth retry codes render specific sanitized messages', () => {
+    assert.equal(
+        noticeForRetry({step: 'begin', retry: true, reason: 'verify', http_status: 422, proton_code: 8002}),
+        'Incorrect Proton password (code 8002). Confirm the address and try your Proton login password again.'
+    );
+    assert.equal(
+        noticeForRetry({step: 'begin', retry: true, reason: 'verify', http_status: 422, proton_code: 10001}),
+        'Proton\'s sign-in session expired while verifying (code 10001). Confirm the address to try again.'
+    );
+    assert.equal(
+        noticeForRetry({step: 'begin', retry: true, reason: 'verify', http_status: 422, proton_code: 2001}),
+        'Proton\'s sign-in session expired while verifying (code 2001). Confirm the address to try again.'
+    );
+    assert.equal(
+        noticeForRetry({step: 'begin', retry: true, reason: 'verify', http_status: 422, proton_code: 12087}),
+        'Proton did not accept the verification token (code 12087). Start again and open the fresh verification link.'
+    );
+    assert.equal(
+        noticeForRetry({step: 'begin', retry: true, reason: 'verify', http_status: 429, proton_code: 429}),
+        'Proton rate-limited sign-in attempts (HTTP 429). Wait a minute and try again.'
+    );
+    assert.equal(
+        noticeForRetry({step: 'begin', retry: true, reason: 'proof', http_status: 500, proton_code: 5003}),
+        'Sign-in could not continue (Proton code 5003 / HTTP 500). Confirm the invited address to start again.'
+    );
+    assert.equal(noticeForRetry({step: 'begin', retry: true, reason: 'verify'}), JOIN_MESSAGES.verify);
+    assert.equal(noticeForRetry({step: 'begin', retry: true}), JOIN_MESSAGES.proof);
+    const session = createJoinSession({ticket: TICKET, nonce: NONCE});
+    const shown = session.advance({step: 'begin', retry: true, reason: 'verify', http_status: 422, proton_code: 8002});
+    assert.equal(shown.notice, 'Incorrect Proton password (code 8002). Confirm the address and try your Proton login password again.');
+    assert.equal(JSON.stringify(shown).includes(ADDRESS), false);
+    assert.equal(noticeForRetry({step: 'proof'}), null);
 });
 
 console.log(passed + ' enrollment join checks passed.');

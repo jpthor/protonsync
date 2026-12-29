@@ -5,7 +5,7 @@ import { Api } from '@protontech/crypto/proxy/endpoint/api.ts';
 import { getSrp, computeKeyPassword } from '@protontech/crypto/srp';
 import { createHumanVerify } from './human-verify.js';
 import {
-    JOIN_MESSAGES, dropStore, liveNonce, loadJoinState, noticeForBegin, persistPayload, requestBody, writeStore
+    JOIN_MESSAGES, dropStore, liveNonce, loadJoinState, noticeForBegin, noticeForRetry, persistPayload, requestBody, writeStore
 } from './join-flow.js';
 
 const el = id => document.getElementById(id);
@@ -229,7 +229,7 @@ async function advance(r) {
         persist();
         el('begin').hidden = false;
         show('welcome', 'Try again');
-        notice(r.reason==='verify' ? 'Sign-in could not continue. Confirm the invited address to start again.' : friendly.proof);
+        notice(noticeForRetry(r) || friendly.proof);
         return;
     }
     switch(r.step) {

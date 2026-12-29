@@ -38,6 +38,9 @@ grep -Fq "send('resume')" "$js"
 grep -Fq 'requestBody(action, ticket, nonce, fields)' "$js"
 grep -Fq 'loadJoinState(location.hash, sessionStorage)' "$js"
 grep -Fq 'noticeForBegin' "$js"
+grep -Fq 'noticeForRetry' "$js"
+grep -Fq 'Incorrect Proton password (code 8002)' "$flow"
+grep -Fq 'Proton rate-limited sign-in attempts (HTTP 429)' "$flow"
 grep -Fq 'nonce = undefined' "$js"
 if grep -Fq 'nonce = null' "$js" || grep -Fq 'ticket = nonce = null' "$js"; then
     echo 'Enrollment recovery must reset nonce to undefined, never null.' >&2

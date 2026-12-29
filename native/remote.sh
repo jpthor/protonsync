@@ -168,6 +168,8 @@ RemoveOnStop=yes
 [Install]
 WantedBy=sockets.target
 UNIT
+        local join_err=null
+        [[ $role == join ]] && join_err=journal
         cat > "$units/$name.service" <<UNIT
 [Unit]
 Requires=psr-config.service
@@ -181,7 +183,7 @@ Slice=protonsyncremote.slice
 Environment=HOME=$home XDG_RUNTIME_DIR=/run/user/$uid PROTONSYNC_AUTH_DIR=$home/.local/share/protonsync-auth
 EnvironmentFile=/run/protonsync-remote/worker.env
 StandardOutput=null
-StandardError=null
+StandardError=$join_err
 NoNewPrivileges=yes
 UMask=0077
 LimitCORE=0
