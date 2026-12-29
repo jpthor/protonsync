@@ -403,6 +403,7 @@ struct ScanWork {
     raw:str,dir:str,epoch:u64,card:bool,alias:str,writing:bool,event_write:bool,
     published:Option<CollectionCache>=.None,
     prior_cache:Option<CollectionCache>=.None,
+    submitted:bool=false,
 }
 struct Pending { tenant:u64=0, job:Option<ScanWork> = .None }
 
@@ -491,6 +492,7 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
             let .Some(meta)=parsed else {return error_reply("400 Bad Request")}
             if !client_name(mut history,snapshot,parent,req.path,meta.uid) {return error_reply("409 Conflict")}
         }
+        work.submitted=true
         let reply=if event_write {submit_event(conn,cfg,snapshot,req,body,work.dir,raw)}
             else {submit_contact(conn,cfg,snapshot,req,body,work.dir,raw)}
         if creating && reply.starts_with("HTTP/1.1 201 ") &&

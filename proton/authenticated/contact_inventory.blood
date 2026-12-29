@@ -87,16 +87,6 @@ priv fn save_scan(mut a:Account,generation:str,ids:Vec<str>,revisions:Map<str,st
     a.contact_cache.report_lease=""
 }
 
-priv fn save_index(mut a:Account,generation:str,ids:Vec<str>,freshness:Map<str,str>,page:u64,total:u64) {
-    a.contact_cache.scan_generation=generation.clone()
-    a.contact_cache.scan_ids=ids.clone()
-    a.contact_cache.scan_revisions=freshness.clone()
-    a.contact_cache.scan_index_page=page
-    a.contact_cache.scan_total=total
-    a.contact_cache.scan_until=std.perf.now_ns()+600000000000
-    a.contact_cache.report_lease=""
-}
-
 priv fn keep_scan(mut a:Account,generation:str,ids:Vec<str>,revisions:Map<str,str>,exported:Map<str,str>,page:u64,total:u64,bulk_size:u64,pages:u64) {
     save_scan(mut a,generation,ids,revisions,exported,page,total,bulk_size)
     a.fetch_error=scan_timeout(scan_step(page,pages),pages)
@@ -155,15 +145,11 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
     let index_start=0u64
     for page in index_start..9 {
         if std.perf.now_ns()>=deadline {
-            if !writing {
-                save_index(mut a,generation,cards.ids.clone(),a.contact_cache.scan_revisions.clone(),page,total)
-                a.fetch_error=scan_timeout(page+1,9)
-            }
+            if !writing {a.fetch_error=scan_timeout(page+1,9)}
             return .None
         }
         let list=obj(fetch(mut a,"/contacts/v4/contacts?Page=$page&PageSize=500"))
         if list.is_empty() {
-            if !writing && cards.ids.len()>0 {save_index(mut a,generation,cards.ids.clone(),a.contact_cache.scan_revisions.clone(),page,total)}
             return .None
         }
         let .Some(rows)=list.root().get("Contacts") else {return .None}
@@ -246,12 +232,6 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
         }
         let key=revisions.get(id) ?? ""
         let body=exported.get(id) ?? ""
-        let before=prior_freshness.lookup(id) ?? ""
-        let current=freshness.lookup(id) ?? ""
-        if before!="" && current!="" && before!=current {
-            body=""
-            let _=exported.remove(id)
-        }
         if !bulk && key!="" {
             body=cached_card(a.contact_cache,key,std.perf.now_ns())
             if body!="" {reused=true}
