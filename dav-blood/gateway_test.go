@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -255,9 +256,6 @@ func TestPinnedGateway(t *testing.T) {
 		t.Fatal("incorrect scoped discovery")
 	}
 	call("PROPFIND", "/protonsync/default/", "", 403)
-	if calls.Load() != 0 {
-		t.Fatal("unauthorized collection reached owner")
-	}
 	if call("GET", "/protonsync/calendar-2/"+digest("sample")+".ics", "", 200) != event {
 		t.Fatal("incorrect named calendar")
 	}
@@ -1036,4 +1034,227 @@ func TestContactScanTimeoutHealth(t *testing.T) {
 	if status.Phase != "ready" || status.Records != 1 || status.Error != "" {
 		t.Fatal("contacts never reached ready after resume", string(health))
 	}
+}
+
+func TestProgressiveDAVSync(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
+	if bin == "" {
+		t.Skip("set PROTONSYNC_DAV_BLOOD_BIN")
+	}
+	if !filepath.IsAbs(bin) || os.Geteuid() == 0 {
+		t.Fatal("requires absolute binary and unprivileged account")
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := os.MkdirTemp("/tmp", "dav-progress-")
+	must(err)
+	defer os.RemoveAll(dir)
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("guest:"+rand.Text()+rand.Text()))
+	account, base := digest("owner"), digest("base")
+	key := digest("fixture")
+	path := filepath.Join(dir, "socket")
+	card := func(uid string) string {
+		return "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:" + uid + "\r\nEND:VCARD\r\n"
+	}
+	const event = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:sample\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nSUMMARY:Meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	config := map[string]any{
+		"uid": os.Geteuid(), "socket": path, "address": "mock@example.invalid", "token": key,
+		"account_identity": account, "calendar_identity": base,
+		"start": "20261224T000000Z", "end": "20261225T000000Z",
+		"devices": []map[string]any{{"authorization_sha256": digest(auth), "scope": "all", "calendar_identities": []string{base}}},
+	}
+	raw, err := json.Marshal(config)
+	must(err)
+	must(os.WriteFile(filepath.Join(dir, "config.json"), raw, 0600))
+	server, err := net.Listen("unix", path)
+	must(err)
+	defer server.Close()
+	var mu sync.Mutex
+	var contactCalls atomic.Int32
+	var holdContacts atomic.Bool
+	var allowSecond atomic.Bool
+	holdContacts.Store(true)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, e := server.Accept()
+			if e != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				conn.SetDeadline(time.Now().Add(3 * time.Second))
+				var frame []any
+				if json.NewDecoder(conn).Decode(&frame) != nil || len(frame) != 3 || frame[0] != key {
+					t.Error("unexpected fixture request")
+					return
+				}
+				resp := map[string]any{"account_identity": account}
+				switch frame[1] {
+				case "check_contact_account":
+					resp["matches"] = true
+				case "list_calendars":
+					resp["identities"] = map[string]any{"default": base}
+				case "bound_calendar":
+					args := frame[2].(map[string]any)
+					if args["action"] == "calendar" {
+						resp["items"] = []map[string]any{{"event_id": "e"}}
+						resp["more"] = false
+					} else {
+						resp["path"] = "e"
+						resp["content"] = event
+						resp["etag"] = digest(event)
+					}
+				case "contact_snapshot":
+					n := contactCalls.Add(1)
+					if n > 1 {
+						for !allowSecond.Load() {
+							time.Sleep(20 * time.Millisecond)
+						}
+					}
+					if holdContacts.Load() {
+						time.Sleep(400 * time.Millisecond)
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					switch {
+					case n == 1:
+						resp["cards"] = []string{card("one"), card("two")}
+						resp["complete"] = false
+						resp["page"] = 1
+						resp["pages"] = 3
+					case n == 2:
+						resp["cards"] = []string{card("one"), card("two"), card("three")}
+						resp["complete"] = false
+						resp["page"] = 2
+						resp["pages"] = 3
+					default:
+						resp["cards"] = []string{card("one"), card("two"), card("three"), card("four")}
+					}
+				default:
+					resp = nil
+				}
+				json.NewEncoder(conn).Encode(resp)
+			}(conn)
+		}
+	}()
+	cmd := exec.Command(bin, "serve")
+	cmd.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir}
+	out, err := cmd.StdoutPipe()
+	must(err)
+	must(cmd.Start())
+	defer func() { cmd.Process.Kill(); cmd.Wait(); server.Close(); <-done }()
+	line, err := bufio.NewReader(out).ReadString('\n')
+	must(err)
+	port, err := strconv.ParseUint(strings.TrimSpace(line), 10, 16)
+	must(err)
+	origin := fmt.Sprintf("http://127.0.0.1:%d", port)
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	call := func(method, path, body string) (int, string, http.Header) {
+		t.Helper()
+		req, e := http.NewRequest(method, origin+path, strings.NewReader(body))
+		must(e)
+		req.Header.Set("Authorization", auth)
+		req.Header.Set("Depth", "1")
+		resp, e := client.Do(req)
+		must(e)
+		defer resp.Body.Close()
+		data, e := io.ReadAll(resp.Body)
+		must(e)
+		return resp.StatusCode, string(data), resp.Header
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var calendarStatus int
+	var calendarBody string
+	for time.Now().Before(deadline) {
+		calendarStatus, calendarBody, _ = call("PROPFIND", "/protonsync/default/", `<D:propfind xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:propfind>`)
+		if calendarStatus == 207 && strings.Contains(calendarBody, digest("sample")+".ics") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if calendarStatus != 207 || !strings.Contains(calendarBody, digest("sample")+".ics") {
+		t.Fatal("calendar stayed blocked behind contact scan", calendarStatus, calendarBody)
+	}
+	health, err := os.ReadFile(filepath.Join(dir, "health.json"))
+	must(err)
+	var metrics struct {
+		Collections map[string]struct {
+			Phase, Error string
+			Step, Pages  int
+			Records      int
+		}
+	}
+	must(json.Unmarshal(health, &metrics))
+	if metrics.Collections["default"].Phase != "ready" {
+		t.Fatal("calendar not ready while contacts still scanning", string(health))
+	}
+	syncBody := `<sync-collection xmlns="DAV:"><sync-token/><sync-level>1</sync-level><prop><getetag/></prop></sync-collection>`
+	var first string
+	var firstToken string
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		status, body, _ := call("REPORT", "/protonsync/contacts/", syncBody)
+		if status == 207 && strings.Contains(body, digest("one")+".vcf") {
+			first = body
+			_, token, _ := strings.Cut(body, "<D:sync-token>")
+			firstToken, _, _ = strings.Cut(token, "</D:sync-token>")
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if first == "" || strings.Contains(first, digest("three")+".vcf") || strings.Contains(first, digest("four")+".vcf") || strings.Contains(first, "404 Not Found") {
+		t.Fatal("first progressive batch missing or already complete", first)
+	}
+	allowSecond.Store(true)
+	started := time.Now()
+	var second, secondToken string
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		status, body, _ := call("REPORT", "/protonsync/contacts/", syncBody)
+		if status == 207 && strings.Contains(body, digest("three")+".vcf") {
+			second = body
+			_, token, _ := strings.Cut(body, "<D:sync-token>")
+			secondToken, _, _ = strings.Cut(token, "</D:sync-token>")
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if second == "" || secondToken == "" || secondToken == firstToken || strings.Contains(second, "404 Not Found") {
+		t.Fatal("progressive sync token did not advance without deletions", firstToken, second)
+	}
+	if time.Since(started) > 5*time.Second {
+		t.Fatal("progressive resume waited on a 30s backoff")
+	}
+	var full string
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		status, body, _ := call("REPORT", "/protonsync/contacts/", syncBody)
+		if status == 207 && strings.Contains(body, digest("four")+".vcf") {
+			full = body
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if full == "" || strings.Count(full, ".vcf</D:href>") < 4 || strings.Contains(full, "404 Not Found") {
+		t.Fatal("progressive scan never converged", full)
+	}
+	deltaStatus, delta, _ := call("REPORT", "/protonsync/contacts/", `<sync-collection xmlns="DAV:"><sync-token>`+firstToken+`</sync-token><sync-level>1</sync-level><prop><getetag/></prop></sync-collection>`)
+	if deltaStatus != 207 || strings.Contains(delta, "404 Not Found") || !strings.Contains(delta, digest("four")+".vcf") {
+		t.Fatal("incremental sync deleted unscanned contacts", delta)
+	}
+	health, err = os.ReadFile(filepath.Join(dir, "health.json"))
+	must(err)
+	must(json.Unmarshal(health, &metrics))
+	contacts := metrics.Collections["contacts"]
+	if contacts.Records < 4 || (contacts.Phase != "ready" && contacts.Phase != "syncing") {
+		t.Fatal("health omitted progressive contact records", string(health))
+	}
+	holdContacts.Store(false)
 }

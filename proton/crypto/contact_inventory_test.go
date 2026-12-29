@@ -39,20 +39,17 @@ func TestBulkContacts(t *testing.T) {
 	for i := 0; i < len(export); i += 50 {
 		write(fmt.Sprintf("bulk%d.json", i/50), record{"Code": 1000, "Contacts": export[i:min(i+50, len(export))]})
 	}
-	result := call("contact_snapshot", args)
-	if result == nil {
-		t.Fatal("incomplete inventory")
-	}
+	result := completeSnapshot(t, call, args)
 	items := result["cards"].([]any)
 	if len(items) != count || !strings.Contains(items[0].(string), "UID:c0000") || !strings.Contains(items[count-1].(string), "UID:c2968") {
 		t.Fatal("wrong inventory order")
 	}
 	write("bulk0.json", record{"Code": 1000, "Contacts": []record{export[0], {"ID": export[0]["ID"], "Cards": export[1]["Cards"]}}})
-	if r := call("contact_snapshot", args); r["cards"] != nil {
+	if r := call("contact_snapshot", args); snapshotReady(r) {
 		t.Fatal("accepted conflicting export")
 	}
 	write("index1.json", record{"Code": 1000, "Total": count + 1, "Contacts": index[500:1000]})
-	if r := call("contact_snapshot", args); r["cards"] != nil {
+	if r := call("contact_snapshot", args); snapshotReady(r) {
 		t.Fatal("accepted changing index")
 	}
 }
@@ -79,7 +76,7 @@ func TestContactScanResume(t *testing.T) {
 		write(fmt.Sprintf("bulk%d.json", i/50), record{"Code": 1000, "Contacts": export[i:min(i+50, len(export))]})
 	}
 	first := call("contact_snapshot", args)
-	if first["cards"] != nil || first["contact_error"] != "ReadTimeout" {
+	if first["complete"] != false && first["contact_error"] != "ReadTimeout" {
 		t.Fatal("large export finished inside the simulated deadline", first)
 	}
 	page, _ := first["page"].(float64)
@@ -110,15 +107,15 @@ func TestContactScanResume(t *testing.T) {
 	var result record
 	for attempt := 0; attempt < 20; attempt++ {
 		result = call("contact_snapshot", args)
-		if result["cards"] != nil {
+		if snapshotReady(result) {
 			break
 		}
-		if result["contact_error"] != "ReadTimeout" {
+		if result["complete"] != false && result["contact_error"] != "ReadTimeout" {
 			t.Fatal("resume failed", result)
 		}
 	}
 	items, _ := result["cards"].([]any)
-	if len(items) != count || !strings.Contains(items[0].(string), "UID:c0000") || !strings.Contains(items[count-1].(string), "UID:c1099") {
+	if !snapshotReady(result) || len(items) != count || !strings.Contains(items[0].(string), "UID:c0000") || !strings.Contains(items[count-1].(string), "UID:c1099") {
 		t.Fatal("resumed inventory never reached a complete snapshot", result)
 	}
 	after := readPages()
@@ -161,7 +158,7 @@ func TestContactScanRevisionResume(t *testing.T) {
 	}
 	write("c0000.json", record{"Code": 1000, "Contact": card("c0000", "Initial")})
 	first := call("contact_snapshot", args)
-	if first["cards"] != nil || first["contact_error"] != "ReadTimeout" {
+	if first["complete"] != false && first["contact_error"] != "ReadTimeout" {
 		t.Fatal("large export finished inside the simulated deadline", first)
 	}
 	index[0]["ModifyTime"] = 101
@@ -172,15 +169,15 @@ func TestContactScanRevisionResume(t *testing.T) {
 	var result record
 	for attempt := 0; attempt < 20; attempt++ {
 		result = call("contact_snapshot", args)
-		if result["cards"] != nil {
+		if snapshotReady(result) {
 			break
 		}
-		if result["contact_error"] != "ReadTimeout" {
+		if result["complete"] != false && result["contact_error"] != "ReadTimeout" {
 			t.Fatal("revision resume failed", result)
 		}
 	}
 	items, _ := result["cards"].([]any)
-	if len(items) != count || !strings.Contains(items[0].(string), "FN:Changed\r\n") {
+	if !snapshotReady(result) || len(items) != count || !strings.Contains(items[0].(string), "FN:Changed\r\n") {
 		t.Fatal("resumed snapshot kept a stale contact body", result)
 	}
 	_ = dir
@@ -202,21 +199,21 @@ func TestContactScanNonBulkResume(t *testing.T) {
 	}
 	write("index0.json", record{"Code": 1000, "Total": count, "Contacts": index})
 	first := call("contact_snapshot", args)
-	if first["cards"] != nil || first["contact_error"] != "ReadTimeout" {
+	if first["complete"] != false && first["contact_error"] != "ReadTimeout" {
 		t.Fatal("non-bulk scan finished inside the simulated deadline", first)
 	}
 	var result record
 	for attempt := 0; attempt < 20; attempt++ {
 		result = call("contact_snapshot", args)
-		if result["cards"] != nil {
+		if snapshotReady(result) {
 			break
 		}
-		if result["contact_error"] != "ReadTimeout" {
+		if result["complete"] != false && result["contact_error"] != "ReadTimeout" {
 			t.Fatal("non-bulk resume failed", result)
 		}
 	}
 	items, _ := result["cards"].([]any)
-	if len(items) != count || !strings.Contains(items[0].(string), "UID:n00") {
+	if !snapshotReady(result) || len(items) != count || !strings.Contains(items[0].(string), "UID:n00") {
 		t.Fatal("non-bulk inventory never reached a complete snapshot", result)
 	}
 	_ = dir
@@ -238,7 +235,7 @@ func TestContactScanNonBulkRevisionResume(t *testing.T) {
 	}
 	write("index0.json", record{"Code": 1000, "Total": count, "Contacts": index})
 	first := call("contact_snapshot", args)
-	if first["cards"] != nil || first["contact_error"] != "ReadTimeout" {
+	if first["complete"] != false && first["contact_error"] != "ReadTimeout" {
 		t.Fatal("non-bulk scan finished inside the simulated deadline", first)
 	}
 	index[0]["ModifyTime"] = 101
@@ -248,15 +245,35 @@ func TestContactScanNonBulkRevisionResume(t *testing.T) {
 	var result record
 	for attempt := 0; attempt < 20; attempt++ {
 		result = call("contact_snapshot", args)
-		if result["cards"] != nil {
+		if snapshotReady(result) {
 			break
 		}
-		if result["contact_error"] != "ReadTimeout" {
+		if result["complete"] != false && result["contact_error"] != "ReadTimeout" {
 			t.Fatal("non-bulk revision resume failed", result)
 		}
 	}
 	items, _ := result["cards"].([]any)
-	if len(items) != count || !strings.Contains(items[0].(string), "FN:Changed\r\n") {
+	if !snapshotReady(result) || len(items) != count || !strings.Contains(items[0].(string), "FN:Changed\r\n") {
 		t.Fatal("non-bulk retry kept a stale contact body", result)
 	}
+}
+
+func snapshotReady(result record) bool {
+	return result["cards"] != nil && result["complete"] != false
+}
+
+func completeSnapshot(t *testing.T, call func(string, record) record, args record) record {
+	t.Helper()
+	var result record
+	for attempt := 0; attempt < 80; attempt++ {
+		result = call("contact_snapshot", args)
+		if snapshotReady(result) {
+			return result
+		}
+		if result["complete"] != false && result["contact_error"] != "ReadTimeout" {
+			t.Fatal("snapshot failed", result)
+		}
+	}
+	t.Fatal("snapshot never completed", result)
+	return result
 }

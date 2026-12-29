@@ -26,6 +26,15 @@ struct Store {
     published_health:str="",
     failure_count:u64 = 0,
     failure_start:u64 = 0,
+    caches:Vec<CollectionCache> = [],
+}
+
+struct CollectionCache {
+    name:str="",
+    complete:bool=false,
+    epoch:u64=0,
+    items:Vec<Item>=[],
+    journal:Vec<Change>=[],
 }
 
 fn permitted(access: str, path: str) -> bool {
