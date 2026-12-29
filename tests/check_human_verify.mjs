@@ -100,7 +100,18 @@ function harness(options = {}) {
         opened: () => opened,
         setPending(value) { pending = value; },
         setFail(value) { fail = value; },
-        finishHang(result = 'pending') { release?.(result); }
+        finishHang(result = 'pending') { release?.(result); },
+        leave() {
+            document.visibilityState = 'hidden';
+            document.dispatch('visibilitychange');
+            window.dispatch('blur');
+        },
+        async resume() {
+            document.visibilityState = 'visible';
+            document.dispatch('visibilitychange');
+            window.dispatch('focus');
+            await flush();
+        }
     };
 }
 
@@ -132,11 +143,8 @@ await test('button stays hidden before the verification link is opened', async (
     env.human.enter(false);
     assert.equal(env.button.hidden, true);
     assert.equal(env.wait.hidden, true);
-    env.document.visibilityState = 'hidden';
-    env.document.dispatch('visibilitychange');
-    env.document.visibilityState = 'visible';
-    env.document.dispatch('visibilitychange');
-    env.window.dispatch('focus');
+    env.leave();
+    await env.resume();
     await env.clock.advance(20000);
     await flush();
     assert.equal(env.calls.length, 0);
@@ -151,36 +159,49 @@ await test('opening the link records state and shows the waiting status', () => 
     assert.equal(env.opened(), true);
     assert.equal(env.wait.hidden, false);
     assert.equal(env.wait.textContent, WAITING_TEXT);
-    assert.equal(env.button.hidden, true);
+    assert.equal(env.button.hidden, false);
+    assert.equal(env.button.disabled, false);
+    assert.equal(env.button.textContent, FALLBACK_LABEL);
+});
+
+await test('no blind polling while the enrollment tab stays visible', async () => {
+    const env = harness();
+    env.human.enter(false);
+    env.link.dispatch('click');
+    env.window.dispatch('focus');
+    await env.clock.advance(20000);
+    await flush();
+    assert.equal(env.calls.length, 0);
+    assert.equal(env.human.snapshot().pollTimer, false);
+    assert.equal(env.button.hidden, false);
 });
 
 await test('auto-check fires on visibilitychange and focus after the link is opened', async () => {
     const env = harness();
     env.human.enter(false);
     env.link.dispatch('click');
-    env.document.visibilityState = 'hidden';
-    env.document.dispatch('visibilitychange');
-    env.document.visibilityState = 'visible';
-    env.document.dispatch('visibilitychange');
-    await flush();
+    env.leave();
+    await env.resume();
     assert.equal(env.calls.length, 1);
     assert.equal(env.wait.textContent, PENDING_TEXT);
 
     const again = harness();
     again.human.enter(false);
     again.link.dispatch('click');
+    again.window.dispatch('blur');
     again.window.dispatch('focus');
     await flush();
     assert.equal(again.calls.length, 1);
 });
 
-await test('fallback button appears only after a still-pending auto-check', async () => {
+await test('fallback button appears as soon as the verification link is opened', async () => {
     const env = harness();
     env.human.enter(false);
     env.link.dispatch('click');
-    assert.equal(env.button.hidden, true);
-    env.window.dispatch('focus');
-    await flush();
+    assert.equal(env.button.hidden, false);
+    assert.equal(env.button.disabled, false);
+    env.leave();
+    await env.resume();
     assert.equal(env.calls.length, 1);
     assert.equal(env.button.hidden, false);
     assert.equal(env.button.disabled, true);
@@ -191,16 +212,20 @@ await test('fallback button appears only after a still-pending auto-check', asyn
     assert.equal(env.calls.length, 1);
     await env.clock.advance(1);
     await flush();
+    assert.equal(env.button.disabled, false);
+    env.button.dispatch('click');
+    await flush();
     assert.equal(env.calls.length, 2);
-    assert.equal(env.button.hidden, false);
 });
 
 await test('rate limit deduplicates in-flight checks and enforces cooldown plus backoff', async () => {
     const env = harness({hang: true});
     env.human.enter(false);
     env.link.dispatch('click');
-    env.window.dispatch('focus');
+    env.leave();
+    env.document.visibilityState = 'visible';
     env.document.dispatch('visibilitychange');
+    env.window.dispatch('focus');
     env.window.dispatch('focus');
     await flush();
     assert.equal(env.calls.length, 1);
@@ -208,11 +233,13 @@ await test('rate limit deduplicates in-flight checks and enforces cooldown plus 
     await flush();
     assert.equal(env.human.snapshot().inFlight, false);
 
+    env.window.dispatch('blur');
     env.window.dispatch('focus');
     await flush();
     assert.equal(env.calls.length, 1);
 
     await env.clock.advance(MIN_INTERVAL_MS - 1);
+    env.window.dispatch('blur');
     env.window.dispatch('focus');
     await flush();
     assert.equal(env.calls.length, 1);
@@ -225,6 +252,7 @@ await test('rate limit deduplicates in-flight checks and enforces cooldown plus 
 
     const before = env.calls.length;
     await env.clock.advance(backoffDelay(2) - 1);
+    env.window.dispatch('blur');
     env.window.dispatch('focus');
     await flush();
     assert.equal(env.calls.length, before);
@@ -240,14 +268,14 @@ await test('manual fallback respects the same cooldown', async () => {
     const env = harness();
     env.human.enter(false);
     env.link.dispatch('click');
-    env.window.dispatch('focus');
+    env.button.dispatch('click');
     await flush();
+    assert.equal(env.calls.length, 1);
     assert.equal(env.button.disabled, true);
     env.button.dispatch('click');
     await flush();
     assert.equal(env.calls.length, 1);
-    env.document.visibilityState = 'hidden';
-    env.document.dispatch('visibilitychange');
+    env.leave();
     await env.clock.advance(MIN_INTERVAL_MS);
     await flush();
     env.document.visibilityState = 'visible';
@@ -261,16 +289,17 @@ await test('manual fallback respects the same cooldown', async () => {
     assert.equal(env.calls.length, 2);
 });
 
-await test('automatic polling stops after the attempt cap', async () => {
+await test('automatic return checks stop after the attempt cap', async () => {
     const env = harness();
     env.human.enter(false);
     env.link.dispatch('click');
     for (let i = 0; i < MAX_AUTO_ATTEMPTS + 3; i++) {
+        env.leave();
         await env.clock.advance(BACKOFF_MS[BACKOFF_MS.length - 1]);
-        await flush();
+        await env.resume();
     }
     assert.equal(env.calls.length, MAX_AUTO_ATTEMPTS);
-    env.window.dispatch('focus');
+    env.button.dispatch('click');
     await flush();
     assert.equal(env.calls.length, MAX_AUTO_ATTEMPTS + 1);
 });
@@ -280,8 +309,8 @@ await test('timers clear when verification succeeds, errors out, or the step is 
     success.human.enter(false);
     success.link.dispatch('click');
     success.setPending(false);
-    success.window.dispatch('focus');
-    await flush();
+    success.leave();
+    await success.resume();
     assert.equal(success.human.snapshot().active, false);
     assert.equal(success.clock.pending(), 0);
     await success.clock.advance(30000);
@@ -291,8 +320,8 @@ await test('timers clear when verification succeeds, errors out, or the step is 
     const cancelled = harness();
     cancelled.human.enter(false);
     cancelled.link.dispatch('click');
-    cancelled.window.dispatch('focus');
-    await flush();
+    cancelled.leave();
+    await cancelled.resume();
     cancelled.human.stop();
     assert.equal(cancelled.clock.pending(), 0);
     assert.equal(cancelled.button.hidden, true);
@@ -305,8 +334,8 @@ await test('timers clear when verification succeeds, errors out, or the step is 
     failed.human.enter(false);
     failed.link.dispatch('click');
     failed.setFail(true);
-    failed.window.dispatch('focus');
-    await flush();
+    failed.leave();
+    await failed.resume();
     failed.human.stop();
     assert.equal(failed.clock.pending(), 0);
     const seen = failed.calls.length;
