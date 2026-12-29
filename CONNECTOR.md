@@ -27,3 +27,9 @@ Review [supported operations](native/COVERAGE.md) before requesting a
 write. Approval to share one copy does not approve granting access to
 an entire folder. Review the effective audience, pending invitations,
 destination and exact change before submitting a Drive ACL confirmation.
+
+Mail attachments use Proton Drive paths, not local files. Upload first
+with `upload_file`, review the returned SHA-256 hex digest, then pass
+`files` as `{"Drive/path":"<sha256-hex>"}` to `save_draft` or `send_email`.
+Example: `upload_file` `{"path":"Reports/q1.pdf","content_base64":"..."}`,
+then after approval `send_email` with `"files":{"Reports/q1.pdf":"<sha256-hex>"}`.

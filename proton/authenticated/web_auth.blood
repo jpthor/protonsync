@@ -2,24 +2,79 @@ namespace proton
 
 // The browser runs Proton's signed-modulus SRP client. ProtonSync receives
 // a proof, never the password. No upstream tokens leave the owner process.
+priv fn join_retry_verify(s:JoinState) -> str {
+    if s.url=="" {return ""}
+    "{\"step\":\"verify\",\"url\":${quoted(s.url)},\"retry\":true}"
+}
+
+priv fn join_snapshot(s:JoinState) -> str {
+    if s.step=="proof" && s.nonce!="" && s.info!="" {
+        return "{\"step\":\"proof\",\"nonce\":${quoted(s.nonce)},\"info\":${s.info}}"
+    }
+    if s.step=="verify" {return join_retry_verify(s)}
+    if s.step=="confirm" && s.proof!="" {
+        return "{\"step\":\"confirm\",\"proof\":${quoted(s.proof)},\"second\":${s.second}}"
+    }
+    if s.step=="unlock" && s.salt!="" {
+        return "{\"step\":\"unlock\",\"mode\":${s.mode},\"salt\":${quoted(s.salt)}}"
+    }
+    if s.step=="approve" && s.view!="" {return s.view.clone()}
+    if s.view!="" {return s.view.clone()}
+    ""
+}
+
 priv fn verify_page(mut s:JoinState,res:HttpReply,stage:str) -> str {
-    if s.answers>=2 || login_code(res)!=9001 {return ""}
+    if login_code(res)!=9001 {
+        if s.url!="" && (s.step=="verify" || stage==s.retry) {return join_retry_verify(s)}
+        return ""
+    }
     let doc=obj(res.body)
-    let details=doc.root().get("Details") ?? return ""
-    let methods=details.get("HumanVerificationMethods") ?? return ""
-    let values=std.json.decode<Vec<str>>(methods.encode()) ?? return ""
+    let details=doc.root().get("Details") ?? {
+        if s.url!="" {return join_retry_verify(s)}
+        return ""
+    }
+    let methods=details.get("HumanVerificationMethods") ?? {
+        if s.url!="" {return join_retry_verify(s)}
+        return ""
+    }
+    let values=std.json.decode<Vec<str>>(methods.encode()) ?? {
+        if s.url!="" {return join_retry_verify(s)}
+        return ""
+    }
     let url=provider_string(details,"WebUrl")
     let token=provider_string(details,"HumanVerificationToken")
-    if !values.contains("captcha") || !verification_url(url) || !verification_token(token) {return ""}
+    if !values.contains("captcha") || !verification_url(url) || !verification_token(token) {
+        if s.url!="" {return join_retry_verify(s)}
+        return ""
+    }
+    // A premature retry can return the same challenge. Keep the current
+    // verification page instead of consuming another attempt or dropping RAM.
+    if s.challenge!="" && s.url!="" && (token==s.challenge || s.answers>=2) {
+        s.step="verify"
+        return join_retry_verify(s)
+    }
+    if s.answers>=2 {
+        if s.url!="" {return join_retry_verify(s)}
+        return ""
+    }
     s.challenge=move token
     s.retry=stage.clone()
     s.answers+=1
     s.step="verify"
+    s.url=url.clone()
     "{\"step\":\"verify\",\"url\":${quoted(url)}}"
 }
 
 priv fn join_proof(mut s:JoinState,res:HttpReply) -> str {
-    if !successful(res) {return verify_page(mut s,res,"proof")}
+    if !successful(res) {
+        let page=verify_page(mut s,res,"proof")
+        if page!="" {return page}
+        if s.url!="" {
+            s.step="verify"
+            return join_retry_verify(s)
+        }
+        return ""
+    }
     let doc=obj(res.body)
     let auth=doc.root()
     s.a.uid=provider_string(auth,"UID")
@@ -35,12 +90,49 @@ priv fn join_proof(mut s:JoinState,res:HttpReply) -> str {
         s.second=enabled!=0
     }
     s.pending=""
+    s.proof=proof.clone()
     s.step="confirm"
     "{\"step\":\"confirm\",\"proof\":${quoted(proof)},\"second\":${s.second}}"
 }
 
+priv fn join_salts(mut s:JoinState,salts:HttpReply) -> str needs {ProtonCurl} {
+    if !successful(salts) {
+        let page=verify_page(mut s,salts,"salts")
+        if page!="" {return page}
+        if s.url!="" {
+            s.step="verify"
+            s.retry="salts"
+            return join_retry_verify(s)
+        }
+        return ""
+    }
+    let list=obj(salts.body)
+    let rows=list.root().get("KeySalts") ?? return ""
+    if !rows.is_array() {return ""}
+    let salt=""
+    let it=rows.elems()
+    while it.next(rows) is .Some(row) {
+        if provider_string(row,"ID")==s.key_id {
+            if salt!="" {return ""}
+            salt=provider_string(row,"KeySalt")
+        }
+    }
+    if salt=="" {return ""}
+    s.salt=salt.clone()
+    s.step="unlock"
+    "{\"step\":\"unlock\",\"mode\":${s.mode},\"salt\":${quoted(salt)}}"
+}
+
 priv fn join_identity(mut s:JoinState,res:HttpReply) -> str needs {ProtonCurl} {
-    if !successful(res) {return verify_page(mut s,res,"identity")}
+    if !successful(res) {
+        let page=verify_page(mut s,res,"identity")
+        if page!="" {return page}
+        if s.url!="" {
+            s.step="verify"
+            return join_retry_verify(s)
+        }
+        return ""
+    }
     let doc=obj(res.body)
     let user=doc.root().get("User") ?? return ""
     s.a.expected=provider_string(user,"ID")
@@ -50,22 +142,11 @@ priv fn join_identity(mut s:JoinState,res:HttpReply) -> str needs {ProtonCurl} {
     let id=provider_string(primary.root(),"ID")
     s.key=provider_string(primary.root(),"PrivateKey")
     if !valid_handle(id) || s.key=="" {return ""}
-    let salts=proton_get(s.a.uid,s.a.access,"/core/v4/keys/salts")
-    if !successful(salts) {return ""}
-    let list=obj(salts.body)
-    let rows=list.root().get("KeySalts") ?? return ""
-    if !rows.is_array() {return ""}
-    let salt=""
-    let it=rows.elems()
-    while it.next(rows) is .Some(row) {
-        if provider_string(row,"ID")==id {
-            if salt!="" {return ""}
-            salt=provider_string(row,"KeySalt")
-        }
-    }
-    if salt=="" {return ""}
-    s.step="unlock"
-    "{\"step\":\"unlock\",\"mode\":${s.mode},\"salt\":${quoted(salt)}}"
+    s.key_id=id.clone()
+    let salts=if s.challenge!="" && s.retry=="salts" {
+        exchange_with_verification(s.a.uid,s.a.access,"/core/v4/keys/salts","",0,s.challenge)
+    } else {proton_get(s.a.uid,s.a.access,"/core/v4/keys/salts")}
+    join_salts(mut s,salts)
 }
 
 fn join_step(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
@@ -79,18 +160,33 @@ fn join_step(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
         return join_proof(mut s,res)
     }
     if s.step=="verify" && owner_fields(req,["action","ticket","nonce"]) && s.challenge!="" {
-        let initial=s.retry=="proof"
-        let route=if initial {"/auth/v4"} else {"/core/v4/users"}
-        let res=exchange_with_verification(s.a.uid,s.a.access,route,s.pending,0,s.challenge)
-        if initial {return join_proof(mut s,res)}
-        return join_identity(mut s,res)
+        if s.retry=="proof" {
+            let res=exchange_with_verification(s.a.uid,s.a.access,"/auth/v4",s.pending,0,s.challenge)
+            let page=join_proof(mut s,res)
+            if page!="" {return page}
+            s.step="verify"
+            return join_retry_verify(s)
+        }
+        if s.retry=="salts" {
+            let res=exchange_with_verification(s.a.uid,s.a.access,"/core/v4/keys/salts","",0,s.challenge)
+            let page=join_salts(mut s,res)
+            if page!="" {return page}
+            s.step="verify"
+            return join_retry_verify(s)
+        }
+        let res=exchange_with_verification(s.a.uid,s.a.access,"/core/v4/users","",0,s.challenge)
+        let page=join_identity(mut s,res)
+        if page!="" {return page}
+        s.step="verify"
+        return join_retry_verify(s)
     }
     if s.step=="confirm" && owner_fields(req,["action","ticket","nonce","factor"]) {
         if s.second {
             let factor=provider_string(req,"factor")
-            if factor.len()!=6 {return ""}
-            for c in std.bytes.of_str(factor) {if !std.text.is_ascii_digit(c) {return ""}}
-            if !successful(proton_login("totp",s.a.uid,s.a.access,"{\"TwoFactorCode\":${quoted(factor)}}")) {return ""}
+            let retry="{\"step\":\"confirm\",\"proof\":${quoted(s.proof)},\"second\":true,\"retry\":true}"
+            if factor.len()!=6 {return retry}
+            for c in std.bytes.of_str(factor) {if !std.text.is_ascii_digit(c) {return retry.clone()}}
+            if !successful(proton_login("totp",s.a.uid,s.a.access,"{\"TwoFactorCode\":${quoted(factor)}}")) {return retry}
         }
         let res=if s.challenge=="" {proton_get(s.a.uid,s.a.access,"/core/v4/users")}
             else {exchange_with_verification(s.a.uid,s.a.access,"/core/v4/users","",0,s.challenge)}
@@ -98,7 +194,8 @@ fn join_step(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
     }
     if s.step=="unlock" && owner_fields(req,["action","ticket","nonce","derived"]) {
         let derived=provider_string(req,"derived")
-        if derived.len()!=31 || vault_call("{\"op\":\"unlock\",\"PrivateKey\":${quoted(s.key)},\"Passphrase\":${quoted(derived)}}",16)!="ok" {return ""}
+        let retry="{\"step\":\"unlock\",\"mode\":${s.mode},\"salt\":${quoted(s.salt)},\"retry\":true}"
+        if derived.len()!=31 || vault_call("{\"op\":\"unlock\",\"PrivateKey\":${quoted(s.key)},\"Passphrase\":${quoted(derived)}}",16)!="ok" {return retry}
         s.key=""
         s.a.pass=move derived
         s.inventory=owner_metadata(s.a,true,true) ?? OwnerInventory {}
@@ -107,6 +204,11 @@ fn join_step(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
         s.step="approve"
         return "{\"step\":\"approve\",\"send\":$send,\"setup_link\":true,\"email_setup\":$send,\"address\":${quoted(s.a.address)},\"calendars\":[${std.text.join(s.inventory.rows,",")}]}"
     }
-    if s.step=="approve" {return join_approve(site,mut s,req) ?? ""}
+    if s.step=="approve" {
+        let result=join_approve(site,mut s,req) ?? ""
+        if result!="" {return result}
+        if s.view!="" {return s.view.clone()}
+        return ""
+    }
     ""
 }

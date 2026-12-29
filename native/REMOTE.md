@@ -195,10 +195,13 @@ and third-party page scripts on this origin. Do not add analytics or
 service workers. The fragment in the private link is removed from the
 address bar. It is sent only inside same-origin POST requests.
 
-1. Open the invitation within 24 hours and enter the invited address.
-   It must be an active Proton address usable for sign-in. Use the link
-   again if the server is still provisioning. Browser setup has a
-   15-minute window and is limited to four starts per service lifetime.
+1. Open the invitation within 24 hours. The invited address is filled in
+   from the private link. Confirm it and continue. It must be an active
+   Proton address usable for sign-in. Refreshing or reopening the same
+   link resumes unfinished setup. If verification is tapped too early,
+   stay on that step and try again. Use the link again if the server is
+   still provisioning. Browser setup has a 15-minute window and is
+   limited to four starts per service lifetime.
 2. Sign in with ProtonSync. The bundled Proton SRP library verifies the
    signed parameters and computes proofs locally. Neither account nor
    separate mailbox passwords are sent to the server. The owner service

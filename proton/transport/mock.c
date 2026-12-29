@@ -229,6 +229,18 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
                 memcpy(out,response,strlen(response));
                 return strlen(response);
             }
+            if (mode && !strcmp(mode,"pending") && hv_len && i==1) {
+                char ready[4096];
+                struct stat st;
+                int nready=snprintf(ready,sizeof ready,"%s/hv.ready",dir);
+                if (nready>0 && (size_t)nready<sizeof ready && stat(ready,&st)) {
+                    const char *response="{\"Code\":9001,\"Details\":{\"HumanVerificationMethods\":[\"captcha\"],\"HumanVerificationToken\":\"synthetic-verification\",\"WebUrl\":\"https://verify.proton.me/?fixture\"}}";
+                    meta[0]=422;
+                    if (strlen(response)>capacity) return 0;
+                    memcpy(out,response,strlen(response));
+                    return strlen(response);
+                }
+            }
             if (hv_len && i!=1 && i!=3 && i!=5) return 0;
             if (mode && i==3 && !hv_len) return 0;
             uint64_t count = vm_fixture_enroll((int)i+1,body,body_len,out,capacity);

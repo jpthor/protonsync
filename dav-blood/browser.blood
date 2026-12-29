@@ -76,11 +76,14 @@ priv fn setup_html(value:str) -> str {
     value.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&#39;")
 }
 
+priv fn setup_css() -> str {
+    ":root{color-scheme:light;--proton:#6D4AFF;--proton-hover:#5636D6;--proton-soft:#F6F4FF;--ink:#1B1630;--muted:#4B4563}*{box-sizing:border-box}body{margin:0;font:17px/1.55 system-ui,sans-serif;background:linear-gradient(160deg,#EFEAFF,#F7F6FB 72%);color:var(--ink);padding:2rem 1rem}main{max-width:30rem;margin:auto;padding:2rem;background:#fff;border:1px solid #DDD6FF;border-radius:1.1rem;box-shadow:0 12px 40px #3b2a7a14}strong{color:var(--proton)}h1{line-height:1.15;letter-spacing:-.04rem}a{color:#5636D6}p{color:var(--muted)}label,img{display:block;margin:1rem 0}button,input[type=text]{font:inherit;padding:.85rem 1rem;border-radius:.7rem;min-height:48px;width:100%}button{border:none;background:var(--proton);color:#fff;font-weight:650}button:hover{background:var(--proton-hover)}code{overflow-wrap:anywhere;padding:.8rem;display:block;background:var(--proton-soft);border-radius:.7rem}img{max-width:100%}"
+}
+
 priv fn setup_page(title:str,content:str,clear:bool) -> str {
-    let headers="Content-Type: text/html; charset=utf-8\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'\r\n"
+    let headers="Content-Type: text/html; charset=utf-8\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; style-src 'self'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'\r\n"
     if clear {headers.push("Set-Cookie: __Host-protonsync=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict\r\n")}
-    let style=r#"body{font:17px/1.55 system-ui;background:#eef3f6;color:#173541;padding:2rem 1rem}main{max-width:30rem;margin:auto;padding:2rem;background:white;border-radius:1rem}strong{color:#146a73}h1{line-height:1.15}a{color:#116274}label,img{display:block;margin:1rem 0}button,input[type=text]{font:inherit;padding:.6rem;border-radius:.5rem}button{border:none;background:#115961;color:white;padding:.7rem 1.3rem}code{overflow-wrap:anywhere;padding:.8rem;display:block;background:#eff7f6}img{max-width:100%}"#
-    let page="<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>$title · ProtonSync</title><style>$style</style><main><strong>ProtonSync</strong><h1>$title</h1>$content<p>Use a private browser on a device you trust.</p></main></html>"
+    let page="<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>$title · ProtonSync</title><link rel=stylesheet href=/setup.css><main><strong>ProtonSync</strong><h1>$title</h1>$content<p>Use a private browser on a device you trust.</p></main></html>"
     response("200 OK",headers,page,false)
 }
 
@@ -172,6 +175,9 @@ fn browser_route(mut setup:SetupBudget,dir:str,req:Request,body:str) -> Option<s
         return .Some(response("429 Too Many Requests","Retry-After: 60\r\n","",false))
     }
     let denied=error_reply("403 Forbidden")
+    if req.method=="GET" && req.path=="/setup.css" {
+        return .Some(response("200 OK","Content-Type: text/css; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\n",setup_css(),false))
+    }
     if req.method=="GET" && req.path=="/" {
         let content=r#"<p>Ask the account owner to approve this device. Never enter a Proton password here.</p><form method=post action="/begin"><button>Start setup</button></form>"#
         if origins.agents {content.push(r#"<hr><p>Invited to ProtonSync?</p><a href="/agents">Connect your agent</a>"#)}

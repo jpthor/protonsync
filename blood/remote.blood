@@ -103,7 +103,7 @@ priv fn remote_authorized(site:RemoteSite,token:str,now:i64) -> bool {
 
 priv fn remote_page(title:str,content:str,headers:str) -> str {
     let security="Content-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\n"
-    let style=r#"body{font:17px/1.55 system-ui;background:#eef3f6;color:#173541;padding:2rem 1rem}main{max-width:32rem;margin:auto;padding:2rem;background:white;border-radius:1rem}strong{color:#146a73}h1{line-height:1.15}button{font:inherit;cursor:pointer;background:#115961;color:white;padding:.65rem 1rem;border:0;border-radius:.5rem}code{display:block;overflow-wrap:anywhere;padding:.9rem;background:#eff7f6;user-select:all}a{color:#116274}"#
+    let style=r#"body{font:17px/1.55 system-ui;background:linear-gradient(160deg,#EFEAFF,#F7F6FB 72%);color:#1B1630;padding:2rem 1rem}main{max-width:32rem;margin:auto;padding:2rem;background:white;border:1px solid #DDD6FF;border-radius:1rem}strong{color:#6D4AFF}h1{line-height:1.15}button{font:inherit;cursor:pointer;background:#6D4AFF;color:white;padding:.85rem 1rem;border:0;border-radius:.7rem;min-height:48px}code{display:block;overflow-wrap:anywhere;padding:.9rem;background:#F6F4FF;user-select:all}a{color:#5636D6}"#
     remote_response("200 OK","$security$headers","<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>$title · ProtonSync</title><style>$style</style><main><strong>ProtonSync</strong><h1>$title</h1>$content<p><a href=/>Phone setup</a></p></main></html>")
 }
 
