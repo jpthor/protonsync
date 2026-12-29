@@ -238,6 +238,7 @@ struct ContactCache {
     scan_total:u64=0,
     scan_bulk_size:u64=0,
     scan_until:u64=0,
+    scan_index_page:u64=0,
 }
 
 // A conditional DAV query may reuse the latest successful snapshot only.
@@ -268,7 +269,7 @@ fn cached_card(cache: ContactCache, key: str, now: u64) -> str {
 fn contact_scan_budget(a:Account) -> u64 {
     // Yield quickly so calendar scans can run between contact export chunks.
     if a.scan_budget>0 && a.scan_budget<=30000000000 {return a.scan_budget}
-    2000000000
+    10000000000
 }
 
 priv fn contact_snapshot(mut a: Account, account: str) -> str needs { Vault, ProtonCurl, std.sys.Random } {

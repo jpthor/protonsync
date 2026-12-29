@@ -37,7 +37,9 @@ fn confirmed_report(doc:std.json.Doc,identity:str,lease:str) -> bool {
 // Every non-query contact scan, failed scan or write retires the old entry.
 fn complete_scan(mut index:Store,work:ScanWork) needs {std.os.Libc} {
     if work.card {index.report=work.next.clone()}
-    if work.published is .Some(cache) {publish_cache(mut index,cache)}
+    if work.writing {
+        index.caches.retain(|cache| cache.name!=work.health.name)
+    } else if work.published is .Some(cache) {publish_cache(mut index,cache)}
     publish_health(mut index,work.health)
 }
 

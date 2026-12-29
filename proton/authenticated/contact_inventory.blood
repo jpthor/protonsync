@@ -42,6 +42,7 @@ priv fn clear_scan(mut a:Account) {
     a.contact_cache.scan_total=0
     a.contact_cache.scan_bulk_size=0
     a.contact_cache.scan_until=0
+    a.contact_cache.scan_index_page=0
 }
 
 priv fn same_contact_ids(left:Vec<str>,right:Vec<str>) -> bool {
@@ -86,6 +87,16 @@ priv fn save_scan(mut a:Account,generation:str,ids:Vec<str>,revisions:Map<str,st
     a.contact_cache.report_lease=""
 }
 
+priv fn save_index(mut a:Account,generation:str,ids:Vec<str>,freshness:Map<str,str>,page:u64,total:u64) {
+    a.contact_cache.scan_generation=generation.clone()
+    a.contact_cache.scan_ids=ids.clone()
+    a.contact_cache.scan_revisions=freshness.clone()
+    a.contact_cache.scan_index_page=page
+    a.contact_cache.scan_total=total
+    a.contact_cache.scan_until=std.perf.now_ns()+600000000000
+    a.contact_cache.report_lease=""
+}
+
 priv fn keep_scan(mut a:Account,generation:str,ids:Vec<str>,revisions:Map<str,str>,exported:Map<str,str>,page:u64,total:u64,bulk_size:u64,pages:u64) {
     save_scan(mut a,generation,ids,revisions,exported,page,total,bulk_size)
     a.fetch_error=scan_timeout(scan_step(page,pages),pages)
@@ -121,9 +132,11 @@ priv fn collect_exported(ids:Vec<str>,exported:Map<str,str>,page:u64,pages:u64) 
     cards
 }
 
-priv fn abort_scan(mut a:Account,generation:str,ids:Vec<str>,revisions:Map<str,str>,exported:Map<str,str>,page:u64,total:u64,bulk_size:u64,pages:u64,writing:bool) -> Option<CardInventory> {
+priv fn abort_scan(mut a:Account,generation:str,ids:Vec<str>,revisions:Map<str,str>,exported:Map<str,str>,page:u64,total:u64,bulk_size:u64,pages:u64,writing:bool,timed_out:bool) -> Option<CardInventory> {
     if writing {return .None}
-    keep_scan(mut a,generation,ids.clone(),revisions,exported.clone(),page,total,bulk_size,pages)
+    save_scan(mut a,generation,ids.clone(),revisions,exported.clone(),page,total,bulk_size)
+    if timed_out || a.fetch_error=="" {a.fetch_error=scan_timeout(scan_step(page,pages),pages)}
+    if !timed_out {return .None}
     let partial=collect_exported(ids,exported,page,pages)
     if partial.bodies.len()==0 {return .None}
     .Some(move partial)
@@ -138,13 +151,21 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
     let freshness=Map.new<str,str>()
     let missing=0u64
     let now=std.perf.now_ns()
-    for page in 0u64..9 {
+    let prior_freshness=a.contact_cache.scan_revisions.clone()
+    let index_start=0u64
+    for page in index_start..9 {
         if std.perf.now_ns()>=deadline {
-            if !writing {a.fetch_error=scan_timeout(page+1,9)}
+            if !writing {
+                save_index(mut a,generation,cards.ids.clone(),a.contact_cache.scan_revisions.clone(),page,total)
+                a.fetch_error=scan_timeout(page+1,9)
+            }
             return .None
         }
         let list=obj(fetch(mut a,"/contacts/v4/contacts?Page=$page&PageSize=500"))
-        if list.is_empty() {return .None}
+        if list.is_empty() {
+            if !writing && cards.ids.len()>0 {save_index(mut a,generation,cards.ids.clone(),a.contact_cache.scan_revisions.clone(),page,total)}
+            return .None
+        }
         let .Some(rows)=list.root().get("Contacts") else {return .None}
         let n=unsigned_arg(list.root(),"Total",4097)
         if n>4096 || (page>0 && total!=n) || !rows.is_array() || n<cards.ids.len() ||
@@ -154,7 +175,8 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
         while it.next(rows) is .Some(row) {
             let id=provider_string(row,"ID")
             if !valid_handle(id) || !seen.insert(id.clone()) {return .None}
-            freshness.insert(id.clone(),fixture_digest(row.encode()))
+            let stamp="${unsigned_arg(row,"ModifyTime",0)}:${unsigned_arg(row,"UpdateTime",0)}"
+            freshness.insert(id.clone(),fixture_digest("$stamp:${row.encode()}"))
             let reusable=false
             if total>=50 && !writing && (unsigned_arg(row,"ModifyTime",0)>0 || unsigned_arg(row,"UpdateTime",0)>0) {
                 let key="rev:${fixture_digest(row.encode())}"
@@ -175,7 +197,7 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
     if !writing && resumable_scan(a.contact_cache,std.perf.now_ns()) &&
         a.contact_cache.scan_generation==generation && a.contact_cache.scan_total==total &&
         same_contact_set(a.contact_cache.scan_ids,cards.ids) && a.contact_cache.scan_page<=pages {
-        exported=reuse_saved(a.contact_cache.scan_exported,a.contact_cache.scan_revisions,freshness,cards.ids)
+        exported=reuse_saved(a.contact_cache.scan_exported,prior_freshness,freshness,cards.ids)
         bulk_size=exported_size(exported,cards.ids)
         if bulk {start=a.contact_cache.scan_page}
         if bulk_size>4194304 {return .None}
@@ -183,12 +205,12 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
     if bulk {
         for page in start..pages {
             if std.perf.now_ns()>=deadline {
-                return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),page,total,bulk_size,pages,writing)
+                return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),page,total,bulk_size,pages,writing,true)
             }
             let doc=obj(fetch(mut a,"/contacts/v4/contacts/export?Page=$page&PageSize=50"))
             if doc.is_empty() {
                 if !writing {
-                    return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),page,total,bulk_size,pages,writing)
+                    return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),page,total,bulk_size,pages,writing,false)
                 }
                 return .None
             }
@@ -208,7 +230,7 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
                 save_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),page+1,total,bulk_size)
             }
             if std.perf.now_ns()>=deadline {
-                return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),page+1,total,bulk_size,pages,writing)
+                return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),page+1,total,bulk_size,pages,writing,true)
             }
             if rows.len()<50 {break}
         }
@@ -220,10 +242,16 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
     let fetched=0u64
     for id in cards.ids {
         if std.perf.now_ns()>=deadline {
-            return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),pages,total,bulk_size,pages,writing)
+            return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),pages,total,bulk_size,pages,writing,true)
         }
         let key=revisions.get(id) ?? ""
         let body=exported.get(id) ?? ""
+        let before=prior_freshness.lookup(id) ?? ""
+        let current=freshness.lookup(id) ?? ""
+        if before!="" && current!="" && before!=current {
+            body=""
+            let _=exported.remove(id)
+        }
         if !bulk && key!="" {
             body=cached_card(a.contact_cache,key,std.perf.now_ns())
             if body!="" {reused=true}
@@ -232,7 +260,7 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
             let raw=fetch(mut a,"/contacts/v4/contacts/$id")
             if raw=="" {
                 if !writing {
-                    return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),pages,total,bulk_size,pages,writing)
+                    return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),pages,total,bulk_size,pages,writing,false)
                 }
                 return .None
             }
@@ -255,7 +283,7 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
     if a.failed || generation!=fixture_digest(a.access) || finished>=deadline ||
         (reused && finished>=a.contact_cache.until) {
         if !writing && finished>=deadline {
-            return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),pages,total,bulk_size,pages,writing)
+            return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),pages,total,bulk_size,pages,writing,true)
         }
         return .None
     }

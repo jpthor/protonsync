@@ -150,7 +150,7 @@ test "bulk scans advance a single revision and private metadata survives restart
     }
     assert apply_names(mut snap,index,parent)
     assert snap.items[4].href=="${parent}chosen-0.vcf"
-    commit_index(mut index,mut snap,parent)
+    commit_index(mut index,mut snap,parent,true)
     assert snap.items[2].revision==2 && snap.journal.len()==60
     let bytes=checkpoint(index,parent,"binding")
     assert !bytes.contains("Private") && !bytes.contains("Secret") && !bytes.contains("contact-0")
@@ -159,7 +159,7 @@ test "bulk scans advance a single revision and private metadata survives restart
     assert !load_ledger(mut next,value,parent,"different")
     assert load_ledger(mut next,value,parent,"binding")
     let deleted=empty_store(52)
-    commit_index(mut next,mut deleted,parent)
+    commit_index(mut next,mut deleted,parent,true)
     let .Some(since)=sync_since(deleted,deleted.items[2],snap.items[2].token) else {assert false;return}
     assert removed(deleted,parent,since).len()==60
     assert deleted.items[2].revision==3 && deleted.epoch==41
