@@ -12,7 +12,7 @@
 <p class="note">Confirm the invited address, then continue. Only proceed if you trust this server. It can access your Proton account using a session and mailbox key.</p>
 <button>Continue</button></form></section>
 <section id="sign" hidden><h1>Sign in to Proton</h1>
-<p id="identity"></p><form id="secret"><label>Proton account password<input type="password" id="password" autocomplete="current-password" required></label>
+<p id="identity"></p><form id="secret"><p id="signError" class="alert" role="alert" hidden></p><label>Proton account password<input type="password" id="password" autocomplete="current-password" required></label>
 <p>Your password stays on this device.</p><button>Sign in</button></form></section>
 <section id="human" hidden><h1>Verify with Proton</h1><p>Open the Proton verification page in a new tab, finish the check, then return here.</p><p><a id="check" class="install" target="_blank" rel="noopener noreferrer">Open verification at verify.proton.me</a></p><p id="humanWait" class="wait" hidden role="status">Finish the check at verify.proton.me — we’ll check automatically when you return.</p><button id="resume" class="quiet" hidden>Check verification again</button></section>
 <section id="factor" hidden><h1>Two-step verification</h1><p>Enter the 6-digit code from your authenticator app.</p><form id="second"><label>Authenticator code<input id="otp" inputmode="numeric" autocomplete="one-time-code" required pattern="[0-9]{6}" maxlength="6"></label><button>Verify</button></form></section>

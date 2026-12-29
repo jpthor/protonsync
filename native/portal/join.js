@@ -17,12 +17,18 @@ let verifyOpened = loaded.verifyOpened === true;
 if (loaded.address) el('address').value = loaded.address;
 const persist = () => writeStore(sessionStorage, persistPayload({label, ticket, nonce, address: el('address').value.trim(), step, verifyOpened}));
 const notice = text => { el('message').textContent = text; };
+const showSignError = text => {
+    const banner = el('signError');
+    banner.textContent = text || '';
+    banner.hidden = !text;
+};
 let human;
 const show = (id, progress) => {
     if (human && id !== 'human') human.stop();
     document.querySelectorAll('section').forEach(section => section.hidden = section.id !== id);
     el('progress').textContent = progress;
     el('cancel').hidden = ['welcome', 'finish', 'closed', 'pairing'].includes(id);
+    if (id !== 'sign') showSignError('');
     step = id;
     persist();
     window.scrollTo(0, 0);
@@ -55,6 +61,7 @@ const friendly = {
     confirm: 'That authenticator code did not work. Wait for a new 6-digit code and try again.',
     unlock: 'That mailbox password did not work. Check it and try again.',
     proof: 'Sign-in did not finish. Check the password and try again.',
+    password: JOIN_MESSAGES.password,
     begin: JOIN_MESSAGES.begin,
     expired: JOIN_MESSAGES.expired,
     invalid_link: JOIN_MESSAGES.invalid_link,
@@ -227,6 +234,26 @@ async function advance(r) {
     if (r.step==='begin' && r.retry) {
         nonce = undefined;
         persist();
+        if (Number(r.proton_code) === 8002 && el('address').value.trim()) {
+            const text = noticeForRetry(r) || JOIN_MESSAGES.password;
+            try {
+                const next = await send('begin', {address: el('address').value.trim()});
+                if (next && next.step === 'proof') {
+                    await advance(next);
+                    showSignError(text);
+                    return;
+                }
+                await advance(next);
+                notice(text);
+                return;
+            } catch {
+                el('intro').hidden = true;
+                el('begin').hidden = false;
+                show('welcome', 'Try again');
+                notice(text);
+                return;
+            }
+        }
         el('begin').hidden = false;
         show('welcome', 'Try again');
         notice(noticeForRetry(r) || friendly.proof);
@@ -361,7 +388,7 @@ async function advance(r) {
                     install.rel='noopener noreferrer';
                     install.textContent='Install on iPhone';
                     const how=document.createElement('p');
-                    how.textContent='Tap Allow in Safari, then Settings → Profile Downloaded → Install. Check the unsigned profile lists '+dav.hostname+'. Enter the password above when asked.';
+                    how.textContent='Tap Allow in Safari, then Settings → Profile Downloaded → Install. Check the '+(r.signed===true?'verified':'unsigned')+' profile lists '+dav.hostname+'. Enter the password above when asked.';
                     const expires=Date.now()+900000;
                     install.onclick=event=>{
                         if (Date.now()>=expires) {
@@ -402,6 +429,7 @@ async function advance(r) {
 }
 run('begin',()=>send('begin',{address:el('address').value.trim()}));
 run('secret',async ()=>{
+    showSignError('');
     password=el('password').value;
     el('password').value='';
     const proof=await getSrp(info,{username:el('address').value.trim(),password});

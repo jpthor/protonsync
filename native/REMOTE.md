@@ -33,12 +33,21 @@ install -m600 remote.example.yaml "$HOME/remote.yaml"
 ./remote.sh render caddy "$HOME/remote.yaml"
 ```
 
-Use the flat YAML mapping shown in the example. All fields are required.
+Use the flat YAML mapping shown in the example. All fields except the optional
+profile signing paths are required.
 Use lowercase DNS names without scheme, path or port. Use plain scalar
 values or simple double quotes. Blank lines and comments are accepted.
 Nested mappings, duplicate or unknown fields, escapes, tags, document
 streams and environment expansion are rejected. The installer uses jq
 to validate this restricted format. All names below are examples.
+
+Optional `profile_sign_cert` and `profile_sign_key` are absolute paths to a
+PEM certificate chain and matching private key. The same values may be
+supplied as `PROTONSYNC_PROFILE_SIGN_CERT` and `PROTONSYNC_PROFILE_SIGN_KEY`.
+At startup the installer copies those files into a root-owned runtime
+bundle. Enrollment processes can read the copy; they never receive Caddy's
+private certificate store. Leave both unset to keep serving unsigned
+profiles.
 
 ## Prepare the issuer once
 
@@ -253,7 +262,8 @@ address bar. It is sent only inside same-origin POST requests.
 2. Save the iPhone password on the setup screen.
 3. Open **ProtonSync.mobileconfig** from Proton Mail on the iPhone. In Settings,
    choose **Profile Downloaded → Install** within eight minutes of downloading.
-   Check the unsigned profile lists the configured DAV host. Use the saved
+   Check the profile lists the configured DAV host. When a signing certificate
+   is configured, iOS shows the profile as verified. Use the saved
    password for each account when prompted.
 
 The attachment configures CardDAV and optionally CalDAV. It contains no

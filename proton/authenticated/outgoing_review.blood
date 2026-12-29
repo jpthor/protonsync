@@ -34,7 +34,7 @@ priv fn reply_addresses(row: std.json.DocNode, sender: str) -> str {
     if result=="" { fallback } else { move result }
 }
 
-fn reviewed_send(mut a: Account, op: str, args: std.json.DocNode) -> str needs { std.os.Libc, std.sys.Clock, Vault, ProtonCurl, std.sys.Random } {
+fn reviewed_send(mut a: Account, op: str, args: std.json.DocNode) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Process, Vault, ProtonCurl, std.sys.Random } {
     // Consume before parsing or reading any message. Changes and stale tokens
     // both require a fresh review, even if no request reached the provider.
     let prior=RuleReview { token:a.mail_review.token.clone(),snapshot:a.mail_review.snapshot.clone(),until:a.mail_review.until }

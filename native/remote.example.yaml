@@ -11,3 +11,6 @@ cpu_percent: 100
 memory_high_mib: 640
 memory_max_mib: 896
 sync_seconds: 60
+# Optional. Absolute PEM paths for CMS-signing iPhone profiles.
+# profile_sign_cert: /etc/protonsync-remote/profile-sign.crt
+# profile_sign_key: /etc/protonsync-remote/profile-sign.key

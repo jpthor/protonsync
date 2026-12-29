@@ -143,7 +143,7 @@ test('join.js wires the recovery helpers and never persists a null nonce', () =>
 test('auth retry codes render specific sanitized messages', () => {
     assert.equal(
         noticeForRetry({step: 'begin', retry: true, reason: 'verify', http_status: 422, proton_code: 8002}),
-        'Incorrect Proton password (code 8002). Confirm the address and try your Proton login password again.'
+        JOIN_MESSAGES.password
     );
     assert.equal(
         noticeForRetry({step: 'begin', retry: true, reason: 'verify', http_status: 422, proton_code: 10001}),
@@ -169,9 +169,33 @@ test('auth retry codes render specific sanitized messages', () => {
     assert.equal(noticeForRetry({step: 'begin', retry: true}), JOIN_MESSAGES.proof);
     const session = createJoinSession({ticket: TICKET, nonce: NONCE});
     const shown = session.advance({step: 'begin', retry: true, reason: 'verify', http_status: 422, proton_code: 8002});
-    assert.equal(shown.notice, 'Incorrect Proton password (code 8002). Confirm the address and try your Proton login password again.');
+    assert.equal(shown.notice, JOIN_MESSAGES.password);
+    assert.equal(shown.screen, 'sign');
+    assert.equal(shown.restart, true);
     assert.equal(JSON.stringify(shown).includes(ADDRESS), false);
     assert.equal(noticeForRetry({step: 'proof'}), null);
+    assert.match(JOIN_MESSAGES.password, /Incorrect Proton password/);
+    assert.match(JOIN_MESSAGES.password, /Proton account login password/);
+    assert.equal(JOIN_MESSAGES.password.includes('Confirm the address'), false);
+});
+
+test('bad password stays on the sign-in step without reconfirming email', () => {
+    const session = createJoinSession({ticket: TICKET, nonce: NONCE});
+    session.advance({step: 'proof', nonce: NONCE});
+    const retry = session.advance({step: 'begin', retry: true, reason: 'proof', http_status: 422, proton_code: 8002});
+    assert.equal(retry.screen, 'sign');
+    assert.equal(retry.restart, true);
+    assert.equal(retry.notice, JOIN_MESSAGES.password);
+    assert.equal(session.nonce, undefined);
+    const html = readFileSync(join(root, 'index.html'), 'utf8');
+    const css = readFileSync(join(root, 'join.css'), 'utf8');
+    assert.match(html, /id="signError"[^>]*role="alert"/);
+    assert.match(html, /id="signError"[\s\S]*id="password"/);
+    assert.match(css, /\.alert\{/);
+    assert.match(js, /showSignError/);
+    assert.match(js, /proton_code\) === 8002/);
+    assert.match(js, /send\('begin', \{address: el\('address'\)\.value\.trim\(\)\}\)/);
+    assert.match(js, /r\.signed===true\?'verified':'unsigned'/);
 });
 
 console.log(passed + ' enrollment join checks passed.');

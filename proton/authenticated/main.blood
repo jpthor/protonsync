@@ -63,7 +63,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.L
     }
 }
 
-priv fn listen_account(mut a: Account, dir: str,remote:bool) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Random, Vault, ProtonCurl, PrivateOwner } fails { std.os.Errno } {
+priv fn listen_account(mut a: Account, dir: str,remote:bool) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, Vault, ProtonCurl, PrivateOwner } fails { std.os.Errno } {
     let uid=std.os.current_euid() ?? return 1
     let shared=a.worker_uid!=0
     let base=adapter_base(dir,shared)
@@ -103,7 +103,7 @@ priv fn listen_account(mut a: Account, dir: str,remote:bool) -> u8 needs { std.o
 }
 
 priv fn account_client(fd: std.os.Fd, uid: u32, mut state: Account) -> bool
-    needs { std.sys.Clock, std.os.Libc, std.sys.Random, Vault, ProtonCurl } fails { std.os.Errno } {
+    needs { std.sys.Clock, std.os.Libc, std.sys.Random, std.sys.Env, std.sys.Process, Vault, ProtonCurl } fails { std.os.Errno } {
     let peer = std.os.unix_peer(fd)?.uid()
     let worker = peer != uid
     if worker && (peer == 0 || peer.to_u64() != state.worker_uid) { return false }
@@ -138,7 +138,7 @@ priv fn account_client(fd: std.os.Fd, uid: u32, mut state: Account) -> bool
     }
 }
 
-fn account_frame(raw: [u8], mut a: Account, worker: bool) -> str needs { std.os.Libc, std.sys.Clock, Vault, ProtonCurl, std.sys.Random } {
+fn account_frame(raw: [u8], mut a: Account, worker: bool) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Process, Vault, ProtonCurl, std.sys.Random } {
     let doc = std.json.Doc.parse_bytes_with(raw, std.json.ParseOptions { surrogates: .Reject }) ?? std.json.Doc.new()
     if doc.is_empty() { return "null" }
     let env = doc.root()
@@ -158,7 +158,7 @@ fn account_frame(raw: [u8], mut a: Account, worker: bool) -> str needs { std.os.
     result
 }
 
-fn selected_request(mut a: Account,op:str,args:std.json.DocNode,worker:bool) -> str needs { std.os.Libc, std.sys.Clock, Vault, ProtonCurl, std.sys.Random } {
+fn selected_request(mut a: Account,op:str,args:std.json.DocNode,worker:bool) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Process, Vault, ProtonCurl, std.sys.Random } {
     if op!="list_folders" || !args.is_object() || args.len()!=0 {a.folder_list_until=0}
     let policy = Access { mail: a.mail, content: a.content, organize: a.organize, calendar: !worker && !a.calendar.is_empty(), contacts: !worker && a.contact_access,
         bound: !a.failed && !a.users.is_empty() && !a.addresses.is_empty() }
