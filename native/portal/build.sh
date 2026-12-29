@@ -10,7 +10,7 @@ node --check protonsync-grok.mjs
 install -m644 protonsync-grok.mjs "$target/"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-cp package*.json join.js "$tmp/"
+cp package*.json join.js human-verify.js "$tmp/"
 cd "$tmp"
 npm ci --no-audit --no-fund --ignore-scripts
 ./node_modules/.bin/esbuild join.js --bundle --platform=browser --target=es2022 --format=esm --minify --legal-comments=inline --outfile="$target/join.js"

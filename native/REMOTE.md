@@ -198,9 +198,11 @@ address bar. It is sent only inside same-origin POST requests.
 1. Open the invitation within 24 hours. The invited address is filled in
    from the private link. Confirm it and continue. It must be an active
    Proton address usable for sign-in. Refreshing or reopening the same
-   link resumes unfinished setup. If verification is tapped too early,
-   stay on that step and try again. Use the link again if the server is
-   still provisioning. Browser setup has a 15-minute window and is
+   link resumes unfinished setup. Proton verification opens in a new tab
+   because that page cannot be embedded. After the link is opened, setup
+   checks automatically when you return, with a short cooldown between
+   attempts. Use the link again if the server is still provisioning.
+   Browser setup has a 15-minute window and is
    limited to four starts per service lifetime.
 2. Sign in with ProtonSync. The bundled Proton SRP library verifies the
    signed parameters and computes proofs locally. Neither account nor

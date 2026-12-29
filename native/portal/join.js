@@ -3,6 +3,7 @@ import '@protontech/crypto/polyfill';
 import { CryptoProxy } from '@protontech/crypto';
 import { Api } from '@protontech/crypto/proxy/endpoint/api.ts';
 import { getSrp, computeKeyPassword } from '@protontech/crypto/srp';
+import { createHumanVerify } from './human-verify.js';
 
 const el = id => document.getElementById(id);
 const storeKey = 'protonsync-join';
@@ -28,10 +29,13 @@ if (fromHash) history.replaceState(null, '', location.pathname);
 const saved = fromHash || readStore() || {};
 let label = saved.label, ticket = saved.ticket, nonce = saved.nonce, expected, password, info, salt;
 let busy = false, canSend = false, setupLink = false, setupMail = false, step = saved.step || 'welcome';
+let verifyOpened = saved.verifyOpened === true;
 if (saved.address) el('address').value = saved.address;
-const persist = () => writeStore({label, ticket, nonce, address: el('address').value.trim(), step});
+const persist = () => writeStore({label, ticket, nonce, address: el('address').value.trim(), step, verifyOpened});
 const notice = text => { el('message').textContent = text; };
+let human;
 const show = (id, progress) => {
+    if (human && id !== 'human') human.stop();
     document.querySelectorAll('section').forEach(section => section.hidden = section.id !== id);
     el('progress').textContent = progress;
     el('cancel').hidden = ['welcome', 'finish', 'closed', 'pairing'].includes(id);
@@ -62,7 +66,7 @@ const close = () => {
     show('closed', 'Finished');
 };
 const friendly = {
-    verify: 'Verification is not finished yet. Open the Proton page, complete the check, then tap again.',
+    verify: 'Verification is not finished yet. Finish the check at verify.proton.me, then return here.',
     confirm: 'That authenticator code did not work. Wait for a new 6-digit code and try again.',
     unlock: 'That mailbox password did not work. Check it and try again.',
     proof: 'Sign-in did not finish. Check the password and try again.',
@@ -74,7 +78,9 @@ const friendly = {
 window.addEventListener('pagehide', persist);
 window.addEventListener('pageshow', () => { if (ticket && nonce) resumeSession(); });
 document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && ticket && nonce && !busy) resumeSession();
+    if (document.visibilityState !== 'visible' || !ticket || !nonce || busy) return;
+    if (step === 'human') return;
+    resumeSession();
 });
 const setBusy = (btn, on) => {
     busy = on;
@@ -241,7 +247,8 @@ async function advance(r) {
             if (url.origin !== 'https://verify.proton.me' || url.pathname !== '/' || url.username || url.password) throw Error('verify');
             el('check').href=url.href;
             show('human','1 / 3 · Verify');
-            if (r.retry) notice(friendly.verify);
+            human.enter(verifyOpened);
+            if (r.retry && !verifyOpened) notice(friendly.verify);
             break;
         }
         case 'confirm':
@@ -402,7 +409,33 @@ run('secret',async ()=>{
     expected=proof.expectedServerProof;
     return send('proof',{client:proof.clientEphemeral,proof:proof.clientProof});
 });
-run('resume',()=>send('verify'));
+async function verifyHuman() {
+    if (busy) return 'pending';
+    busy = true;
+    try {
+        const next = await send('verify');
+        if (!next || next.step === 'verify') {
+            if (next) await advance(next);
+            return 'pending';
+        }
+        notice('');
+        await advance(next);
+        return 'done';
+    } catch (err) {
+        await recover(err);
+        return step === 'human' ? 'pending' : 'done';
+    } finally { busy = false; }
+}
+human = createHumanVerify({
+    link: el('check'),
+    button: el('resume'),
+    wait: el('humanWait'),
+    document,
+    window,
+    isActive: () => step === 'human' && !!ticket && !!nonce,
+    verify: verifyHuman,
+    persistOpened: value => { verifyOpened = !!value; persist(); }
+});
 run('second',()=>{
     const factor=el('otp').value;
     el('otp').value='';
