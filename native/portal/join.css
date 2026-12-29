@@ -40,6 +40,7 @@ legend{font-weight:700;padding:0 .7rem 0 0}
 footer{margin-top:2rem;border-top:1px solid #EEEAFB;padding-top:1rem;font-size:.76rem;text-align:center}
 #message{color:var(--danger);font-weight:500}
 #message:empty{display:none}
+.alert{background:#FDE8EE;color:#6B1028;border:1px solid #C45B78;border-radius:12px;padding:1rem;font-weight:650;margin:0 0 1rem}
 .pairicon{margin:2.1rem 0 1.1rem;border-radius:17px;width:56px;height:56px;background:var(--proton-soft);color:var(--proton)}
 #pairing h1{margin:0 0 .55rem;letter-spacing:-.065rem}
 #pairing .sub{margin:0 0 1.25rem;font-size:.97rem}

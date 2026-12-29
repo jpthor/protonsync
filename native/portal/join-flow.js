@@ -11,7 +11,8 @@ export const JOIN_MESSAGES = {
     begin: 'Could not start sign-in. Confirm the invited address and try again.',
     expired: 'This sign-in timed out. Confirm the invited address to start again.',
     proof: 'Sign-in did not finish. Check the password and try again.',
-    verify: 'Sign-in could not continue. Confirm the invited address to start again.'
+    verify: 'Sign-in could not continue. Confirm the invited address to start again.',
+    password: 'Incorrect Proton password — double-check you\'re using your Proton account login password and try again.'
 };
 
 export function joinCode(value) {
@@ -24,7 +25,7 @@ export function noticeForRetry(response) {
     const code = joinCode(response.proton_code);
     const http = joinCode(response.http_status);
     if (code === 8002) {
-        return 'Incorrect Proton password (code 8002). Confirm the address and try your Proton login password again.';
+        return JOIN_MESSAGES.password;
     }
     if (code === 10001 || code === 2001) {
         return `Proton's sign-in session expired while verifying (code ${code}). Confirm the address to try again.`;
@@ -151,6 +152,9 @@ export function createJoinSession(initial = {}) {
             }
             if (response && response.step === 'begin' && response.retry) {
                 nonce = undefined;
+                if (joinCode(response.proton_code) === 8002) {
+                    return {screen: 'sign', notice: noticeForRetry(response), restart: true};
+                }
                 return {screen: 'welcome', notice: noticeForRetry(response)};
             }
             if (response && response.step === 'proof') {

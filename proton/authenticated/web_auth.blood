@@ -166,7 +166,7 @@ priv fn join_identity(mut s:JoinState,res:HttpReply) -> str needs {ProtonCurl,st
 }
 
 fn join_step(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
-    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Stdio,PrivateOwner,Vault,ProtonCurl} {
+    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Stdio,std.sys.Env,PrivateOwner,Vault,ProtonCurl} {
     if s.step=="proof" && owner_fields(req,["action","ticket","nonce","client","proof"]) {
         let client=provider_string(req,"client")
         let answer=provider_string(req,"proof")

@@ -147,23 +147,24 @@ priv fn join_read(client:std.os.Fd,site:JoinSite,mut http:JoinHttp) -> str needs
 }
 
 priv fn join_client(move client:std.os.Fd,site:JoinSite,mut s:JoinState) -> bool
-    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Fs,std.sys.Stdio,Vault,PrivateOwner,ProtonCurl} fails {std.os.Errno} {
+    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Process,Vault,PrivateOwner,ProtonCurl} fails {std.os.Errno} {
     defer std.os.close(move client)?
     std.os.set_nonblocking(client)?
     let http=JoinHttp {}
     let input=join_read(client,site,mut http)?
-    let result=if http.profile!="" {iphone_profile(site,http.profile)} else {join_dispatch(site,mut s,input)}
+    let body=if http.profile!="" {iphone_profile_bytes(site,http.profile)} else {std.bytes.Bytes.from_vec(std.bytes.of_str(join_dispatch(site,mut s,input)))}
     let headers="Content-Type: application/json"
-    if result!="" && http.profile!="" {
+    if body.len()>0 && http.profile!="" {
         headers="Content-Type: application/x-apple-aspen-config\r\nContent-Disposition: attachment; filename=\"ProtonSync.mobileconfig\"\r\nX-Content-Type-Options: nosniff"
         s.step="done"
     } else if s.step=="done" && s.profile!="" {
         headers.push("\r\nSet-Cookie: __Host-protonsync-${site.label}=${s.profile}; Max-Age=900; Path=/; Secure; HttpOnly; SameSite=Strict")
     }
     std.text.zeroize(mut input)
-    let status=if result=="" {"403 Forbidden"} else {"200 OK"}
-    let response="HTTP/1.1 $status\r\n$headers\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ${result.len()}\r\n\r\n$result"
-    let bytes=std.bytes.of_str(response)
+    let status=if body.len()==0 {"403 Forbidden"} else {"200 OK"}
+    let head="HTTP/1.1 $status\r\n$headers\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ${body.len()}\r\n\r\n"
+    let bytes=std.bytes.Bytes.from_vec(std.bytes.of_str(head))
+    bytes.push_bytes(body.view_of())
     let deadline=std.perf.now_ns()+5000000000
     let pos=0u64
     while pos<bytes.len() {
@@ -175,7 +176,7 @@ priv fn join_client(move client:std.os.Fd,site:JoinSite,mut s:JoinState) -> bool
     true
 }
 
-fn web_join() -> u8 needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Stdio,Vault,PrivateOwner,ProtonCurl} fails {std.os.Errno} {
+fn web_join() -> u8 needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Stdio,std.sys.Process,Vault,PrivateOwner,ProtonCurl} fails {std.os.Errno} {
     let site=join_site() ?? return 2
     let listener=std.os.from_raw(3)
     defer std.os.close(move listener)?
@@ -210,7 +211,7 @@ priv fn join_begin_retry(s:JoinState,failed:str) -> str {
 }
 
 priv fn join_dispatch(site:JoinSite,mut s:JoinState,body:str) -> str
-    needs {std.os.Libc,std.sys.Clock,std.sys.Random,std.sys.Fs,std.sys.Stdio,PrivateOwner,Vault,ProtonCurl} {
+    needs {std.os.Libc,std.sys.Clock,std.sys.Random,std.sys.Fs,std.sys.Stdio,std.sys.Env,PrivateOwner,Vault,ProtonCurl} {
     let doc=obj(body)
     if doc.is_empty() {return ""}
     let req=doc.root()

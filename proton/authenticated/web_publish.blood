@@ -117,7 +117,7 @@ priv fn join_write(path:str,data:str,group:bool) -> bool needs {std.os.Libc} fai
 }
 
 fn join_approve(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
-    needs {std.os.Libc,std.sys.Random,std.sys.Clock,PrivateOwner,Vault,ProtonCurl} fails {std.os.Errno} {
+    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Env,PrivateOwner,Vault,ProtonCurl} fails {std.os.Errno} {
     if !owner_fields(req,["action","nonce","ticket","permissions","calendars","consent","receipt"]) || !provider_bool(req,"consent") {return ""}
     let g=join_grant(req,s.inventory) ?? return ""
     if g.email_setup {
@@ -163,6 +163,7 @@ fn join_approve(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
             let grant="${fixture_digest(s.profile)}|${now+900}|$xml"
             if !join_write("$stage/iphone-profile",grant,false)? {return ""}
             out.push(",\"iphone_profile\":true")
+            if iphone_signing_ready() {out.push(",\"signed\":true")}
         }
         out.push(",$credentials")
     }
@@ -247,7 +248,7 @@ fn join_claim(site:JoinSite,req:std.json.DocNode,now:u64) -> str
 // One self-addressed message, explicitly selected at approval. The signing
 // identity is scoped to this terminating web process, never to the worker.
 fn join_setup_email(site:JoinSite,mut s:JoinState)
-    needs {std.sys.Random,std.sys.Clock,std.os.Libc,PrivateOwner,Vault,ProtonCurl} {
+    needs {std.sys.Random,std.sys.Clock,std.os.Libc,std.sys.Env,std.sys.Process,PrivateOwner,Vault,ProtonCurl} {
     let address=s.a.address.clone()
     if !family_agent_address(address) || site.label!="family-${fixture_digest(address)[0..16]}" {return}
     let xml=""
