@@ -4,8 +4,8 @@ namespace proton
 priv const OWNER_MAX: u64 = 8388608
 
 pub fn owner_main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Random } {
-    let dir = std.sys.Env.var("VULTIMAIL_OWNER_FIXTURE_DIR") ?? ""
-    let policy = std.sys.Env.var("VULTIMAIL_OWNER_FIXTURE_SCOPE") ?? "metadata"
+    let dir = std.sys.Env.var("PROTONSYNC_OWNER_FIXTURE_DIR") ?? ""
+    let policy = std.sys.Env.var("PROTONSYNC_OWNER_FIXTURE_SCOPE") ?? "metadata"
     if !dir.starts_with("/") || (policy != "metadata" && policy != "full") { return 2 }
     owner_listen(dir, policy == "full") ?? 1
 }

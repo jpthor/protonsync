@@ -1,8 +1,8 @@
 [Unit]
-Description=VultiMail alias requests
+Description=ProtonSync alias requests
 
 [Socket]
-ListenStream=/var/lib/vultimail-simplelogin/adapter.sock
+ListenStream=/var/lib/protonsync-simplelogin/adapter.sock
 Accept=yes
 SocketMode=0666
 RemoveOnStop=yes

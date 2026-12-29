@@ -87,7 +87,7 @@ func TestDAVInvite(t *testing.T) {
 	}
 	data := fixture[[]byte](t)(hex.DecodeString(parts[0]))
 	signature := fixture[[]byte](t)(hex.DecodeString(parts[1]))
-	if !ed25519.Verify(public, data, signature) || string(data) != fmt.Sprintf(`["vultidav-join-v1","%s","%s","%s",%d]`, origin, sender, address, issued) {
+	if !ed25519.Verify(public, data, signature) || string(data) != fmt.Sprintf(`["protonsync-dav-join-v1","%s","%s","%s",%d]`, origin, sender, address, issued) {
 		t.Fatal("incorrect proof")
 	}
 	if verify()["verified"] != true || string(readPrivate(path)) != proof {
@@ -114,7 +114,7 @@ func TestDAVInvite(t *testing.T) {
 		t.Fatal("unnecessary agent reply")
 	}
 	encoded := strings.Split(string(readPrivate(path)), ".")[0]
-	if !strings.HasPrefix(string(fixture[[]byte](t)(hex.DecodeString(encoded))), "[\"vultimail-agent-join-v2\",") {
+	if !strings.HasPrefix(string(fixture[[]byte](t)(hex.DecodeString(encoded))), "[\"protonsync-agent-join-v2\",") {
 		t.Fatal("wrong purpose")
 	}
 	if pending := preview()["pending"].([]any); pending[0].(map[string]any)["status"] != "link_sent" {

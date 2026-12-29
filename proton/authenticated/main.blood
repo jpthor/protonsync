@@ -16,13 +16,13 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.L
         let remote=args.len()==1 && args[0]=="--serve-agent"
         let dav_server=args.len()==1 && args[0]=="--serve-dav"
         if !args.is_empty() {
-            if !owner_private_process() || std.sys.Env.var("VULTIMAIL_AUTH_ENROLL").is_some() { return 2 }
+            if !owner_private_process() || std.sys.Env.var("PROTONSYNC_AUTH_ENROLL").is_some() { return 2 }
             if !login && !inspect && !candidate && !dav_server && !remote {
-                let dir=std.sys.Env.var("VULTIMAIL_AUTH_DIR") ?? ""
+                let dir=std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? ""
                 return if prepare_owner(args,dir) { 0 } else { 2 }
             }
         }
-        let home=std.sys.Env.var("VULTIMAIL_AUTH_DIR") ?? ""
+        let home=std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? ""
         let directory=owner_directory(home) ?? return 2
         defer directory.close_quiet()
         let lock=session_lock(directory) ?? return 2
@@ -34,18 +34,18 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.L
         account.store=SessionStore {dir:directory.raw_fd(),fingerprint:move fp}
         if dav_server && !dav_only_policy(raw,account) {return 2}
         if candidate {
-            let dir=std.sys.Env.var("VULTIMAIL_AUTH_DIR") ?? ""
+            let dir=std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? ""
             return dav_candidate(mut account,dir,args[1],args[2]) ?? 3
         }
         if inspect {
-            let dir=std.sys.Env.var("VULTIMAIL_AUTH_DIR") ?? ""
+            let dir=std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? ""
             return owner_inspect(mut account,dir,raw,args)
         }
-        if login || std.sys.Env.var("VULTIMAIL_AUTH_ENROLL") == .Some("1") {
+        if login || std.sys.Env.var("PROTONSYNC_AUTH_ENROLL") == .Some("1") {
             let renew=login && args[0]=="--renew-login"
             if login {
                 let policy=obj(raw)
-                let prior=prior_record(std.sys.Env.var("VULTIMAIL_AUTH_DIR") ?? "",provider_string(policy.root(),"fingerprint"))
+                let prior=prior_record(std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? "",provider_string(policy.root(),"fingerprint"))
                 if prior<0 || renew!=(prior==1) {return 2}
             }
             return if enroll(mut account,login,renew) { 0 } else { 5 }
@@ -53,7 +53,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.L
         account.seed = owner_nonce() ?? { return 3 }
         if !bind_session(mut account) { return 3 }
         if remote {legacy_calendar_labels(account,home)}
-        listen_account(mut account, std.sys.Env.var("VULTIMAIL_AUTH_DIR") ?? "",remote) ?? 4
+        listen_account(mut account, std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? "",remote) ?? 4
     }
 }
 
@@ -63,7 +63,7 @@ priv fn listen_account(mut a: Account, dir: str,remote:bool) -> u8 needs { std.o
     let base=adapter_base(dir,shared)
     if remote && PrivateOwner.fixture()!=1 {
         let hash=fixture_digest(filter_fold(a.address))
-        base="/var/lib/vultimail-remote/family-${hash[0..16]}/adapter"
+        base="/var/lib/protonsync-remote/family-${hash[0..16]}/adapter"
     }
     let path=adapter_path(base,shared)
     if path.len()>100 || uid.to_u64()==a.worker_uid {return 2}

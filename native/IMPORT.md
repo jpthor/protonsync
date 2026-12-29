@@ -18,7 +18,7 @@ Run in a private shell as the enrolled bot. Replace the example values first.
 
 ```sh
 import_android_contacts() {
-    /opt/vultimail-native/libexec/vultimail-tools import "$HOME/private/contacts.vcf" \
+    /opt/protonsync-native/libexec/protonsync-tools import "$HOME/private/contacts.vcf" \
         --account owner@example.invalid --expected 2941 \
         --sha256 REPLACE_WITH_OWNER_SUPPLIED_DIGEST "$@"
 }

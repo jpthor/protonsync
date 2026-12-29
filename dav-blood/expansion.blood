@@ -49,7 +49,7 @@ fn expand_series(item:Item,plan:Projection) -> Option<str> {
     let length=if event.end=="" {0i64} else {(seconds(event.end) ?? return .None)-first}
     let starts=occurrences(event,plan.lo,plan.hi,4096) ?? return .None
     let template=expansion_template(item.body) ?? return .None
-    let out="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//VultiMail//DAV//EN\r\n"
+    let out="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//ProtonSync//DAV//EN\r\n"
     for instant in starts {
         let start=expanded_stamp(event,instant) ?? return .None
         let end=expanded_stamp(event,instant+length) ?? return .None
@@ -70,7 +70,7 @@ fn expand_series(item:Item,plan:Projection) -> Option<str> {
 }
 
 test "expanding calendar reports honors exceptions and keeps the stored resource intact" {
-    let req=Request {method:"REPORT",path:"/vulti/default/",access:"calendar",depth:"1"}
+    let req=Request {method:"REPORT",path:"/protonsync/default/",access:"calendar",depth:"1"}
     let store=initial_store(2)
     store.items[5].body=store.items[5].body.replace("END:VEVENT","RRULE:FREQ=DAILY;COUNT=4\r\nEXDATE:20261225T100000Z\r\nEND:VEVENT")
     let .Some(meta)=resource(store.items[5].body,false) else {assert false;return}

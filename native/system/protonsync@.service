@@ -1,11 +1,11 @@
 [Unit]
-Description=VultiMail permission-scoped MCP session
+Description=ProtonSync permission-scoped MCP session
 After=network.target
 
 [Service]
-User=vultimail-worker
-LoadCredential=config.json:/etc/vultimail/config.json
-ExecStart=/opt/vultimail-native/libexec/vultimail-blood
+User=protonsync-worker
+LoadCredential=config.json:/etc/protonsync/config.json
+ExecStart=/opt/protonsync-native/libexec/protonsync-blood
 StandardInput=socket
 StandardOutput=inherit
 StandardError=journal

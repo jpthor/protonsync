@@ -1,16 +1,16 @@
 #!/bin/bash
 # No live transport or GPG. Only the mock accepts this synthetic SRP fixture.
 set -euo pipefail
-bin=${VULTIMAIL_AUTH_MOCK_BIN:-"$PWD/proton/build/vultimail-auth-mock"}
-[[ $EUID != 0 && $bin == /*/vultimail-auth-mock && -x $bin && ! -L $bin ]]
+bin=${PROTONSYNC_AUTH_MOCK_BIN:-"$PWD/proton/build/protonsync-auth-mock"}
+[[ $EUID != 0 && $bin == /*/protonsync-auth-mock && -x $bin && ! -L $bin ]]
 umask 077
 work=$(mktemp -d /tmp/vm-owner-check.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 (cd proton/authenticated/tty && blood check && blood build ownertty --emit staticlib --rt-prefix ownertty --release -o "$work/libownertty.a")
 "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror tests/owner_tty.c "$work/libownertty.a" -lm -lpthread -ldl -lutil -o "$work/owner-tty"
 "$work/owner-tty"
-unset VULTIMAIL_AUTH_ENROLL
-export VULTIMAIL_AUTH_DIR="$work/new" VULTIMAIL_MOCK_DIR="$work" VM_ENROLL_FIXTURE=1
+unset PROTONSYNC_AUTH_ENROLL
+export PROTONSYNC_AUTH_DIR="$work/new" PROTONSYNC_MOCK_DIR="$work" VM_ENROLL_FIXTURE=1
 mkdir "$work/new" "$work/imported"
 uid=$(id -u)
 fp=FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
@@ -142,7 +142,7 @@ printf '%s\n' '{}' > "$work/new/worker.json"
 deny --enable-filters "$work/filters"
 deny --check-access
 deny --calendar-inventory extra
-export VULTIMAIL_AUTH_DIR="$work/imported"
+export PROTONSYNC_AUTH_DIR="$work/imported"
 printf '%s}\n' "$pin" > "$work/profile"
 printf '%s,"grants":["send"],"senders":["fixture@example.invalid"]}\n' "$pin" > "$work/over"
 deny --migrate "$work/over" "$work/legacy"
@@ -156,7 +156,7 @@ for file in "$work/imported/"{worker,policy}.json; do
 done
 # A dedicated owner enrolls through the same mock SRP peer without a
 # shared worker handoff. A plan for a vanished calendar cannot be exported.
-export VULTIMAIL_AUTH_DIR="$work/family" VM_ENROLL_FIXTURE=1
+export PROTONSYNC_AUTH_DIR="$work/family" VM_ENROLL_FIXTURE=1
 mkdir "$work/family" "$work/dav"
 printf '{"user_id":"fixture-owner","fingerprint":"%s","address":"fixture@example.invalid","contacts":true,"calendar_id":"original","blocked_senders":[]}\n' "$fp" > "$work/family-profile"
 silent --init-dav "$work/family-profile"

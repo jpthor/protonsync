@@ -43,43 +43,43 @@ jobs:
         run: |
           git ls-files -z | native/check-sources.sh
           native/remote-config-test.sh
-          if git ls-files | grep -E '(^deploy/vultidav/|\.(py|pyc|whl|pex|pyz)$)'; then
+          if git ls-files | grep -E '(^deploy/protonsync-dav/|\.(py|pyc|whl|pex|pyz)$)'; then
             echo 'Legacy deployment or Python artifacts found in the native tree.' >&2
             exit 1
           fi
           native/export-source.sh
-          test "$(gzip -dc dist/vultimail-native-source.tar.gz | { git get-tar-commit-id; cat >/dev/null; })" = "$GITHUB_SHA"
-          tar -xzf dist/vultimail-native-source.tar.gz -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP/vultimail-source"
+          test "$(gzip -dc dist/protonsync-native-source.tar.gz | { git get-tar-commit-id; cat >/dev/null; })" = "$GITHUB_SHA"
+          tar -xzf dist/protonsync-native-source.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/protonsync-source"
           ./install.sh --build
-          tar -xzf dist/vultimail-native-linux-${{ matrix.arch }}.tar.gz
-          ./vultimail-native/offline.sh
-          native/remote-test.sh "$PWD/vultimail-native/libexec/vultimail-blood"
+          tar -xzf dist/protonsync-native-linux-${{ matrix.arch }}.tar.gz
+          ./protonsync-native/offline.sh
+          native/remote-test.sh "$PWD/protonsync-native/libexec/protonsync-blood"
       - name: Benchmark mixed MCP reads over isolated TLS
         run: |
-          export VULTIMAIL_BLOOD_BIN="$RUNNER_TEMP/vultimail-source/dist/vultimail-blood-linux-${{ matrix.arch }}"
+          export PROTONSYNC_BLOOD_BIN="$RUNNER_TEMP/protonsync-source/dist/protonsync-blood-linux-${{ matrix.arch }}"
           benchmarks/mcp-loopback.sh
       - name: Verify installation on a disposable runner
         run: |
-          cd "$RUNNER_TEMP/vultimail-source"
+          cd "$RUNNER_TEMP/protonsync-source"
           sudo bash tests/native_install_linux.sh --disposable-guest
           sudo bash tests/native_access_linux.sh --disposable-guest
-          sudo bash tests/native_upgrade_linux.sh --disposable-guest "$PWD/vultimail-native"
+          sudo bash tests/native_upgrade_linux.sh --disposable-guest "$PWD/protonsync-native"
           sudo bash native/remote-linux-test.sh --disposable-guest
       - name: Exercise the package under tini with networking disabled
         run: |
-          cd "$RUNNER_TEMP/vultimail-source"
+          cd "$RUNNER_TEMP/protonsync-source"
           docker build -t vm-tini - < tests/native_container.Dockerfile
           docker run --rm --init --network=none \
-            -v "$PWD/vultimail-native:/suite:ro" -v "$PWD/tests:/tests:ro" \
+            -v "$PWD/protonsync-native:/suite:ro" -v "$PWD/tests:/tests:ro" \
             vm-tini bash /tests/native_container_linux.sh --disposable-container /suite
       - name: Collect verified suite
         run: |
           mkdir -p "$RUNNER_TEMP/verified"
-          cd "$RUNNER_TEMP/vultimail-source"
+          cd "$RUNNER_TEMP/protonsync-source"
           sha256sum --check dist/*.tar.gz.sha256
-          name=vultimail-suite-linux-${{ matrix.arch }}.tar.gz
-          cp dist/vultimail-native-linux-${{ matrix.arch }}.tar.gz "$RUNNER_TEMP/verified/$name"
+          name=protonsync-suite-linux-${{ matrix.arch }}.tar.gz
+          cp dist/protonsync-native-linux-${{ matrix.arch }}.tar.gz "$RUNNER_TEMP/verified/$name"
           cd "$RUNNER_TEMP/verified"
           sha256sum "$name" > "$name.sha256"
       - uses: actions/upload-artifact@v4
@@ -92,12 +92,12 @@ jobs:
         if: matrix.arch == 'x86_64'
         run: |
           cd dist
-          sha256sum --check vultimail-native-source.tar.gz.sha256
+          sha256sum --check protonsync-native-source.tar.gz.sha256
       - uses: actions/upload-artifact@v4
         if: matrix.arch == 'x86_64'
         with:
           name: suite-source
-          path: dist/vultimail-native-source.tar.gz*
+          path: dist/protonsync-native-source.tar.gz*
           if-no-files-found: error
           compression-level: 0
       - name: Measure issuer and DAV against the previous bsqlite release
@@ -108,7 +108,7 @@ jobs:
           git archive 981bb832f6e81c5839b76a31a842aa2ccbd5444a proton/crypto proton/vmdb dav-blood | tar xf - -C "$previous"
           "$previous/proton/vmdb/build.sh"
           (cd "$previous/dav-blood" && blood pkg fetch && blood check && BLOOD_CPU=generic blood build --release -o davpilot)
-          benchmarks/native-pairs.sh "$previous" "$RUNNER_TEMP/vultimail-source" > "$RUNNER_TEMP/issuer.csv"
+          benchmarks/native-pairs.sh "$previous" "$RUNNER_TEMP/protonsync-source" > "$RUNNER_TEMP/issuer.csv"
           test "$(wc -l < "$RUNNER_TEMP/issuer.csv")" -eq 41
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'

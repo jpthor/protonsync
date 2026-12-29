@@ -1,6 +1,6 @@
 Package {
-    name: "vultimail"
+    name: "protonsync"
     version: "0.1.0"
-    entry: "vultimail.main"
+    entry: "protonsync.main"
     ffi: .Some { value: Ffi { symbols: [] } }
 }

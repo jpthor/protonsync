@@ -20,11 +20,11 @@ import (
 // Only the isolated owner with synthetic HTTP, account and storage fixtures.
 func startContactFixture(t *testing.T, scope record, prepare ...func(func(string, record), *pgp.KeyRing)) (string, func(string, record), func(string, record) record) {
 	t.Helper()
-	bin := os.Getenv("VULTIMAIL_AUTH_MOCK_BIN")
+	bin := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN")
 	if bin == "" {
 		t.Skip("mock-linked owner required")
 	}
-	if !filepath.IsAbs(bin) || filepath.Base(bin) != "vultimail-auth-mock" {
+	if !filepath.IsAbs(bin) || filepath.Base(bin) != "protonsync-auth-mock" {
 		t.Fatal("invalid fixture binary")
 	}
 	dir := fixture[string](t)(os.MkdirTemp("/tmp", "vm-contact-"))
@@ -68,7 +68,7 @@ func startContactFixture(t *testing.T, scope record, prepare ...func(func(string
 		setup(write, ring)
 	}
 	cmd := exec.Command(bin)
-	cmd.Env = []string{"VM_CONTACT_CAPTURE=1", "VM_LABEL_CAPTURE=1", "VULTIMAIL_AUTH_DIR=" + dir, "VULTIMAIL_MOCK_DIR=" + dir, "VM_EVENT_CAPTURE=1"}
+	cmd.Env = []string{"VM_CONTACT_CAPTURE=1", "VM_LABEL_CAPTURE=1", "PROTONSYNC_AUTH_DIR=" + dir, "PROTONSYNC_MOCK_DIR=" + dir, "VM_EVENT_CAPTURE=1"}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestContactWorkflowsCompatibility(t *testing.T) {
 	const id = "1700000000-00112233445566778899aabbccddeeff"
 	text := legacyJSON([]any{"contact-recovery-v1", "fixture-owner", id, []record{item}})
 	pair := legacyJSON([]string{driveWrap(ring, text, nil), driveSign(ring, text)})
-	t.Setenv("VULTIMAIL_AUTH_DIR", dir)
+	t.Setenv("PROTONSYNC_AUTH_DIR", dir)
 	folder := fixture[string](t)(recoveryDirectory("fixture-owner"))
 	if os.WriteFile(filepath.Join(folder, id), pair, 0600) != nil {
 		t.Fatal("write recovery fixture")

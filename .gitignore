@@ -8,7 +8,7 @@ config.json
 
 .DS_Store
 *-domains.html
-VultiMail-ubuntu.tar.gz
+ProtonSync-ubuntu.tar.gz
 *.device
 names.sqlite*
 *.vcf

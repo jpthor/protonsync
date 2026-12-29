@@ -1,7 +1,7 @@
 {
   "mcpServers": {
-    "vultimail": {
-      "command": "/usr/local/bin/vultimail-mcp",
+    "protonsync": {
+      "command": "/usr/local/bin/protonsync-mcp",
       "args": []
     }
   }

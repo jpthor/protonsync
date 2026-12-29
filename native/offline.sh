@@ -21,8 +21,8 @@ jq -n --argjson uid "$uid" '{
           "tree_write","upload"],event_delete:true},
     simplelogin:{token:("b"*64),write:true,delete:false,forwarding:false}
 }' >"$old"
-timeout 15 env -i CREDENTIALS_DIRECTORY="$d" VULTIMAIL_TEST_SOCKET="$d/socket" \
-    VULTIMAIL_TEST_SL_SOCKET="$d/sl_socket" ./libexec/vultimail-blood >"$d/rpc" <<'RPC'
+timeout 15 env -i CREDENTIALS_DIRECTORY="$d" PROTONSYNC_TEST_SOCKET="$d/socket" \
+    PROTONSYNC_TEST_SL_SOCKET="$d/sl_socket" ./libexec/protonsync-blood >"$d/rpc" <<'RPC'
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
@@ -32,7 +32,7 @@ RPC
 jq -es --slurpfile old "$old" '
     $old[0].protonlite as $p | .[1].result.tools as $tools |
     .[2].result.structuredContent as $c | $c.service_permissions as $s |
-    map(.id)==[1,2,3] and .[0].result.serverInfo.name=="VultiMail" and
+    map(.id)==[1,2,3] and .[0].result.serverInfo.name=="ProtonSync" and
     (.[1].result.nextCursor==null) and ($tools|length)==94 and
     ($tools|map(.name)|unique|length)==($tools|length) and
     all($tools[]; .inputSchema.type=="object") and

@@ -21,16 +21,16 @@ case "$(uname -sm)" in
     'Linux x86_64') arch=x86_64 ;;
     *) echo 'Requires Linux ARM64 or x86-64.' >&2; exit 2 ;;
 esac
-archive="dist/vultimail-native-linux-$arch.tar.gz"
+archive="dist/protonsync-native-linux-$arch.tar.gz"
 [[ -f $archive && -f $archive.sha256 ]] || { echo 'Run ./install.sh --build first.' >&2; exit 1; }
 umask 077
-temp=$(mktemp -d /var/tmp/vultimail.XXXXXXXX)
+temp=$(mktemp -d /var/tmp/protonsync.XXXXXXXX)
 trap 'rm -rf -- "$temp"' EXIT
 cp -- "$archive" "$temp/release"
 read -r pin _ < "$archive.sha256"
 [[ $pin =~ ^[0-9a-f]{64}$ ]]
 echo "$pin  $temp/release" | sha256sum --check --quiet
 tar -xzf "$temp/release" --no-same-owner -C "$temp"
-cd "$temp/vultimail-native"
+cd "$temp/protonsync-native"
 umask 022
 ./install "$@"

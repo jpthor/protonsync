@@ -10,7 +10,7 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 cp tools/*.{blood,lock} "$stage/"
 if "$mock"; then
-    [[ $out == */vultimail-tools-mock ]]
+    [[ $out == */protonsync-tools-mock ]]
     cp tools-relay-mock.blood "$stage/relay.blood"
 fi
 cd "$stage"

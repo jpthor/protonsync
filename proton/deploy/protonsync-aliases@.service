@@ -1,0 +1,13 @@
+[Unit]
+Description=ProtonSync single SimpleLogin request
+
+[Service]
+LoadCredential=simplelogin.json:%h/.config/protonsync-aliases/simplelogin.json
+ExecStart=%h/.local/libexec/protonsync-aliases
+StandardInput=socket
+StandardOutput=inherit
+StandardError=null
+UMask=0077
+NoNewPrivileges=true
+LimitCORE=0
+RuntimeMaxSec=44

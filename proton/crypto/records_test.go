@@ -82,7 +82,7 @@ func TestRecordFixture(t *testing.T) {
 		"Body": fixture[string](t)(cipher(addresses, "<html><style>hidden</style><body><p>Private &amp; synthetic</p><script>hidden</script><div>Zoë</div></body></html>").GetArmored())}})
 	const card = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:Zoë & Mei\r\nEMAIL:demo@example.invalid\r\nEND:VCARD\r\n"
 	write("contact.json", record{"Code": 1000, "Contact": record{"ID": "c1", "Cards": []record{{"Type": 1, "Data": fixture[string](t)(cipher(user, card).GetArmored())}}}})
-	const event = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//VultiMail//DAV Fixture//EN\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20261224T080000Z\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nSUMMARY:Fixture meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	const event = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//ProtonSync//DAV Fixture//EN\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20261224T080000Z\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nSUMMARY:Fixture meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 	split := fixture[*pgp.PGPSplitMessage](t)(cipher(events, event).SplitMessage())
 	write("event.json", record{"Code": 1000, "Event": record{"ID": "e1", "CalendarID": "fixture-calendar", "SharedKeyPacket": split.GetBinaryKeyPacket(),
 		"SharedEvents": []record{{"Type": 1, "Data": split.GetBinaryDataPacket()}}}})

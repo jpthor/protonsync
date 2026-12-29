@@ -110,8 +110,8 @@ fn dav_invite(mut a:Account,op:str,args:std.json.DocNode) -> str needs {std.sys.
     let body="You're invited to sync your Proton contacts and calendars with your iPhone or Android phone. Changes you make on your phone appear in Proton and vice versa.\n\n1. Reply to this email to accept the invitation. Any reply within 24 hours counts. To decline, ignore this email.\n\n2. Connect your Proton account so the family sync server can read and update your contacts and the calendars you choose.\n$origin/\n\nYou'll need the family administrator's help to finish setup privately. The site never asks for your Proton password. Never email passwords or codes."
     let agents=provider_bool(cfg.root(),"agents")
     if agents {
-        subject="Join the family VultiMail server"
-        body="You are invited to VultiMail. Open your private link within 24 hours and sign in using the invited email address. No reply is needed.\n$origin/agents#PRIVATE-LINK\n\nVultiMail can sync your phone contacts and calendars and connect your own assistant. You choose the access. This independent service runs on the family server and will store an encrypted Proton session there. Use it only if you trust the operator. Never forward this link or email passwords or codes."
+        subject="Join the family ProtonSync server"
+        body="You are invited to ProtonSync. Open your private link within 24 hours and sign in using the invited email address. No reply is needed.\n$origin/agents#PRIVATE-LINK\n\nProtonSync can sync your phone contacts and calendars and connect your own assistant. You choose the access. This independent service runs on the family server and will store an encrypted Proton session there. Use it only if you trust the operator. Never forward this link or email passwords or codes."
     }
     let draft="\"sender\":${quoted(sender)},\"subject\":${quoted(subject)},\"body\":${quoted(body)}"
     if op=="dav_invitation_info" && owner_fields(args,["sender"]) {

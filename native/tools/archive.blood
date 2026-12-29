@@ -1,6 +1,6 @@
 namespace vmtools
 
-const BACKUP_HEADER:str="VultiMail backup 1\n"
+const BACKUP_HEADER:str="ProtonSync backup 1\n"
 const BACKUP_LIMIT:u64=268435456
 
 priv fn backup_filename(path:str) -> bool {

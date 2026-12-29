@@ -22,11 +22,11 @@ import (
 // Only the isolated owner with synthetic HTTP, account and storage fixtures.
 func startDriveFixture(t *testing.T, scope record, prepare ...func(string)) (string, func(string, record), func(string, record) record) {
 	t.Helper()
-	bin := os.Getenv("VULTIMAIL_AUTH_MOCK_BIN")
+	bin := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN")
 	if bin == "" {
 		t.Skip("mock-linked owner required")
 	}
-	if !filepath.IsAbs(bin) || filepath.Base(bin) != "vultimail-auth-mock" {
+	if !filepath.IsAbs(bin) || filepath.Base(bin) != "protonsync-auth-mock" {
 		t.Fatal("invalid fixture binary")
 	}
 	dir := fixture[string](t)(os.MkdirTemp("/tmp", "vm-drive-"))
@@ -50,7 +50,7 @@ func startDriveFixture(t *testing.T, scope record, prepare ...func(string)) (str
 		setup(dir)
 	}
 	cmd := exec.Command(bin)
-	cmd.Env = []string{"VULTIMAIL_AUTH_DIR=" + dir, "VULTIMAIL_MOCK_DIR=" + dir, "VM_EVENT_CAPTURE=1", "VM_CLEANUP_CAPTURE=1", "VM_MAIL_CAPTURE=1", "VM_FILTER_CAPTURE=1", "VM_MAIL_PAGES=1", "VM_LABEL_CAPTURE=1", "VM_BULK=1"}
+	cmd.Env = []string{"PROTONSYNC_AUTH_DIR=" + dir, "PROTONSYNC_MOCK_DIR=" + dir, "VM_EVENT_CAPTURE=1", "VM_CLEANUP_CAPTURE=1", "VM_MAIL_CAPTURE=1", "VM_FILTER_CAPTURE=1", "VM_MAIL_PAGES=1", "VM_LABEL_CAPTURE=1", "VM_BULK=1"}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

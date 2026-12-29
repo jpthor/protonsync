@@ -3,7 +3,7 @@
 set -euo pipefail
 export LC_ALL=C
 exe=${1:?worker}
-tmp=$(mktemp -d /tmp/vmr-test.XXXXXXXX)
+tmp=$(mktemp -d /tmp/psr-test.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 uid=$(id -u)
 [[ $uid != 0 ]]
@@ -11,13 +11,13 @@ digest() { sha256sum | cut -d' ' -f1; }
 request() {
     local body=${5-}
     printf '%s %s HTTP/1.1\r\nHost: %s.example.org\r\nContent-Length: %s\r\n%b\r\n%s' "$2" "$4" "$3" "${#body}" "${6-}" "$body" |
-        env -i VULTIMAIL_REMOTE_UID="$uid" VULTIMAIL_REMOTE_LABEL="$1" VULTIMAIL_REMOTE_FIXTURE="$tmp" \
-            VULTIMAIL_AUTH_HOST=auth.example.org VULTIMAIL_MCP_HOST=mcp.example.org "$exe" > "$tmp/out"
+        env -i PROTONSYNC_REMOTE_UID="$uid" PROTONSYNC_REMOTE_LABEL="$1" PROTONSYNC_REMOTE_FIXTURE="$tmp" \
+            PROTONSYNC_AUTH_HOST=auth.example.org PROTONSYNC_MCP_HOST=mcp.example.org "$exe" > "$tmp/out"
 }
 expect() { grep -Fq "$1" "$tmp/out" || { echo "expected $1 at line ${BASH_LINENO[0]}" >&2; head -c 180 "$tmp/out" >&2; exit 1; }; }
 form='Origin: https://auth.example.org\r\nContent-Type: application/x-www-form-urlencoded\r\n'
 request welcome GET auth /agents
-expect 'Join VultiMail'
+expect 'Join ProtonSync'
 request welcome POST auth /agents 'address=Test%40example.org' "$form"
 expect "Location: /agents/family-$(printf test@example.org | digest | cut -c1-16)"
 init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'
@@ -30,11 +30,11 @@ for user in alex kim; do
     printf '{"backend":"protonlite","protonlite":{"uid":%s,"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","services":[]}}' "$uid" > "$dir/worker.json"
     request "$user" POST auth "/agents/$user" step=start "$form"
     expect 'Secure; HttpOnly; SameSite=Strict'
-    token=$(sed -n 's/^Set-Cookie: __Host-vm-agent=\(vm1_[a-f0-9]*\);.*/\1/p' "$tmp/out")
+    token=$(sed -n 's/^Set-Cookie: __Host-protonsync-agent=\(vm1_[a-f0-9]*\);.*/\1/p' "$tmp/out")
     [[ ${#token} == 68 ]]
-    proof=$(printf 'vultimail-agent-v1|%s|auth.example.org|mcp.example.org|%s' "$user" "$token" | digest)
+    proof=$(printf 'protonsync-agent-v1|%s|auth.example.org|mcp.example.org|%s' "$user" "$token" | digest)
     expect "<code>$proof</code>"
-    cookie="${form}Cookie: __Host-vm-agent=$token\r\n"
+    cookie="${form}Cookie: __Host-protonsync-agent=$token\r\n"
     request "$user" POST auth "/agents/$user" step=finish "$cookie"
     expect 'Waiting for approval'
     printf 'v1|%s|%s|%s\n' "$(($(date +%s)+3600))" "$(digest < "$dir/worker.json")" "$proof" > "$dir/current"

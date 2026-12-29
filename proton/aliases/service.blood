@@ -1,4 +1,4 @@
-namespace vultimail
+namespace protonsync
 
 extern service AliasHttp {
     fn fetch(key: [u8], method: [u8], path: [u8], body: [u8], mut reply: [u8]) -> u64 = "vm_alias_fetch";

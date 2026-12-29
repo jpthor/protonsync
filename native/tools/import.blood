@@ -84,7 +84,7 @@ fn import_run(opts:ImportArgs,cards:Vec<Card>) -> bool needs {std.sys.ProcSys,To
 
 fn import_main(args:Vec<str>) -> u8 needs {std.sys.ProcSys,ToolSys,std.sys.Env,std.sys.Clock,std.os.Libc,std.sys.Stdio} {
     let .Some(opts)=parse_import(args) else {
-        std.sys.Stdio.eprintln("Usage: vultimail-tools import /absolute/path.vcf --account EMAIL --expected COUNT --sha256 DIGEST [--offline | --apply [--limit N]] [--batch-size 1-100]")
+        std.sys.Stdio.eprintln("Usage: protonsync-tools import /absolute/path.vcf --account EMAIL --expected COUNT --sha256 DIGEST [--offline | --apply [--limit N]] [--batch-size 1-100]")
         return 2
     }
     do_import(opts) ?? {std.sys.Stdio.eprintln("Unable to open or lock the private Android export.");return 2}

@@ -1,21 +1,21 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>Join VultiMail</title>
+<meta name="referrer" content="no-referrer"><title>Join ProtonSync</title>
 <link rel="stylesheet" href="/join.css"><script type="module" src="/join.js"></script>
 </head><body><main>
-<header><span class="mark" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5l9 15 9-15M3 5l9 7 9-7"/></svg></span> VultiMail <span id="progress">Account setup</span></header>
-<section id="welcome"><h1>Join VultiMail</h1>
+<header><span class="mark" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5l9 15 9-15M3 5l9 7 9-7"/></svg></span> ProtonSync <span id="progress">Account setup</span></header>
+<section id="welcome"><h1>Join ProtonSync</h1>
 <p id="intro">Open your private invitation link.</p>
 <noscript>This browser needs JavaScript and Web Crypto to sign in.</noscript>
 <form id="begin" hidden><label>Invited email<input type="email" id="address" autocomplete="email" autocapitalize="none" required maxlength="254"></label>
 <p class="note">Only continue if you trust this server. It can access your Proton account using a session and mailbox key.</p>
 <button>Continue</button></form></section>
-<section id="sign" hidden><h1>Sign in to VultiMail</h1>
+<section id="sign" hidden><h1>Sign in to ProtonSync</h1>
 <p id="identity"></p><form id="secret"><label>Proton account password<input type="password" id="password" autocomplete="off" required></label>
 <p>Your password stays on this device.</p><button>Sign in</button></form></section>
 <section id="human" hidden><h1>Verify with Proton</h1><p><a id="check" target="_blank" rel="noopener noreferrer">Open verification at verify.proton.me</a>. Return here once you have completed it.</p><button id="resume">I completed verification</button></section>
-<section id="factor" hidden><h1>Two-step verification</h1><p>VultiMail sends this code to Proton once.</p><form id="second"><label>Authenticator code<input id="otp" inputmode="numeric" autocomplete="off" required pattern="[0-9]{6}" maxlength="6"></label><button>Verify</button></form></section>
+<section id="factor" hidden><h1>Two-step verification</h1><p>ProtonSync sends this code to Proton once.</p><form id="second"><label>Authenticator code<input id="otp" inputmode="numeric" autocomplete="off" required pattern="[0-9]{6}" maxlength="6"></label><button>Verify</button></form></section>
 <section id="mailbox" hidden><h1>Unlock your mailbox</h1><form id="unlock"><label>Separate mailbox password<input type="password" id="mailpass" autocomplete="off" required></label><p>Used only on this device to derive the mailbox key.</p><button>Unlock</button></form></section>
 <section id="choices" hidden><h1>Choose access</h1><p id="verified"></p>
 <form id="approve"><fieldset><legend>Grok access</legend><button type="button" id="allgrants" class="select">Select all</button>
@@ -50,4 +50,4 @@
 <section id="finish" hidden><h1 id="result">You’re connected</h1><p id="save">Save the phone passwords before closing this page. Never paste them in chat.</p><div id="details"></div><button class="quiet" id="erase">Clear setup details</button></section>
 <section id="closed" hidden><h1>Setup closed</h1><p>Close this tab. Use your agent’s private connection settings to check access.</p></section>
 <p id="message" role="status" aria-live="polite"></p><button id="cancel" class="quiet" hidden>Cancel setup</button>
-<footer>VultiMail · Independent client for Proton</footer></main></body></html>
+<footer>ProtonSync · Independent client for Proton</footer></main></body></html>

@@ -68,7 +68,7 @@ fn run(path:str) -> bool needs {std.os.Libc} fails {std.os.Errno} {
 
 pub fn main() -> u8 needs {std.os.Libc,std.sys.Env} {
     if !std.os.args().is_empty() {return 2}
-    if run("/run/vultimail.sock") ?? false {0} else {1}
+    if run("/run/protonsync.sock") ?? false {0} else {1}
 }
 
 test "drain the last bytes before observing peer EOF" {

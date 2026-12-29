@@ -1,8 +1,8 @@
 # CardDAV contact REPORT performance on Linux
 
-These historical commands use the [comparison harness from 241f1c5](https://github.com/jpthor/vultimail/blob/241f1c5/benchmarks/audit-linux.sh). Run them from that revision.
+These historical commands use the [comparison harness from 241f1c5](https://github.com/jpthor/protonsync/blob/241f1c5/benchmarks/audit-linux.sh). Run them from that revision.
 
-The [release source](https://github.com/jpthor/vultimail/tree/eb5756b) includes the self-contained relay, QR renderer and static third-party libraries from 7293e3b. [6eadb38](https://github.com/jpthor/vultimail/commit/6eadb38) changes the benchmark harness and workflow only. The comparison uses the [previous gateway](https://github.com/jpthor/vultimail/tree/13fd939) and the [original Python reference](https://github.com/jpthor/vultimail/tree/1952659). All records, credentials and responses were synthetic.
+The [release source](https://github.com/jpthor/protonsync/tree/eb5756b) includes the self-contained relay, QR renderer and static third-party libraries from 7293e3b. [6eadb38](https://github.com/jpthor/protonsync/commit/6eadb38) changes the benchmark harness and workflow only. The comparison uses the [previous gateway](https://github.com/jpthor/protonsync/tree/13fd939) and the [original Python reference](https://github.com/jpthor/protonsync/tree/1952659). All records, credentials and responses were synthetic.
 
 ## Repeated queries
 
@@ -45,17 +45,17 @@ The first REPORT follows discovery and includes the first inventory. It was 9.7%
 | ARM64 | 12,582,365 | 12,588,644 | +6,279 |
 | x86-64 | 13,706,491 | 13,711,568 | +5,077 |
 
-The comparison starts with the static-library build at 13fd939. The [baseline jobs](https://github.com/jpthor/vultimail/actions/runs/51630662145) uploaded both verified archives before the historical benchmark setup failed on a missing wheel path. The successful rerun used the correct archive root for the Python dependency locks. The packages here correspond to 6eadb38, before the subsequent [library changes](NATIVE-PORTS.md). The earlier 6.85 MiB ARM64 archive relied on shared third-party libraries. Both current archives include the Blood relay and bundled third-party libraries. Each archive was downloaded, checked for the expected ELF architecture and verified against all 62 manifest entries. The source export matches the hosted commit. SHA-256 values follow.
+The comparison starts with the static-library build at 13fd939. The [baseline jobs](https://github.com/jpthor/protonsync/actions/runs/51630662145) uploaded both verified archives before the historical benchmark setup failed on a missing wheel path. The successful rerun used the correct archive root for the Python dependency locks. The packages here correspond to 6eadb38, before the subsequent [library changes](NATIVE-PORTS.md). The earlier 6.85 MiB ARM64 archive relied on shared third-party libraries. Both current archives include the Blood relay and bundled third-party libraries. Each archive was downloaded, checked for the expected ELF architecture and verified against all 62 manifest entries. The source export matches the hosted commit. SHA-256 values follow.
 
 ```text
-f97d93ba9ac6269973f092fa7470c8db003c15d1ebeea8fa61d777ee6751b3dd  vultimail-native-source.tar.gz
-ca6844149e41ecc7e227e55c11ffe45204a47a45cc9509b9b4dd91ebe7f63c5f  vultimail-suite-linux-arm64.tar.gz
-5a3e78dd9ad41307d304b8c944387d5e50f6d18baa2027b4f4ed7e0736a2e1d4  vultimail-suite-linux-x86_64.tar.gz
+f97d93ba9ac6269973f092fa7470c8db003c15d1ebeea8fa61d777ee6751b3dd  protonsync-native-source.tar.gz
+ca6844149e41ecc7e227e55c11ffe45204a47a45cc9509b9b4dd91ebe7f63c5f  protonsync-suite-linux-arm64.tar.gz
+5a3e78dd9ad41307d304b8c944387d5e50f6d18baa2027b4f4ed7e0736a2e1d4  protonsync-suite-linux-x86_64.tar.gz
 ```
 
 ## Verification and reproduction
 
-The [Linux run](https://github.com/jpthor/vultimail/actions/runs/51631930588) uses unprivileged synthetic checks and disposable systemd installations. Blood checks include generated cases, fuzz tests, AddressSanitizer and release builds. Integration checks cover lease replacement, throttle handling, checkpoint replacement during an owner call, revocation, deletion, different projections and valid checkpoints whose byte encoding differs. Each architecture runs installation, permission checks, upgrade and rollback. Neither live Proton latency nor phone behavior is measured.
+The [Linux run](https://github.com/jpthor/protonsync/actions/runs/51631930588) uses unprivileged synthetic checks and disposable systemd installations. Blood checks include generated cases, fuzz tests, AddressSanitizer and release builds. Integration checks cover lease replacement, throttle handling, checkpoint replacement during an owner call, revocation, deletion, different projections and valid checkpoints whose byte encoding differs. Each architecture runs installation, permission checks, upgrade and rollback. Neither live Proton latency nor phone behavior is measured.
 
 To rerun the hosted timing method, follow [environment preparation](AUDIT.md#reproduction) and use the archived locks from the reference root, including its vendor directory. After building the new release and SDK, build the old DAV gateway at 13fd939 with the generic CPU target. Put copies of the new SDK and mock owner in the earlier build's proton/build directory. Run these from the new checkout in a disposable Linux environment.
 

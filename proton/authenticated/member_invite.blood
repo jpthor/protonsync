@@ -7,7 +7,7 @@ service InviteIO {
 
 layer InviteIO.Local: InviteIO needs {InviteDB,std.sys.Env,std.os.Libc,std.sys.Random,std.sys.Clock,ProtonCurl} {
     fn owner(action:str,scope:str) -> str {
-        let root=std.sys.Env.var("VULTIMAIL_AUTH_DIR") ?? return ""
+        let root=std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? return ""
         let dir=owner_directory(root) ?? return ""
         defer dir.close_quiet()
         let req=obj(scope)
@@ -39,8 +39,8 @@ layer InviteIO.Local: InviteIO needs {InviteDB,std.sys.Env,std.os.Libc,std.sys.R
         "{\"verified\":true,\"account\":${quoted(label)}}"
     }
     fn family(fields:str) -> str {
-        if std.sys.Env.var("VULTIMAIL_AUTH_DIR").is_some() {return ""}
-        let root=std.sys.Env.var("VULTIDAV_FAMILY_DIR") ?? return ""
+        if std.sys.Env.var("PROTONSYNC_AUTH_DIR").is_some() {return ""}
+        let root=std.sys.Env.var("PROTONSYNC_DAV_FAMILY_DIR") ?? return ""
         let req=obj(fields)
         if req.is_empty() {return ""}
         family_storage(root,req.root())
@@ -70,14 +70,14 @@ fn member_origin(origin:str) -> bool {
 }
 
 priv fn signed_join(seed:[u8],agents:bool,origin:str,sender:str,address:str,issued:u64) -> str {
-    let purpose=if agents {"vultimail-agent-join-v2"} else {"vultidav-join-v1"}
+    let purpose=if agents {"protonsync-agent-join-v2"} else {"protonsync-dav-join-v1"}
     let payload="[\"$purpose\",${quoted(origin)},${quoted(sender)},${quoted(address)},$issued]"
     let data=std.bytes.of_str(payload)
     let signature=std.crypto.ed25519_sign_slice(seed,data)
     "${std.enc.hex_str(data)}.${std.enc.hex_str(signature)}"
 }
 
-fn browser_ticket(proof:str) -> str {fixture_digest("vultimail-browser-v1|$proof")}
+fn browser_ticket(proof:str) -> str {fixture_digest("protonsync-browser-v1|$proof")}
 
 priv fn invitation_transaction(path:str,action:str,origin:str,req:std.json.DocNode,agents:bool) -> str
     needs {InviteDB,std.os.Libc,std.sys.Random,std.sys.Clock} {

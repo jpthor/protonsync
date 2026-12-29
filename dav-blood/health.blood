@@ -85,7 +85,7 @@ fn gateway(mut pending:Pending,mut index:Store,request:Request,body:str) -> str 
     let reply=gateway_request(mut pending,mut index,request,body)
     let marker=index.instance.clone()
     let header="HTTP/1.1 401 Unauthorized\r\n"
-    if reply.starts_with(header) {return "${header}X-VultiMail-DAV: $marker\r\n${reply[header.len()..reply.len()]}"}
+    if reply.starts_with(header) {return "${header}X-ProtonSync-DAV: $marker\r\n${reply[header.len()..reply.len()]}"}
     reply
 }
 

@@ -1,7 +1,7 @@
 # Linux issuer lookup and package size
 
-[Release e85639f](https://github.com/jpthor/vultimail/actions/runs/51634280289)
-compared with [981bb83](https://github.com/jpthor/vultimail/actions/runs/51633455632).
+[Release e85639f](https://github.com/jpthor/protonsync/actions/runs/51634280289)
+compared with [981bb83](https://github.com/jpthor/protonsync/actions/runs/51633455632).
 The existing settings path reads one Blood bsqlite snapshot and validates the
 32-byte seed before deriving the public key. Initialization still rechecks
 under a write transaction. File checks run on each call. There is no

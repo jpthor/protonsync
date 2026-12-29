@@ -1,12 +1,12 @@
 #!/bin/bash
 # Only after native_install_linux.sh in an empty disposable systemd guest.
 set -euo pipefail
-[[ ${1:-} == --disposable-guest && $EUID == 0 && ! -e /etc/vultimail/config.json ]] || exit 2
-base=/opt/vultimail-native
+[[ ${1:-} == --disposable-guest && $EUID == 0 && ! -e /etc/protonsync/config.json ]] || exit 2
+base=/opt/protonsync-native
 uid=$(id -u vmtestowner)
-[[ $(cat "$base/installation") == "$uid vultimail" ]] || exit 2
+[[ $(cat "$base/installation") == "$uid protonsync" ]] || exit 2
 admin="$base/install"
-config=/etc/vultimail/config.json
+config=/etc/protonsync/config.json
 token=$(printf 'a%.0s' {1..64})
 alias_token=$(printf 'b%.0s' {1..64})
 handoff() {
@@ -54,7 +54,7 @@ runuser -u vmtestowner -- "$d/check" "$d/peer/sl_socket" &
 peer=$!
 for i in {1..100}; do [[ -S $d/peer/sl_socket ]] && break; sleep .02; done
 [[ -S $d/peer/sl_socket ]]
-env -i CREDENTIALS_DIRECTORY="$d/peer" VULTIMAIL_TEST_SOCKET="$d/peer/socket" VULTIMAIL_TEST_SL_SOCKET="$d/peer/sl_socket" "$base/libexec/vultimail-blood" > "$d/report" <<'MCP'
+env -i CREDENTIALS_DIRECTORY="$d/peer" PROTONSYNC_TEST_SOCKET="$d/peer/socket" PROTONSYNC_TEST_SL_SOCKET="$d/peer/sl_socket" "$base/libexec/protonsync-blood" > "$d/report" <<'MCP'
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"capabilities","arguments":{"check_services":true}}}

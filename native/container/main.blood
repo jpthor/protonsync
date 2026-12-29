@@ -56,7 +56,7 @@ fn valid_alias_file(raw:str) -> bool fails {std.json.Bad} {
 }
 
 fn allow_peer(mcp:bool,uid:u32,owner:u32,worker:u32) -> bool {
-    // MCP authorisation is the kernel check against root:vultimail-clients.
+    // MCP authorisation is the kernel check against root:protonsync-clients.
     // The alias socket also checks peer credentials before spawning.
     mcp || (uid!=0 && (uid==worker || uid==owner))
 }
@@ -116,9 +116,9 @@ fn serve(cfg:Listener) -> u8 needs {std.Unsafe,Linux,std.os.Libc} fails {std.os.
 }
 
 fn switched() -> bool needs {std.sys.Process,std.os.Libc} fails {std.os.Errno} {
-    if std.os.exists("/etc/vultimail-native/config.json.previous")? ||
-       std.os.exists("/etc/vultimail-native/config.json.proposed")? {return false}
-    let cmd=std.sys.argv_command(["/usr/bin/cmp","-s","/usr/local/bin/vultimail-mcp","/opt/vultimail-native/relays/native"])
+    if std.os.exists("/etc/protonsync-native/config.json.previous")? ||
+       std.os.exists("/etc/protonsync-native/config.json.proposed")? {return false}
+    let cmd=std.sys.argv_command(["/usr/bin/cmp","-s","/usr/local/bin/protonsync-mcp","/opt/protonsync-native/relays/native"])
     let _=std.sys.Process.run(cmd) ?? return false
     true
 }
@@ -133,22 +133,22 @@ fn start(mcp:bool) -> u8 needs {std.Unsafe,Linux,std.os.Libc,std.sys.Env,std.sys
     if mcp {
         // Exclude a concurrent rollback or policy edit from the relay
         // check until all sessions have stopped and the socket is gone.
-        let base="/etc/vultimail-native"
+        let base="/etc/protonsync-native"
         let lock=std.os.open(base,std.os.O_RDONLY | std.os.o_directory() | std.os.o_nofollow() | std.os.O_CLOEXEC,0)?
         defer std.os.close(move lock)?
         std.os.flock(lock,.SharedNonBlocking)?
         if !directory(base,0,0o040700)? || !switched()? {return 2}
-        let raw=private_file("/etc/vultimail-native/config.json",0)?
-        let marker=private_file("/opt/vultimail-native/container",0)?
+        let raw=private_file("/etc/protonsync-native/config.json",0)?
+        let marker=private_file("/opt/protonsync-native/container",0)?
         let owner=owner_id(worker,marker,raw)
-        if owner==0 || !directory("/var/lib/vultimail-protonlite",owner,0o040711)? {return 2}
+        if owner==0 || !directory("/var/lib/protonsync-protonlite",owner,0o040711)? {return 2}
         let snapshot=seal(raw,ids)
         if snapshot<3 {return 2}
-        return serve(Listener {worker,group,snapshot,owner,mcp,path:"/run/vultimail.sock",credentials:"/proc/self/fd"})?
+        return serve(Listener {worker,group,snapshot,owner,mcp,path:"/run/protonsync.sock",credentials:"/proc/self/fd"})?
     }
     let home=std.sys.Env.var("HOME") ?? ""
-    let dir="$home/.config/vultimail-aliases"
-    let base="/var/lib/vultimail-simplelogin"
+    let dir="$home/.config/protonsync-aliases"
+    let base="/var/lib/protonsync-simplelogin"
     if !home.starts_with("/") || dir.len()>4000 || !directory(base,uid,0o040711)? ||
        !directory(dir,uid,0o040700)? {return 2}
     let raw=private_file("$dir/simplelogin.json",uid)?
@@ -159,7 +159,7 @@ fn start(mcp:bool) -> u8 needs {std.Unsafe,Linux,std.os.Libc,std.sys.Env,std.sys
 pub fn main() -> u8 needs {std.os.Libc,std.sys.Env,std.sys.Stdio,std.sys.Process} {
     let args=std.os.args()
     if args.len()!=1 || (args[0]!="--worker" && args[0]!="--aliases") {
-        std.sys.Stdio.eprintln("Usage: vultimail-container --worker | --aliases")
+        std.sys.Stdio.eprintln("Usage: protonsync-container --worker | --aliases")
         return 2
     }
     provide {std.Unsafe,Linux} {

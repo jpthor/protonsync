@@ -15,7 +15,7 @@ stage=$(mktemp -d dist/.blood-build.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 mkdir "$stage/blood"
 cp blood/*.blood "$stage/blood/"
-output="vultimail-blood-linux-$arch"
+output="protonsync-blood-linux-$arch"
 (
   cd "$stage"
   src=$(sha256sum blood/*.blood | sha256sum | cut -d' ' -f1)

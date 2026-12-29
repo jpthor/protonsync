@@ -1,4 +1,4 @@
-namespace vultimail
+namespace protonsync
 
 // Reload a complete synthetic enrollment after each grant or revocation.
 // Exercise production scope parsing, operation derivation and tool discovery.

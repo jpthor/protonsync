@@ -72,7 +72,7 @@ test "a stale contact tag never revives after delete and recreate" (seed: u64) {
     let tape = std.tape.fresh(seed)
     let store = initial_store(tape.pick(1000000))
     let id = tape.pick(10000000)
-    let path = "/vulti/contacts/new-$id.vcf"
+    let path = "/protonsync/contacts/new-$id.vcf"
     let raw = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:new-$id\r\nFN:X\r\nEND:VCARD\r\n"
     let req = Request { method: "PUT", path: path.clone(), writable: true, access: "contacts", etag: "*" }
     assert dispatch(mut store, req, raw).starts_with("HTTP/1.1 201 ")
@@ -124,7 +124,7 @@ impl verify.Model<Reader, Switch> for ReadModel {
         let devices: Vec<Device> = []
         if s.granted { devices.push(Device { authorization_sha256: digest(known), scope: "contacts" }) }
         let scope = authorized(devices, if s.matches { known } else { "Basic ${std.text.repeat("b", 68)}" })
-        let path = if s.allowed_path { "/vulti/contacts/" } else { "/vulti/default/" }
+        let path = if s.allowed_path { "/protonsync/contacts/" } else { "/protonsync/default/" }
         let method = if s.write { "PUT" } else { "GET" }
         let expected = s.granted && s.matches && s.pinned && s.allowed_path && !s.write
         if can_read(scope, path, method, s.pinned) != expected {
@@ -143,9 +143,9 @@ test "configured reads require current device, owner pin, collection and read me
 test "configured refresh keeps only hashed href and tag with bounded deltas" {
     let index = empty_store(123)
     let current = initial_store(123)
-    let parent = "/vulti/contacts/"
+    let parent = "/protonsync/contacts/"
     commit_index(mut index, mut current, parent)
-    let i = find_index(index.items, "/vulti/contacts/c1.vcf")
+    let i = find_index(index.items, "/protonsync/contacts/c1.vcf")
     assert i < index.items.len() && index.items[i].body == "" && index.items[i].title == "" && index.items[i].uid == ""
     let token = current.items[2].token.clone()
     commit_index(mut index, mut current, parent)
@@ -170,7 +170,7 @@ test "batch contact replies require a pinned complete set and quarantine duplica
     assert snapshot_cards("$prefix$encoded,$conflict]}","expected",mut first)
     assert snapshot_cards("$prefix$conflict,$encoded]}","expected",mut second)
     assert first.items.len()==5 && first.items[4].quarantined && first.items[4].etag==second.items[4].etag
-    prefer_committed(mut first,store,"/vulti/contacts/")
+    prefer_committed(mut first,store,"/protonsync/contacts/")
     assert first.items[4].body==raw && first.items[4].quarantined
     assert !snapshot_cards("$prefix$encoded,null]}","expected",mut store)
     assert !snapshot_cards("{}","expected",mut store)
@@ -215,14 +215,14 @@ test "direct recurrence lookup agrees with explicit instance membership" (seed: 
 }
 
 test "configured write decisions separate contact edits from removal and calendar access" {
-    let path = "/vulti/contacts/test.vcf"
+    let path = "/protonsync/contacts/test.vcf"
     for scope in ["contacts", "calendar", "all", "contacts-write", "contacts-delete", ""] {
         for bound in [true,false] {
             let update = bound && (scope == "contacts-write" || scope == "contacts-delete")
             let remove = bound && scope == "contacts-delete"
             assert can_send_contact(scope,path,"PUT",bound) == update
             assert can_send_contact(scope,path,"DELETE",bound) == remove
-            for denied in ["/vulti/contacts/", "/vulti/default/test.vcf", "/vulti/contacts/../test.vcf", "/vulti/contacts/x.ics"] {
+            for denied in ["/protonsync/contacts/", "/protonsync/default/test.vcf", "/protonsync/contacts/../test.vcf", "/protonsync/contacts/x.ics"] {
                 assert !can_send_contact(scope,denied,"PUT",bound)
                 assert !can_send_contact(scope,denied,"DELETE",bound)
             }
@@ -242,12 +242,12 @@ test "unsupported contact data never enters a remote mutation" {
 }
 
 test "configured calendar mutation grants cannot cross collection or device scopes" {
-    let target = "/vulti/default/fixture.ics"
+    let target = "/protonsync/default/fixture.ics"
     for scope in ["all","calendar","calendar-write","calendar-delete","contacts-write","contacts-delete",""] {
         for bound in [true,false] {
             assert can_send_event(scope,target,"PUT",bound) == (bound && (scope == "calendar-write" || scope == "calendar-delete"))
             assert can_send_event(scope,target,"DELETE",bound) == (bound && scope == "calendar-delete")
-            for denied in ["/vulti/contacts/x.ics","/vulti/default/","/vulti/default/x.vcf","/vulti/default/f/n.ics"] {
+            for denied in ["/protonsync/contacts/x.ics","/protonsync/default/","/protonsync/default/x.vcf","/protonsync/default/f/n.ics"] {
                 assert !can_send_event(scope,denied,"PUT",bound)
                 assert !can_send_event(scope,denied,"DELETE",bound)
             }

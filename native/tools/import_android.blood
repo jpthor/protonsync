@@ -6,7 +6,7 @@ fn android_uid(props:Vec<str>,mut repeats:Map<str,u64>) -> str  {
     let fingerprint=std.enc.hex_32(std.crypto.sha256(std.text.join(props,"\r\n")))
     let index=(repeats.get(fingerprint) ?? 0)+1
     repeats.insert(fingerprint.clone(),index)
-    let data=std.bytes.of_str("vultimail:android:$fingerprint:$index")
+    let data=std.bytes.of_str("protonsync:android:$fingerprint:$index")
     // RFC 4122 UUIDv5, URL namespace.
     let ns:[u8;16]=[0x6b,0xa7,0xb8,0x11,0x9d,0xad,0x11,0xd1,0x80,0xb4,0x00,0xc0,0x4f,0xd4,0x30,0xc8]
     let sha=std.crypto.Sha1.new()

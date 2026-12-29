@@ -30,12 +30,12 @@ struct Store {
 
 fn permitted(access: str, path: str) -> bool {
     if calendar_path_alias(path)!="" { return access == "all" || access == "calendar" }
-    if path.starts_with("/vulti/contacts/") { return access == "all" || access == "contacts" }
+    if path.starts_with("/protonsync/contacts/") { return access == "all" || access == "contacts" }
     access == "all" || access == "calendar" || access == "contacts"
 }
 
 fn sync_token(epoch: u64, kind: str, revision: u64) -> str {
-    "https://vultimail.invalid/sync/$epoch/$kind/$revision"
+    "https://protonsync.invalid/sync/$epoch/$kind/$revision"
 }
 
 fn sync_since(store: Store, target: Item, token: str) -> Option<u64> {
@@ -94,10 +94,10 @@ fn precondition(intent: Intent, prior: str, matching: str, excluding: str) -> st
 
 fn write_resource(mut store: Store, req: Request, body: str) -> str {
     if store.read_only || !req.writable || !permitted(req.access, req.path) { return error_reply("403 Forbidden") }
-    let card = child_path("/vulti/contacts/", req.path) && req.path.ends_with(".vcf")
-    let event = child_path("/vulti/default/", req.path) && req.path.ends_with(".ics")
+    let card = child_path("/protonsync/contacts/", req.path) && req.path.ends_with(".vcf")
+    let event = child_path("/protonsync/default/", req.path) && req.path.ends_with(".ics")
     if !card && !event { return error_reply("403 Forbidden") }
-    let parent = if card { "/vulti/contacts/" } else { "/vulti/default/" }
+    let parent = if card { "/protonsync/contacts/" } else { "/protonsync/default/" }
     let collection = find_index(store.items, parent)
     if collection == store.items.len() { return error_reply("404 Not Found") }
     let index = find_index(store.items, req.path)

@@ -14,7 +14,7 @@ struct ReportValidation {
 // The request has already passed paired_device and mount authorization.
 // Hash each variable field separately so field boundaries are unambiguous.
 fn report_key(req:Request,raw:str,body:str) -> str {
-    if req.method!="REPORT" || req.path!="/vulti/contacts/" {return ""}
+    if req.method!="REPORT" || req.path!="/protonsync/contacts/" {return ""}
     let values:Vec<str>=[digest(req.authorization),digest(raw),req.depth.clone(),digest(body),
         req.access.clone(),std.json.encode(req.writable),std.json.encode(req.deletable)]
     digest(std.json.encode(values))
@@ -41,7 +41,7 @@ fn complete_scan(mut index:Store,work:ScanWork) needs {std.os.Libc} {
 }
 
 test "contact REPORT reuse is device, configuration, body, depth and time bound" {
-    let req=Request {method:"REPORT",path:"/vulti/contacts/",authorization:"one",depth:"1"}
+    let req=Request {method:"REPORT",path:"/protonsync/contacts/",authorization:"one",depth:"1"}
     let key=report_key(req,"cfg","query")
     let cache=ReportCache {query:key.clone(),lease:"lease",until:100}
     assert report_matches(cache,key,99)

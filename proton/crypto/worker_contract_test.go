@@ -17,7 +17,7 @@ import (
 // Reproduce the old summary workflows through JSON-RPC, including a worker
 // which advertises more permissions than the owner will actually allow.
 func TestWorkerContract(t *testing.T) {
-	worker := os.Getenv("VULTIMAIL_BLOOD_BIN")
+	worker := os.Getenv("PROTONSYNC_BLOOD_BIN")
 	if worker == "" {
 		t.Skip("native MCP worker required")
 	}
@@ -69,7 +69,7 @@ func TestWorkerContract(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	proc := exec.CommandContext(ctx, worker)
-	proc.Env = []string{"CREDENTIALS_DIRECTORY=" + dir, "VULTIMAIL_TEST_SOCKET=" + dir + "/socket"}
+	proc.Env = []string{"CREDENTIALS_DIRECTORY=" + dir, "PROTONSYNC_TEST_SOCKET=" + dir + "/socket"}
 	proc.Stdin = &req
 	out := fixture[[]byte](t)(proc.Output())
 	if bytes.Contains(out, []byte("private-error-sentinel")) || bytes.Contains(out, []byte(token)) || bytes.Contains(out, []byte("fixture-access")) || bytes.Contains(out, []byte("phone-only")) {
@@ -97,11 +97,11 @@ func TestWorkerContract(t *testing.T) {
 // Exercise startup before the synthetic owner listens, including the cases
 // where a fixture helper that waits for the socket would hide the exit status.
 func TestOwnerBoundary(t *testing.T) {
-	bin, worker := os.Getenv("VULTIMAIL_AUTH_MOCK_BIN"), os.Getenv("VULTIMAIL_BLOOD_BIN")
+	bin, worker := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN"), os.Getenv("PROTONSYNC_BLOOD_BIN")
 	if bin == "" || worker == "" {
 		t.Skip("mock owner and native worker required")
 	}
-	if !filepath.IsAbs(bin) || filepath.Base(bin) != "vultimail-auth-mock" || !filepath.IsAbs(worker) {
+	if !filepath.IsAbs(bin) || filepath.Base(bin) != "protonsync-auth-mock" || !filepath.IsAbs(worker) {
 		t.Fatal("invalid fixture binaries")
 	}
 	for _, name := range []string{"wrong-account", "open-policy", "refresh", "blocked", "denied"} {
@@ -147,7 +147,7 @@ func TestOwnerBoundary(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
 			owner := exec.CommandContext(ctx, bin)
-			owner.Env = []string{"VULTIMAIL_AUTH_DIR=" + dir, "VULTIMAIL_MOCK_DIR=" + dir}
+			owner.Env = []string{"PROTONSYNC_AUTH_DIR=" + dir, "PROTONSYNC_MOCK_DIR=" + dir}
 			if exit != 0 {
 				out, err := owner.CombinedOutput()
 				if err == nil || owner.ProcessState == nil || owner.ProcessState.ExitCode() != exit || len(out) != 0 {
@@ -172,7 +172,7 @@ func TestOwnerBoundary(t *testing.T) {
 				time.Sleep(5 * time.Millisecond)
 			}
 			proc := exec.CommandContext(ctx, worker)
-			proc.Env = []string{"CREDENTIALS_DIRECTORY=" + dir, "VULTIMAIL_TEST_SOCKET=" + dir + "/socket"}
+			proc.Env = []string{"CREDENTIALS_DIRECTORY=" + dir, "PROTONSYNC_TEST_SOCKET=" + dir + "/socket"}
 			proc.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_unread_emails","arguments":{}}}

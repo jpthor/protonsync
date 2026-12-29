@@ -17,11 +17,11 @@ proton/transport/build.sh --mock --check
 proton/transport/build.sh
 ```
 
-* The first command builds `proton/build/vultimail-auth-mock`. Its C fixtures
+* The first command builds `proton/build/protonsync-auth-mock`. Its C fixtures
   simulate API calls and uploads. The `vmfixture` Go tag enables the synthetic
   sign-in peer. This build stores synthetic session records unencrypted.
   Never use it with real accounts.
-* The second command builds `proton/build/vultimail-auth`. It uses
+* The second command builds `proton/build/protonsync-auth`. It uses
   the Blood HTTPS implementation in `proton/vmhttp`. The production binary cannot switch
   to the mock transport or the in-process enrollment peer at runtime.
   Building it does not connect or log in.
@@ -95,7 +95,7 @@ the folder and sender policy. The owner issues each PUT once and checks the
 provider's single-message result. An error can leave the result uncertain.
 Inspect the source folder before attempting another action.
 
-The [mail tests](https://github.com/jpthor/vultimail/blob/a8c6253/tests/check_native_mcp.sh) exercise only the
+The [mail tests](https://github.com/jpthor/protonsync/blob/a8c6253/tests/check_native_mcp.sh) exercise only the
 mock-linked owner with temporary inputs and ephemeral OpenPGP keys. Real
 account and provider interoperability are unverified.
 
@@ -131,7 +131,7 @@ Consecutive folder listings may reuse the label names and IDs for three
 seconds from a successful refresh. A different operation, account rebind
 or failed count ends reuse. Operations on custom folders resolve them afresh.
 
-From a checkout, run `VULTIMAIL_BLOOD_BIN="$PWD/blood/vultimail" benchmarks/mcp-loopback.sh`
+From a checkout, run `PROTONSYNC_BLOOD_BIN="$PWD/blood/protonsync" benchmarks/mcp-loopback.sh`
 with a built worker. The benchmark builds a separate mock owner in a
 temporary directory with HTTPS restricted to loopback. It checks calendar
 and contact probes, five calendar listings and five folder listings in each

@@ -26,6 +26,6 @@ pub fn main() -> u8 needs {std.os.Libc,std.sys.Env} {
 }
 test "fixture cannot open the operational path" {
     provide {std.os.Libc} {
-        assert !serve("/var/lib/vultimail-simplelogin/adapter.sock")?
+        assert !serve("/var/lib/protonsync-simplelogin/adapter.sock")?
     }
 }

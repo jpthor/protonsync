@@ -3,7 +3,7 @@ namespace davpilot
 // Aliases are public DAV basenames. A device is granted private immutable
 // identities. Never forward a raw path, color or display name to the owner.
 fn calendar_path_alias(path:str) -> str {
-    if !path.starts_with("/vulti/") {return ""}
+    if !path.starts_with("/protonsync/") {return ""}
     let pieces=std.text.splitn(path,"/",4)
     if pieces.len()!=4 || !calendar_alias(pieces[2]) {return ""}
     pieces[2].clone()
@@ -13,13 +13,13 @@ fn mounted_store(cfg:Config, epoch:u64) -> Store {
     let store=empty_store(epoch)
     store.items[3].identity=cfg.calendar_identity.clone()
     for m in cfg.calendars {
-        let parent="/vulti/${m.alias}/"
+        let parent="/protonsync/${m.alias}/"
         let color="#${std.text.upper(m.color)}FF"
         if m.alias=="default" {
             store.items[3].title=m.title.clone()
             store.items[3].color=move color
         } else {
-            store.items.push(Item {href:parent.clone(),parent:"/vulti/",title:m.title.clone(),
+            store.items.push(Item {href:parent.clone(),parent:"/protonsync/",title:m.title.clone(),
                 color:move color,identity:m.identity.clone(),kind:"calendar",revision:1,
                 token:sync_token(epoch,m.alias,1)})
         }
@@ -32,7 +32,7 @@ fn restrict_store(mut store:Store,d:Device) {
 }
 
 fn select_calendar(mut cfg:Config,store:Store,alias:str) -> bool {
-    let idx=find_index(store.items,"/vulti/$alias/")
+    let idx=find_index(store.items,"/protonsync/$alias/")
     if idx==store.items.len() || store.items[idx].kind!="calendar" {return false}
     cfg.selected=alias.clone()
     cfg.calendar_identity=store.items[idx].identity.clone()
@@ -40,7 +40,7 @@ fn select_calendar(mut cfg:Config,store:Store,alias:str) -> bool {
 }
 
 fn token_stream(item:Item) -> str {
-    if item.kind=="calendar" && item.href!="/vulti/default/" {return calendar_path_alias(item.href)}
+    if item.kind=="calendar" && item.href!="/protonsync/default/" {return calendar_path_alias(item.href)}
     item.kind.clone()
 }
 
@@ -54,7 +54,7 @@ test "calendar aliases cannot cross device grants, namespaces or sync streams" {
     let legacy=mounted_store(cfg,10)
     restrict_store(mut legacy,cfg.devices[0])
     assert !select_calendar(mut cfg,legacy,"calendar-2")
-    let req=Request {method:"PROPFIND",path:"/vulti/",access:"calendar",depth:"1"}
+    let req=Request {method:"PROPFIND",path:"/protonsync/",access:"calendar",depth:"1"}
     assert !dispatch(mut legacy,req,"").contains("Team")
     let modern=mounted_store(cfg,10)
     let other=modern.items[4].token.clone()
@@ -63,7 +63,7 @@ test "calendar aliases cannot cross device grants, namespaces or sync streams" {
     assert !select_calendar(mut cfg,modern,"default")
     assert select_calendar(mut cfg,modern,"calendar-2") && cfg.calendar_identity==second
     let xml=dispatch(mut modern,req,"")
-    assert !xml.contains("/vulti/default/") && xml.contains("Team &amp; Ops") && xml.contains("#A000F1FF")
+    assert !xml.contains("/protonsync/default/") && xml.contains("Team &amp; Ops") && xml.contains("#A000F1FF")
     for bad in ["calendar-0","calendar-01","calendar-2/child","default","contacts","calendar-2?x","calendar-%2f"] {
         assert parse_config(raw.replace("calendar-2",bad)).is_none()
     }

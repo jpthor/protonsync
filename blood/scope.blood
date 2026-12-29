@@ -1,4 +1,4 @@
-namespace vultimail
+namespace protonsync
 
 /// The adapter credentials stay local. Only effective grants enter discovery.
 pub struct Scope {

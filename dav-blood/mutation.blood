@@ -3,7 +3,7 @@ namespace davpilot
 fn can_send_contact(scope: str, path: str, method: str, same_binding: bool) -> bool {
     same_binding && (scope == "contacts-write" || scope == "contacts-delete") &&
         (method == "PUT" || (method == "DELETE" && scope == "contacts-delete")) &&
-        child_path("/vulti/contacts/",path) && path.ends_with(".vcf")
+        child_path("/protonsync/contacts/",path) && path.ends_with(".vcf")
 }
 
 // Match the owner's lossless vCard grammar for both current and proposed data.
@@ -104,7 +104,7 @@ fn submit_contact(conn: Connection, cfg: Config, snapshot: Store, req: Request,
             return error_reply("415 Unsupported Media Type")
         }
         let .Some(card) = mutable_card(body) else { return error_reply("400 Bad Request") }
-        if (!creating && uid != card.uid) || !valid_reservation("/vulti/contacts/",digest(card.uid),req.path) {
+        if (!creating && uid != card.uid) || !valid_reservation("/protonsync/contacts/",digest(card.uid),req.path) {
             return error_reply("409 Conflict")
         }
         uid = card.uid.clone()
@@ -127,7 +127,7 @@ fn submit_contact(conn: Connection, cfg: Config, snapshot: Store, req: Request,
 fn can_send_event(scope: str, path: str, method: str, same_binding: bool) -> bool {
     same_binding && (scope == "calendar-write" || scope == "calendar-delete") &&
         (method == "PUT" || (method == "DELETE" && scope == "calendar-delete")) &&
-        calendar_path_alias(path)!="" && child_path("/vulti/${calendar_path_alias(path)}/",path) && path.ends_with(".ics")
+        calendar_path_alias(path)!="" && child_path("/protonsync/${calendar_path_alias(path)}/",path) && path.ends_with(".ics")
 }
 
 // A fresh inventory supplies the opaque event handle. Never accept it
@@ -160,7 +160,7 @@ fn submit_event(conn: Connection, cfg: Config, snapshot: Store, req: Request,
             return error_reply("415 Unsupported Media Type")
         }
         let .Some(event) = configured_event(body,false) else { return error_reply("400 Bad Request") }
-        if (!creating && uid != event.uid) || !valid_reservation("/vulti/${cfg.selected}/",digest(event.uid),req.path) ||
+        if (!creating && uid != event.uid) || !valid_reservation("/protonsync/${cfg.selected}/",digest(event.uid),req.path) ||
            (!creating && !compatible_day(snapshot.items[index].window,event.window)) || event.window.end == "" ||
            !event_visible(event.window,cfg.start,cfg.end) { return error_reply("409 Conflict") }
         if !creating && !req.deletable {

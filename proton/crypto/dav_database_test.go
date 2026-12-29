@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"vultimail.local/proton/crypto/internal/interop"
+	"protonsync.local/proton/crypto/internal/interop"
 )
 
 // Exercise both directions through independent engines. Only the test process
@@ -106,7 +106,7 @@ func TestDAVLegacyNames(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	sql("CREATE TABLE names (collection TEXT, uid TEXT, href TEXT, PRIMARY KEY(collection,uid), UNIQUE(collection,href)); INSERT INTO names VALUES('vulti/contacts','" + uid + "','phone.vcf');")
+	sql("CREATE TABLE names (collection TEXT, uid TEXT, href TEXT, PRIMARY KEY(collection,uid), UNIQUE(collection,href)); INSERT INTO names VALUES('protonsync/contacts','" + uid + "','phone.vcf');")
 	if err := os.Chmod(path, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestDAVLegacyNames(t *testing.T) {
 			t.Fatal("open names")
 		}
 		defer d.Close()
-		row, ok := d.Run("SELECT href FROM names WHERE collection=? AND uid=?", "vulti/contacts", uid)
+		row, ok := d.Run("SELECT href FROM names WHERE collection=? AND uid=?", "protonsync/contacts", uid)
 		if !ok || len(row) != 1 || row[0] != "phone.vcf" {
 			t.Fatal("legacy href")
 		}

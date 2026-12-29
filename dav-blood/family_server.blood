@@ -61,7 +61,7 @@ fn serve_site(args:Vec<str>) -> u8 needs {std.tasks.Tasks,std.sys.Random,std.sys
     let .Some(site)=parse_site(site_file(args[1])?) else {return 3}
     let has_root=args[2]=="--state"
     if has_root && args.len()<5 {return 2}
-    let root=if has_root {args[3].clone()} else {"/var/lib/vultidav"}
+    let root=if has_root {args[3].clone()} else {"/var/lib/protonsync-dav"}
     let pos=if has_root {4u64} else {2u64}
     let op=args[pos]
     if op=="check" && args.len()==pos+1 {
@@ -186,7 +186,7 @@ fn site_route(mut setup:SetupBudget,mut pending:Pending,mut family:FamilyState,m
     if match_index==family.gateways.len() {
         if req.authorization!="" || req.path.starts_with("/pair/") {outer.failure_count+=1}
         if req.path.starts_with("/pair/") {return unknown}
-        return response("401 Unauthorized","WWW-Authenticate: Basic realm=\"VultiMail\"\r\n","",false)
+        return response("401 Unauthorized","WWW-Authenticate: Basic realm=\"ProtonSync\"\r\n","",false)
     }
     pending.tenant=match_index
     gateway(mut pending,mut family.gateways[match_index],req,body)

@@ -7,7 +7,7 @@ trap 'rm -rf "$stage"' EXIT
 cp *.blood package.lock "$stage/"
 # Validate the exact same policy as the installed worker before binding.
 for file in ../../blood/{scope,policy,catalog}.blood; do
-    sed '1s/namespace vultimail/namespace vmcontainer/' "$file" > "$stage/$(basename "$file")"
+    sed '1s/namespace protonsync/namespace vmcontainer/' "$file" > "$stage/$(basename "$file")"
 done
 cd "$stage"
 export BLOOD_CPU=generic

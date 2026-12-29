@@ -1,4 +1,4 @@
-namespace vultimail
+namespace protonsync
 
 priv const ADAPTER_LIMIT: u64 = 8388608
 priv const POLLIN: i16 = 1

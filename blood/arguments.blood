@@ -1,4 +1,4 @@
-namespace vultimail
+namespace protonsync
 
 fn catalog(scope: Scope) -> str {
     let result = r#"{"tools":["#

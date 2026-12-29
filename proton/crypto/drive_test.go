@@ -84,7 +84,7 @@ func TestDriveFixture(t *testing.T) {
 		save("keys.json", driveJSON(record{"Code": 1000, "RecipientType": 1, "Keys": []record{{"PublicKey": pub}}}))
 		file["Name"] = driveWrap(sub, []byte("sample.txt"), address)
 		file["NodePassphrase"] = driveWrap(sub, []byte("pass-file"), nil)
-		write("/drive/shares/S/folders/F/children?Page=0&PageSize=100", record{"Links": []record{file, newFolder("VultiMail Versions", "T", "versions", versions, sub, archive)}})
+		write("/drive/shares/S/folders/F/children?Page=0&PageSize=100", record{"Links": []record{file, newFolder("ProtonSync Versions", "T", "versions", versions, sub, archive)}})
 		for _, id := range []string{"T", "P"} {
 			write("/drive/shares/S/folders/"+id+"/children?Page=0&PageSize=100", record{"Links": []record{}})
 		}

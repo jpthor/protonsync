@@ -20,11 +20,11 @@ struct Item {
 
 fn empty_store(epoch: u64) -> Store {
     let items: Vec<Item> = [
-        Item { href: "/", parent: "", title: "VultiMail", kind: "root" },
-        Item { href: "/vulti/", parent: "/", title: "vulti", kind: "principal" },
+        Item { href: "/", parent: "", title: "ProtonSync", kind: "root" },
+        Item { href: "/protonsync/", parent: "/", title: "protonsync", kind: "principal" },
     ]
-    items.push(Item { href: "/vulti/contacts/", parent: "/vulti/", title: "Proton Contacts", kind: "contacts", revision: 1, token: sync_token(epoch, "contacts", 1) })
-    items.push(Item { href: "/vulti/default/", parent: "/vulti/", title: "Proton default", kind: "calendar", revision: 1, token: sync_token(epoch, "calendar", 1) })
+    items.push(Item { href: "/protonsync/contacts/", parent: "/protonsync/", title: "Proton Contacts", kind: "contacts", revision: 1, token: sync_token(epoch, "contacts", 1) })
+    items.push(Item { href: "/protonsync/default/", parent: "/protonsync/", title: "Proton default", kind: "calendar", revision: 1, token: sync_token(epoch, "calendar", 1) })
     Store { items: move items, epoch, read_only: true }
 }
 
@@ -32,15 +32,15 @@ fn initial_store(epoch: u64) -> Store {
     let store = empty_store(epoch)
     store.read_only = false
     store.items.push(Item {
-        href: "/vulti/contacts/c1.vcf", parent: "/vulti/contacts/", title: "Zoë & Mei",
+        href: "/protonsync/contacts/c1.vcf", parent: "/protonsync/contacts/", title: "Zoë & Mei",
         kind: "card", uid: "c1", mime: "text/vcard; charset=utf-8", etag: "\"fixture-c1-v1\"",
         body: "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:Zoë & Mei\r\nEMAIL:demo@example.invalid\r\nEND:VCARD\r\n",
     })
     store.items.push(Item {
-        href: "/vulti/default/e1.ics", parent: "/vulti/default/", title: "Fixture meeting",
+        href: "/protonsync/default/e1.ics", parent: "/protonsync/default/", title: "Fixture meeting",
         window: Window { start: "20261224T100000Z", end: "20261224T110000Z" },
         kind: "event", uid: "e1", mime: "text/calendar; charset=utf-8", etag: "\"fixture-e1-v1\"",
-        body: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//VultiMail//DAV Fixture//EN\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20261224T080000Z\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nSUMMARY:Fixture meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        body: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//ProtonSync//DAV Fixture//EN\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20261224T080000Z\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nSUMMARY:Fixture meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
     })
     store
 }
@@ -72,7 +72,7 @@ priv fn property(item: Item, key: str, req: Request) -> str {
     } else if key == "D:displayname" {
         value = escape_xml(item.title)
     } else if key == "D:current-user-principal" || key == "D:owner" {
-        value = "<D:href>/vulti/</D:href>"
+        value = "<D:href>/protonsync/</D:href>"
     } else if key == "D:current-user-privilege-set" {
         value = "<D:privilege><D:read/></D:privilege>"
         if req.writable && item.kind != "root" && item.kind != "principal" {
@@ -83,7 +83,7 @@ priv fn property(item: Item, key: str, req: Request) -> str {
     } else if item.kind == "principal" && (key == "D:principal-URL" ||
         (key == "C:calendar-home-set" && req.access != "contacts") ||
         (key == "A:addressbook-home-set" && req.access != "calendar")) {
-        value = "<D:href>/vulti/</D:href>"
+        value = "<D:href>/protonsync/</D:href>"
     } else if key == "C:supported-calendar-component-set" && item.kind == "calendar" {
         value = "<C:comp name=\"VEVENT\"/>"
     } else if key == "D:supported-report-set" && (item.kind == "contacts" || item.kind == "calendar") {
@@ -257,16 +257,16 @@ priv fn read_validator(header:str, tag:str, weak_ok:bool) -> bool {
 
 fn dispatch(mut store: Store, req: Request, body: str) -> str {
     if req.access == "" {
-        return response("401 Unauthorized", "WWW-Authenticate: Basic realm=\"VultiMail fixture\"\r\n", "", false)
+        return response("401 Unauthorized", "WWW-Authenticate: Basic realm=\"ProtonSync fixture\"\r\n", "", false)
     }
     if !permitted(req.access, req.path) { return error_reply("403 Forbidden") }
     if req.method == "PUT" || req.method == "DELETE" { return write_resource(mut store, req, body) }
     if req.method != "OPTIONS" && req.method != "PROPFIND" && req.method != "REPORT" && req.method != "GET" && req.method != "HEAD" {
         return error_reply("403 Forbidden")
     }
-    if req.path=="/vulti" || req.path=="/.well-known/carddav" || req.path=="/.well-known/caldav" ||
+    if req.path=="/protonsync" || req.path=="/.well-known/carddav" || req.path=="/.well-known/caldav" ||
        req.path=="/.well-known/carddav/" || req.path=="/.well-known/caldav/" {
-        return response("307 Temporary Redirect", "Location: /vulti/\r\n", "", false)
+        return response("307 Temporary Redirect", "Location: /protonsync/\r\n", "", false)
     }
     for item in store.items {
         if item.href != req.path { continue }
@@ -303,7 +303,7 @@ fn dispatch(mut store: Store, req: Request, body: str) -> str {
 
 test "non-delete devices see bind on collections and write-content on members" {
     let store=initial_store(1)
-    for path in ["/vulti/contacts/","/vulti/default/"] {
+    for path in ["/protonsync/contacts/","/protonsync/default/"] {
         let req=Request {method:"PROPFIND",path:path.clone(),access:"all",depth:"1",writable:true,deletable:false}
         let xml=dispatch(mut store,req,"")
         assert xml.contains("<D:bind/>") && xml.contains("<D:write-content/>")
@@ -317,7 +317,7 @@ test "non-delete devices see bind on collections and write-content on members" {
 test "GET and HEAD compare If-Match strongly before weak If-None-Match lists" {
     let store=initial_store(1)
     for method in ["GET","HEAD"] {
-        let req=Request {method:method.clone(),path:"/vulti/default/e1.ics",access:"calendar",
+        let req=Request {method:method.clone(),path:"/protonsync/default/e1.ics",access:"calendar",
             etag:"\"previous,tag\", W/\"fixture-e1-v1\""}
         req.matching="W/\"fixture-e1-v1\""
         assert dispatch(mut store,req,"").contains("412 Precondition Failed")
@@ -332,11 +332,11 @@ test "GET and HEAD compare If-Match strongly before weak If-None-Match lists" {
 
 test "contacts-only and calendar-only scopes never disclose sibling collections" {
     for grant in ["contacts", "calendar"] {
-        let req = Request { method: "PROPFIND", path: "/vulti/", depth: "1", access: grant.clone() }
+        let req = Request { method: "PROPFIND", path: "/protonsync/", depth: "1", access: grant.clone() }
         let store = initial_store(1)
         let xml = dispatch(mut store, req, "")
-        assert xml.contains("/vulti/contacts/") == (grant == "contacts")
-        assert xml.contains("/vulti/default/") == (grant == "calendar")
+        assert xml.contains("/protonsync/contacts/") == (grant == "contacts")
+        assert xml.contains("/protonsync/default/") == (grant == "calendar")
         let options = dispatch(mut store, Request { method:"OPTIONS", path:"/", access:grant.clone() }, "")
         assert options.contains("addressbook") == (grant == "contacts")
         assert options.contains("calendar-access") == (grant == "calendar")
@@ -347,7 +347,7 @@ test "contacts-only and calendar-only scopes never disclose sibling collections"
 test "generated multiget paths must stay within one collection" (seed: u64) {
     let t = std.tape.fresh(seed)
     let id = t.pick(1000000)
-    let collection = if t.pick(2) == 0 { "/vulti/contacts/" } else { "/vulti/default/" }
+    let collection = if t.pick(2) == 0 { "/protonsync/contacts/" } else { "/protonsync/default/" }
     let leaf = "fixture-$id.ics"
     assert child_path(collection, "$collection$leaf")
     for part in ["../", "%2e%2e/", "%2f", "/", "child/", "..\\", "x?", "x#", "x;"] {
@@ -359,11 +359,11 @@ test "generated multiget paths must stay within one collection" (seed: u64) {
 
 test "DAV service discovery redirects preserve PROPFIND and lead to the principal" {
     let store=initial_store(1)
-    for path in ["/.well-known/caldav","/.well-known/caldav/","/.well-known/carddav","/.well-known/carddav/","/vulti"] {
+    for path in ["/.well-known/caldav","/.well-known/caldav/","/.well-known/carddav","/.well-known/carddav/","/protonsync"] {
         let reply=dispatch(mut store,Request {method:"PROPFIND",path:path.clone(),access:"all",depth:"0"},"")
-        assert reply.contains("307 Temporary Redirect") && reply.contains("Location: /vulti/\r\n")
+        assert reply.contains("307 Temporary Redirect") && reply.contains("Location: /protonsync/\r\n")
     }
     let props=r#"<propfind xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><prop><current-user-principal/><c:calendar-home-set/><resourcetype/></prop></propfind>"#
-    let reply=dispatch(mut store,Request {method:"PROPFIND",path:"/vulti/",access:"all",depth:"0"},props)
-    assert reply.contains("207 Multi-Status") && reply.contains("<C:calendar-home-set><D:href>/vulti/</D:href>")
+    let reply=dispatch(mut store,Request {method:"PROPFIND",path:"/protonsync/",access:"all",depth:"0"},props)
+    assert reply.contains("207 Multi-Status") && reply.contains("<C:calendar-home-set><D:href>/protonsync/</D:href>")
 }

@@ -1,4 +1,4 @@
-module vultimail.local/proton/crypto
+module protonsync.local/proton/crypto
 
 go 1.25.0
 

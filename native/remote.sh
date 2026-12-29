@@ -3,9 +3,9 @@
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin LC_ALL=C
 umask 022
-base=/var/lib/vultimail-remote
-bin=/opt/vultimail-remote
-etc=/etc/vultimail-remote
+base=/var/lib/protonsync-remote
+bin=/opt/protonsync-remote
+etc=/etc/protonsync-remote
 units=/etc/systemd/system
 die() { echo "$*" >&2; exit 1; }
 
@@ -52,7 +52,7 @@ render() {
         browser) jq '{auth:("https://"+.auth_host),dav:("https://"+.dav_host),agents:true}' <<< "$config" ;;
         receiver) require_key
             jq '{origin:("https://"+.auth_host),sender,agents:true,port:.receiver_port,accounts:{},public_key:.issuer_public_key}' <<< "$config" ;;
-        worker) printf 'VULTIMAIL_AUTH_HOST=%s\nVULTIMAIL_MCP_HOST=%s\nVULTIMAIL_DAV_HOST=%s\n' "$(setting auth_host)" "$(setting mcp_host)" "$(setting dav_host)" ;;
+        worker) printf 'PROTONSYNC_AUTH_HOST=%s\nPROTONSYNC_MCP_HOST=%s\nPROTONSYNC_DAV_HOST=%s\n' "$(setting auth_host)" "$(setting mcp_host)" "$(setting dav_host)" ;;
         caddy) cat <<SITES
 $(setting auth_host) {
     import $etc/auth/*.caddy
@@ -109,7 +109,7 @@ UNIT
     mv -f "$etc/$site/$label.caddy.tmp" "$etc/$site/$label.caddy"
 }
 worker() {
-    local label=$1 uid=$2 name=vmr-$1 sock=/run/vmr-$1.sock
+    local label=$1 uid=$2 name=psr-$1 sock=/run/psr-$1.sock
     cat > "$units/$name.socket" <<UNIT
 [Socket]
 ListenStream=$sock
@@ -124,14 +124,14 @@ WantedBy=sockets.target
 UNIT
     cat > "$units/$name@.service" <<UNIT
 [Unit]
-Requires=vmr-config.service
-After=vmr-config.service
+Requires=psr-config.service
+After=psr-config.service
 [Service]
 User=$name
-Slice=vultimailremote.slice
-Environment=VULTIMAIL_REMOTE_LABEL=$label VULTIMAIL_REMOTE_UID=$uid
-EnvironmentFile=/run/vultimail-remote/worker.env
-ExecStart=$bin/vultimail-blood
+Slice=protonsyncremote.slice
+Environment=PROTONSYNC_REMOTE_LABEL=$label PROTONSYNC_REMOTE_UID=$uid
+EnvironmentFile=/run/protonsync-remote/worker.env
+ExecStart=$bin/protonsync-blood
 StandardInput=socket
 StandardOutput=inherit
 StandardError=null
@@ -153,11 +153,11 @@ UNIT
 # These two listeners share only the individual owner's security boundary.
 # Neither the agent nor another account can open either Unix socket.
 member_units() {
-    local label=$1 uid=$2 owner=vmo-$1 home=/home/vmo-$1 fp role name prefix
+    local label=$1 uid=$2 owner=pso-$1 home=/home/pso-$1 fp role name prefix
     fp=$(cat "$etc/users/$owner.fp")
     [[ $fp =~ ^[A-F0-9]{40}$ || $fp =~ ^[A-F0-9]{64}$ ]] || die "Missing service key"
     for role in join dav; do
-        name=vm$role-$label
+        name=ps$role-$label
         cat > "$units/$name.socket" <<UNIT
 [Socket]
 ListenStream=/run/$name.sock
@@ -170,16 +170,16 @@ WantedBy=sockets.target
 UNIT
         cat > "$units/$name.service" <<UNIT
 [Unit]
-Requires=vmr-config.service
-After=vmr-config.service user@$uid.service
+Requires=psr-config.service
+After=psr-config.service user@$uid.service
 Wants=user@$uid.service
 StartLimitIntervalSec=60
 StartLimitBurst=12
 [Service]
 User=$owner
-Slice=vultimailremote.slice
-Environment=HOME=$home XDG_RUNTIME_DIR=/run/user/$uid VULTIMAIL_AUTH_DIR=$home/.local/share/vultimail-auth
-EnvironmentFile=/run/vultimail-remote/worker.env
+Slice=protonsyncremote.slice
+Environment=HOME=$home XDG_RUNTIME_DIR=/run/user/$uid PROTONSYNC_AUTH_DIR=$home/.local/share/protonsync-auth
+EnvironmentFile=/run/protonsync-remote/worker.env
 StandardOutput=null
 StandardError=null
 NoNewPrivileges=yes
@@ -191,15 +191,15 @@ PrivateTmp=yes
 UNIT
         if [[ $role == join ]]; then
             cat >> "$units/$name.service" <<UNIT
-Environment=VULTIMAIL_REMOTE_LABEL=$label VULTIMAIL_JOIN_WORKER=$(id -u "vmr-$label") VULTIMAIL_JOIN_FP=$fp
-ExecStart=$bin/vultimail-auth --web-join
+Environment=PROTONSYNC_REMOTE_LABEL=$label PROTONSYNC_JOIN_WORKER=$(id -u "psr-$label") PROTONSYNC_JOIN_FP=$fp
+ExecStart=$bin/protonsync-auth --web-join
 RuntimeMaxSec=1000
 UNIT
             route auth "/join/$label" "/run/$name.sock"
         else
             cat >> "$units/$name.service" <<UNIT
-Environment=VULTIDAV_CONFIG_DIR=$home/.local/share/vultimail-auth VULTIDAV_ACTIVATED=1
-ExecStart=$bin/vultimail-dav-blood
+Environment=PROTONSYNC_DAV_CONFIG_DIR=$home/.local/share/protonsync-auth PROTONSYNC_DAV_ACTIVATED=1
+ExecStart=$bin/protonsync-dav-blood
 UNIT
             # The fixed 23-byte login plus colon ends on a Base64 boundary.
             # Only the selected DAV service verifies the entire Basic header.
@@ -220,7 +220,7 @@ CADDY
         fi
     done
     systemctl daemon-reload
-    systemctl enable --now "vmjoin-$label.socket" "vmdav-$label.socket"
+    systemctl enable --now "psjoin-$label.socket" "psdav-$label.socket"
 }
 member_key() {
     local owner=$1 uid=$2 home=/home/$1 fp
@@ -239,7 +239,7 @@ member_key() {
         done
         keys=$(gpg --no-options --batch --list-secret-keys --with-colons)
         if ! grep -q "^sec:" <<<"$keys"; then
-            gpg --no-options --batch --pinentry-mode loopback --passphrase "" --quick-generate-key "VultiMail service" default default never
+            gpg --no-options --batch --pinentry-mode loopback --passphrase "" --quick-generate-key "ProtonSync service" default default never
         fi
         gpg --no-options --batch --list-secret-keys --with-colons
     ' 9>&- | awk -F: '$1=="sec" {n++; key=1} $1=="fpr" && key {print $10;key=0} END {if(n!=1) exit 1}')
@@ -247,7 +247,7 @@ member_key() {
     printf '%s\n' "$fp" > "$etc/users/$owner.fp"
 }
 provision() {
-    local label=$1 owner=vmo-$1 worker=vmr-$1 dir=$base/$1 uid pin=$2 expires=$3
+    local label=$1 owner=pso-$1 worker=psr-$1 dir=$base/$1 uid pin=$2 expires=$3
     [[ $label =~ ^family-[0-9a-f]{16}$ ]] || die "Invalid label"
     [[ $pin =~ ^[a-f0-9]{64}$ && $expires =~ ^[0-9]{10}$ ]] || die "Invalid enrollment permit"
     (( expires > $(date +%s) )) || return 0
@@ -270,11 +270,11 @@ provision() {
             chmod 440 "$dir/permit.tmp"
             chgrp "$owner" "$dir/permit.tmp"
             mv -fT "$dir/permit.tmp" "$dir/permit"
-            systemctl stop "vmjoin-$label.service"
+            systemctl stop "psjoin-$label.service"
         fi
         return 0
     fi
-    local existing=("$etc"/users/vmo-family-????????????????)
+    local existing=("$etc"/users/pso-family-????????????????)
     [[ ! -e ${existing[0]} || -f $etc/users/$owner || ${#existing[@]} -lt 16 ]] || die "Family limit reached"
     new_user "$owner" -m -d "/home/$owner" --shell /usr/sbin/nologin
     service_user "$worker"
@@ -294,12 +294,12 @@ provision() {
 [Unit]
 After=network-online.target user@$uid.service
 Wants=user@$uid.service
-ConditionPathExists=/home/$owner/.local/share/vultimail-auth/policy.json
+ConditionPathExists=/home/$owner/.local/share/protonsync-auth/policy.json
 [Service]
 User=$owner
-Slice=vultimailremote.slice
-Environment=HOME=/home/$owner XDG_RUNTIME_DIR=/run/user/$uid VULTIMAIL_AUTH_DIR=/home/$owner/.local/share/vultimail-auth
-ExecStart=$bin/vultimail-auth --serve-agent
+Slice=protonsyncremote.slice
+Environment=HOME=/home/$owner XDG_RUNTIME_DIR=/run/user/$uid PROTONSYNC_AUTH_DIR=/home/$owner/.local/share/protonsync-auth
+ExecStart=$bin/protonsync-auth --serve-agent
 UMask=0077
 LimitCORE=0
 NoNewPrivileges=yes
@@ -323,8 +323,8 @@ UNIT
 }
 reconcile() {
     local list label pin expires
-    list=$(timeout 15s runuser -u vmr-family -- env -i VULTIDAV_FAMILY_DIR="$base/receiver" \
-        "$bin/vultimail-auth" --family-tickets | head -c 2049)
+    list=$(timeout 15s runuser -u psr-family -- env -i PROTONSYNC_DAV_FAMILY_DIR="$base/receiver" \
+        "$bin/protonsync-auth" --family-tickets | head -c 2049)
     [[ ${#list} -le 2048 ]] || die "Oversize queue"
     list=$(jq -ers 'if length==1 and (.[0]|type=="array" and length<=16 and
         all(.[]; type=="string" and test("\\Afamily-[0-9a-f]{16}[|][a-f0-9]{64}[|][0-9]{10}\\z"))) then .[0]|join("\n") else error("invalid queue") end' <<<"$list")
@@ -346,9 +346,9 @@ upgrade() {
     for source in "$bin" "$etc" "$etc/users" "$etc/ready" "$etc/auth" "$etc/mcp" "$base"; do
         [[ -d $source && ! -L $source && $(stat -c %u "$source") == 0 ]] || die "Unexpected remote layout"
     done
-    [[ -f $etc/remote.yaml && -f $etc/users/vmr-family && -x $bin/remote.sh && -f $units/vmr-config.service ]] ||
+    [[ -f $etc/remote.yaml && -f $etc/users/psr-family && -x $bin/remote.sh && -f $units/psr-config.service ]] ||
         die "Missing managed remote installation"
-    [[ $(id -u vmr-family) == "$(cat "$etc/users/vmr-family")" ]] || die "Receiver UID changed"
+    [[ $(id -u psr-family) == "$(cat "$etc/users/psr-family")" ]] || die "Receiver UID changed"
     load_config "$etc/remote.yaml"
     require_key
     command -v gpg-connect-agent >/dev/null || die "Install GnuPG before upgrading"
@@ -357,25 +357,25 @@ upgrade() {
           ! -f $bin/portal/index-join.html ]]; then
         die "Unknown remote installer. Check the installed version."
     fi
-    if cmp -s remote.sh "$bin/remote.sh" && cmp -s libexec/vultimail-auth "$bin/vultimail-auth" &&
-        cmp -s libexec/vultimail-blood "$bin/vultimail-blood" && cmp -s libexec/vultimail-dav-blood "$bin/vultimail-dav-blood" &&
+    if cmp -s remote.sh "$bin/remote.sh" && cmp -s libexec/protonsync-auth "$bin/protonsync-auth" &&
+        cmp -s libexec/protonsync-blood "$bin/protonsync-blood" && cmp -s libexec/protonsync-dav-blood "$bin/protonsync-dav-blood" &&
         [[ -d $bin/licenses ]] && diff -qr licenses "$bin/licenses" >/dev/null &&
         diff -qr -x connect.txt portal "$bin/portal" >/dev/null && [[ -s $bin/portal/connect.txt ]]; then
         status
         return
     fi
     caddy validate --config /etc/caddy/Caddyfile >/dev/null
-    backup=$(mktemp -d /opt/.vultimail-remote-previous.XXXXXXXX)
+    backup=$(mktemp -d /opt/.protonsync-remote-previous.XXXXXXXX)
     printf 'Remote executable and proxy snapshot: %s\n' "$backup"
     cp -a "$bin" "$backup/bin"
     cp -a "$etc/auth" "$backup/auth"
-    systemctl stop vmr-sync.timer vmr-sync.service vmr-family.service
-    if [[ -f $units/vmr-welcome.socket ]]; then
-        systemctl disable --now vmr-welcome.socket
+    systemctl stop psr-sync.timer psr-sync.service psr-family.service
+    if [[ -f $units/psr-welcome.socket ]]; then
+        systemctl disable --now psr-welcome.socket
     fi
     install -d -m755 "$etc/dav" "$bin/portal"
     echo '# Fallback stays in the parent DAV site' > "$etc/dav/initial.caddy"
-    for name in vultimail-blood vultimail-auth vultimail-dav-blood remote.sh; do
+    for name in protonsync-blood protonsync-auth protonsync-dav-blood remote.sh; do
         source=libexec/$name
         if [[ $name == remote.sh ]]; then source=$name; fi
         install -m755 "$source" "$bin/$name.next"
@@ -395,15 +395,15 @@ upgrade() {
         [[ -f $record ]] || continue
         label=${record##*/}
         [[ $label =~ ^family-[0-9a-f]{16}$ ]] || die "Invalid label"
-        if [[ ! -f $etc/users/vmo-$label.fp && -f $etc/auth/$label.caddy ]]; then
+        if [[ ! -f $etc/users/pso-$label.fp && -f $etc/auth/$label.caddy ]]; then
             mv "$etc/auth/$label.caddy" "$backup/retired-$label.caddy"
         fi
     done
-    systemctl restart vmr-config.service
-    systemctl start vmr-family.service
+    systemctl restart psr-config.service
+    systemctl start psr-family.service
     caddy validate --config /etc/caddy/Caddyfile >/dev/null
     systemctl reload caddy
-    systemctl start vmr-sync.timer
+    systemctl start psr-sync.timer
     status
 }
 setup() {
@@ -418,26 +418,26 @@ setup() {
     done
     cd "$(dirname "$0")"
     sha256sum --check --quiet SHA256SUMS
-    if [[ -e $bin || -e $base || -e $etc || -e /usr/local/bin/vultimail-agent || -L /usr/local/bin/vultimail-agent ]]; then
+    if [[ -e $bin || -e $base || -e $etc || -e /usr/local/bin/protonsync-agent || -L /usr/local/bin/protonsync-agent ]]; then
         die "Existing remote install or conflicting paths. Inspect before changing."
     fi
     install -d -m755 "$bin" "$etc"/{auth,mcp,dav,users,ready} "$bin/portal"
     install -m600 "$source" "$etc/remote.yaml"
     install -d -m711 "$base"
-    service_user vmr-family
+    service_user psr-family
     install -d -m755 "$bin/licenses"
     install -m644 licenses/* "$bin/licenses/"
     install -m644 portal/* "$bin/portal/"
-    install -m755 libexec/vultimail-{blood,auth,dav-blood} remote.sh "$bin/"
-    ln -s "$bin/vultimail-blood" /usr/local/bin/vultimail-agent
-    install -d -m700 -o vmr-family "$base/receiver"
-    cat > "$units/vmr-config.service" <<UNIT
+    install -m755 libexec/protonsync-{blood,auth,dav-blood} remote.sh "$bin/"
+    ln -s "$bin/protonsync-blood" /usr/local/bin/protonsync-agent
+    install -d -m700 -o psr-family "$base/receiver"
+    cat > "$units/psr-config.service" <<UNIT
 [Unit]
 Before=caddy.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-RuntimeDirectory=vultimail-remote
+RuntimeDirectory=protonsync-remote
 ExecStart=$bin/remote.sh startup
 [Install]
 WantedBy=multi-user.target
@@ -446,8 +446,8 @@ UNIT
     echo '# No enrolled devices yet' > "$etc/dav/initial.caddy"
     write_units
     systemctl daemon-reload
-    systemctl enable --now vmr-config.service vmr-family.service vmr-sync.timer
-    systemctl is-active vmr-family.service vmr-sync.timer vmr-config.service
+    systemctl enable --now psr-config.service psr-family.service psr-sync.timer
+    systemctl is-active psr-family.service psr-sync.timer psr-config.service
 }
 startup() {
     load_config "$etc/remote.yaml"
@@ -455,9 +455,9 @@ startup() {
     local auth mcp digest
     auth=$(setting auth_host)
     mcp=$(setting mcp_host)
-    digest=$(sha256sum "$bin/portal/vultimail-grok.mjs" | cut -d' ' -f1)
+    digest=$(sha256sum "$bin/portal/protonsync-grok.mjs" | cut -d' ' -f1)
     cat > "$bin/portal/connect.txt.tmp" <<GUIDE
-VultiMail pairing for a member's own bot
+ProtonSync pairing for a member's own bot
 
 Use only after the member requests this connection on their own private bot host.
 Check for an existing working connection to this exact account before adding one.
@@ -465,25 +465,25 @@ Never request a Proton secret, invitation URL or login code.
 Use only the one-time /connect.txt# link from their setup email or final page.
 
 1. In a private directory on the member's host use the verified Node 20+ client from
-https://$auth/vultimail-grok.mjs
+https://$auth/protonsync-grok.mjs
 Verify SHA-256 $digest against the approved deployment. Inspect the client before running.
 Use the bot's unprivileged account and keep its home isolated from other users.
 2. Pass the full pairing URL including the fragment via private stdin, then close stdin.
 Do not put it in arguments, log it or repeat it. Run this command with the URL as input.
-node vultimail-grok.mjs pair $auth $mcp
+node protonsync-grok.mjs pair $auth $mcp
 3. New links expire after 72 hours and pair immediately. Only if the client explicitly
 requests a legacy confirmation, ask the member to tap Connect Grok in the original tab.
 If pairing fails, keep the existing connection file and run the connection check.
-4. Run node vultimail-grok.mjs check. Report a failure if it cannot connect.
+4. Run node protonsync-grok.mjs check. Report a failure if it cannot connect.
 After it succeeds register an MCP stdio server
-named vultimail in this bot's own settings. Use the absolute Node executable and
-arguments ["/absolute/path/to/vultimail-grok.mjs","stdio"]. Preserve existing servers.
+named protonsync in this bot's own settings. Use the absolute Node executable and
+arguments ["/absolute/path/to/protonsync-grok.mjs","stdio"]. Preserve existing servers.
 Reload the connector and check capabilities. Never read or print the connection file.
 If checks fail, preserve existing access and report the failed step.
 GUIDE
     mv -f "$bin/portal/connect.txt.tmp" "$bin/portal/connect.txt"
-    render worker > /run/vultimail-remote/worker.env
-    render receiver | runuser -u vmr-family -- /bin/bash -ec '
+    render worker > /run/protonsync-remote/worker.env
+    render receiver | runuser -u psr-family -- /bin/bash -ec '
         umask 077
         cd "$1"
         tmp=$(mktemp .receiver.XXXXXXXX)
@@ -500,7 +500,7 @@ handle /family/agents {
         }
     }
 }
-@vmjoinpage path /agents /join.js /join.css /connect.txt /vultimail-grok.mjs
+@vmjoinpage path /agents /join.js /join.css /connect.txt /protonsync-grok.mjs
 handle @vmjoinpage {
     root * $bin/portal
     header {
@@ -520,21 +520,21 @@ CADDY
     mv -f "$etc/auth/receiver.caddy.tmp" "$etc/auth/receiver.caddy"
 }
 write_units() {
-    cat > "$units/vultimailremote.slice" <<UNIT
+    cat > "$units/protonsyncremote.slice" <<UNIT
 [Slice]
 CPUQuota=$(setting cpu_percent)%
 MemoryHigh=$(setting memory_high_mib)M
 MemoryMax=$(setting memory_max_mib)M
 TasksMax=128
 UNIT
-    cat > "$units/vmr-family.service" <<UNIT
+    cat > "$units/psr-family.service" <<UNIT
 [Unit]
-Requires=vmr-config.service
-After=vmr-config.service
+Requires=psr-config.service
+After=psr-config.service
 [Service]
-User=vmr-family
-Environment=VULTIDAV_FAMILY_DIR=$base/receiver
-ExecStart=$bin/vultimail-auth --family-join
+User=psr-family
+Environment=PROTONSYNC_DAV_FAMILY_DIR=$base/receiver
+ExecStart=$bin/protonsync-auth --family-join
 Restart=on-failure
 UMask=0077
 NoNewPrivileges=yes
@@ -547,15 +547,15 @@ MemoryMax=128M
 [Install]
 WantedBy=multi-user.target
 UNIT
-    cat > "$units/vmr-sync.service" <<UNIT
+    cat > "$units/psr-sync.service" <<UNIT
 [Unit]
-Requires=vmr-config.service
-After=vmr-config.service
+Requires=psr-config.service
+After=psr-config.service
 [Service]
 Type=oneshot
 ExecStart=$bin/remote.sh reconcile
 UNIT
-    cat > "$units/vmr-sync.timer" <<UNIT
+    cat > "$units/psr-sync.timer" <<UNIT
 [Timer]
 OnBootSec=30s
 OnUnitActiveSec=$(setting sync_seconds)s
@@ -574,27 +574,27 @@ apply() {
         [[ -f $record ]] || continue
         label=${record##*/}
         [[ $label =~ ^family-[0-9a-f]{16}$ ]] || die "Invalid label"
-        [[ -f $etc/users/vmo-$label.fp ]] || continue
-        member_units "$label" "$(id -u "vmo-$label")"
-        worker "$label" "$(id -u "vmo-$label")"
+        [[ -f $etc/users/pso-$label.fp ]] || continue
+        member_units "$label" "$(id -u "pso-$label")"
+        worker "$label" "$(id -u "pso-$label")"
     done
-    systemctl restart vmr-config.service
-    systemctl start vmr-family.service
-    systemctl restart vmr-sync.timer
+    systemctl restart psr-config.service
+    systemctl start psr-family.service
+    systemctl restart psr-sync.timer
     for record in "$etc"/ready/family-*; do
         [[ -f $record ]] || continue
-        systemctl restart "vmr-${record##*/}.socket"
+        systemctl restart "psr-${record##*/}.socket"
     done
     caddy validate --config /etc/caddy/Caddyfile >/dev/null
     systemctl reload caddy
 }
 status() {
-    systemctl is-active vmr-family.service vmr-sync.timer vmr-config.service
+    systemctl is-active psr-family.service psr-sync.timer psr-config.service
     local record label
     for record in "$etc"/ready/family-*; do
         [[ -f $record ]] || continue
         label=${record##*/}
-        printf '%s owner=vmo-%s worker_uid=%s adapter=%s\n' "$label" "$label" "$(id -u "vmr-$label")" "$(systemctl is-active "vmo-$label.service")"
+        printf '%s owner=pso-%s worker_uid=%s adapter=%s\n' "$label" "$label" "$(id -u "psr-$label")" "$(systemctl is-active "pso-$label.service")"
     done
 }
 case ${1:-} in
@@ -603,7 +603,7 @@ case ${1:-} in
 esac
 [[ $EUID == 0 && -d /run/systemd/system ]] || die "Requires Linux systemd and root"
 if [[ ${1:-} == startup ]]; then startup; exit 0; fi
-exec 9>/run/vultimail-remote.lock
+exec 9>/run/protonsync-remote.lock
 flock -w 30 9
 case ${1:-} in
     upgrade) upgrade ;;

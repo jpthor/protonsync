@@ -1,11 +1,11 @@
-# VultiDAV on a small VPS
+# ProtonSync on a small VPS
 
 Use the [native family server guide](dav-blood/README.md#standalone-family-server)
 and [example TOML](dav-blood/deploy/example.toml). Complete enrollment
 before switching the proxy. Keep the existing deployment available for rollback.
 
-For an existing VultiDAV 0.2.0 deployment, the [archived operating guide](https://github.com/jpthor/vultimail/blob/241f1c5/VULTIDAV.md)
-and [deployment files](https://github.com/jpthor/vultimail/tree/241f1c5/deploy/vultidav)
+For an existing ProtonSync 0.2.0 deployment, the [archived operating guide](https://github.com/jpthor/protonsync/blob/241f1c5/PROTONSYNC-DAV.md)
+and [deployment files](https://github.com/jpthor/protonsync/tree/241f1c5/deploy/protonsync-dav)
 remain available.
 
 ## Capacity and monitoring

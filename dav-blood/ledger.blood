@@ -28,7 +28,7 @@ priv fn valid_tag(tag:str) -> bool {
 }
 
 priv fn supported_href(parent:str, href:str) -> bool {
-    child_path(parent,href) && href.ends_with(if parent=="/vulti/contacts/" {".vcf"} else {".ics"})
+    child_path(parent,href) && href.ends_with(if parent=="/protonsync/contacts/" {".vcf"} else {".ics"})
 }
 
 // Reserve the canonical SHA256-shaped namespace for the matching UID.
@@ -139,7 +139,7 @@ fn client_name(mut index: Store, snapshot: Store, parent:str, path:str, uid:str)
 }
 
 test "bulk scans advance a single revision and private metadata survives restart" {
-    let parent="/vulti/contacts/"
+    let parent="/protonsync/contacts/"
     let index=empty_store(41)
     let snap=empty_store(41)
     for n in 0..60 {
@@ -167,7 +167,7 @@ test "bulk scans advance a single revision and private metadata survives restart
 
 test "client hrefs cannot collide with another UID or a reserved canonical path" (seed:u64) {
     let tape=std.tape.fresh(seed)
-    let parent="/vulti/default/"
+    let parent="/protonsync/default/"
     let index=empty_store(19)
     let snap=empty_store(19)
     let id="item-${tape.pick(1000000)}"
@@ -176,5 +176,5 @@ test "client hrefs cannot collide with another UID or a reserved canonical path"
     assert !client_name(mut index,snap,parent,path,"other")
     assert !client_name(mut index,snap,parent,"$parent${digest(id)}.ics","other")
     assert !client_name(mut index,snap,parent,"$parent../$id.ics","other")
-    assert !client_name(mut index,snap,parent,"/vulti/contacts/$id.vcf","other")
+    assert !client_name(mut index,snap,parent,"/protonsync/contacts/$id.vcf","other")
 }

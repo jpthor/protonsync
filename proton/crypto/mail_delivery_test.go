@@ -259,7 +259,7 @@ func TestEncryptedForward(t *testing.T) {
 // Retain a single MCP session while advancing two arrivals. A notification
 // must identify the next sender without projecting the message or its codes.
 func TestWorkerPollAndForward(t *testing.T) {
-	worker := os.Getenv("VULTIMAIL_BLOOD_BIN")
+	worker := os.Getenv("PROTONSYNC_BLOOD_BIN")
 	if worker == "" {
 		t.Skip("native worker required")
 	}
@@ -271,7 +271,7 @@ func TestWorkerPollAndForward(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, worker)
-	cmd.Env = []string{"CREDENTIALS_DIRECTORY=" + f.dir, "VULTIMAIL_TEST_SOCKET=" + f.dir + "/socket"}
+	cmd.Env = []string{"CREDENTIALS_DIRECTORY=" + f.dir, "PROTONSYNC_TEST_SOCKET=" + f.dir + "/socket"}
 	input := fixture[io.WriteCloser](t)(cmd.StdinPipe())
 	output := bufio.NewReader(fixture[io.ReadCloser](t)(cmd.StdoutPipe()))
 	if err := cmd.Start(); err != nil {

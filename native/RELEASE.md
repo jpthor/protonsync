@@ -1,7 +1,7 @@
-# VultiMail for Linux
+# ProtonSync for Linux
 
-This package includes the VultiMail MCP worker, the ProtonLite owner
-(`vultimail-auth`), the DAV gateway, the optional SimpleLogin adapter,
+This package includes the ProtonSync MCP worker, the ProtonLite owner
+(`protonsync-auth`), the DAV gateway, the optional SimpleLogin adapter,
 the import and backup utility, the installer and systemd units. Each service keeps its own permissions.
 The Blood relay and DAV pairing code renderer are built in. The Linux
 executables include their third-party libraries. The host still supplies
@@ -27,7 +27,7 @@ For an optional family server, see [remote MCP and agent invitations](native/REM
    using optional services.
 5. For DAV, read [configured gateway](dav-blood/README.md#configured-gateway)
    and [owner commands](dav-blood/README.md#owner-commands). Use the installed
-   executable `/opt/vultimail-native/libexec/vultimail-dav-blood` in place of
+   executable `/opt/protonsync-native/libexec/protonsync-dav-blood` in place of
    the development binary `davpilot`. The systemd template expects JSON.
    The [standalone TOML example](dav-blood/deploy/example.toml) describes
    a separate launch mode. The [Caddy example](Caddyfile) only permits
@@ -77,7 +77,7 @@ interoperability remain unverified.
 
 ## Licences
 
-See [LICENSE](LICENSE) and [NOTICE](NOTICE) for VultiMail's Apache-2.0
-terms and exceptions. The installer keeps copies in `licenses/VultiMail-LICENSE`
-and `licenses/VultiMail-NOTICE`. The [ProtonLite MIT licence](licenses/LICENSE)
+See [LICENSE](LICENSE) and [NOTICE](NOTICE) for ProtonSync's Apache-2.0
+terms and exceptions. The installer keeps copies in `licenses/ProtonSync-LICENSE`
+and `licenses/ProtonSync-NOTICE`. The [ProtonLite MIT licence](licenses/LICENSE)
 and the [portal GPL-3.0 licence](licenses/Portal-GPL-3) are included separately.

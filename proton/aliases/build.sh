@@ -6,11 +6,11 @@ export BLOOD_CPU=generic
 mkdir -p proton/build
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-out="$PWD/proton/build/vultimail-aliases"
+out="$PWD/proton/build/protonsync-aliases"
 # Use the exact same argument schema, defaulting and permission map as MCP.
 cp blood/*.blood proton/blood/package.lock "$stage/"
 sed 's/^pub fn main(/fn worker_main(/' blood/main.blood > "$stage/main.blood"
-sed 's/^namespace proton$/namespace vultimail/' proton/blood/aliases.blood > "$stage/aliases.blood"
+sed 's/^namespace proton$/namespace protonsync/' proton/blood/aliases.blood > "$stage/aliases.blood"
 cp proton/aliases/*.blood "$stage/"
 case ${1:-} in
     --mock) cp proton/aliases/mock.c "$stage/"; out="$out-mock"; libs=''; sources='"mock.c"' ;;
@@ -24,9 +24,9 @@ esac
 cd "$stage"
 cat >package.blood <<EOF2
 Package {
-    name: "vultimail"
+    name: "protonsync"
     version: "0.1.0"
-    entry: "vultimail.main"
+    entry: "protonsync.main"
     ffi: .Some { value: Ffi {
         symbols: ["vm_alias_fetch"]
         common: Link { c_sources: [$sources], include_dirs: ["."], lib_dirs: ["."], libs: [$libs] }

@@ -14,7 +14,7 @@ import (
 )
 
 func recoveryDirectory(account string) (string, error) {
-	base := os.Getenv("VULTIMAIL_AUTH_DIR")
+	base := os.Getenv("PROTONSYNC_AUTH_DIR")
 	if !filepath.IsAbs(base) || account == "" || len(account) > 512 || os.Geteuid() == 0 {
 		return "", os.ErrPermission
 	}

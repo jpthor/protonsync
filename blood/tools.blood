@@ -1,4 +1,4 @@
-namespace vultimail
+namespace protonsync
 
 fn parse_json(data: str) -> std.json.Doc {
     std.json.Doc.parse_with(data, std.json.ParseOptions { surrogates: .Reject }) ?? std.json.Doc.new()

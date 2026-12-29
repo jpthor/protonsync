@@ -69,7 +69,7 @@ priv fn server_address(value:str) -> bool {
 
 priv fn site_origin(value:str) -> Option<str> {
     let origin=if value.ends_with("/") {value[0..value.len()-1].clone()} else {value.clone()}
-    if !valid_pairing(Pairing {origin:origin.clone(),username:"vulti",expires:1,ticket_sha256:digest("test")}) {return .None}
+    if !valid_pairing(Pairing {origin:origin.clone(),username:"protonsync",expires:1,ticket_sha256:digest("test")}) {return .None}
     .Some(move origin)
 }
 

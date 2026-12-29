@@ -49,7 +49,7 @@ for pair in {0..10}; do
     if ((pair%2)); then order=(after before); fi
     for side in "${order[@]}"; do
         root=${!side}
-        export VULTIDAV_BLOOD_BIN="$root/dav-blood/davpilot"
+        export PROTONSYNC_DAV_BLOOD_BIN="$root/dav-blood/davpilot"
         for kind in issuer report; do
             cmd=("$tmp/$side" -test.run '^TestTimedIssuer$')
             if [[ $kind == report ]]; then cmd=("$tmp/gateway" -test.run '^TestPinnedGateway$'); fi

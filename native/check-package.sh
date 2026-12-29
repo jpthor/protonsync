@@ -5,20 +5,20 @@ export LC_ALL=C
 cd "${1:?extracted release root}"
 root=$(pwd -P)
 fail() { echo "Release check failed for $1" >&2; exit 1; }
-for path in install stage.sh offline.sh remote.sh vultimail-mcp libexec/vultimail-{blood,auth,dav-blood,aliases,tools,container}; do
+for path in install stage.sh offline.sh remote.sh protonsync-mcp libexec/protonsync-{blood,auth,dav-blood,aliases,tools,container}; do
     [[ -x $path && -f $path ]] || fail "$path"
 done
-for path in LICENSE NOTICE licenses/{VultiMail-LICENSE,VultiMail-NOTICE,LICENSE,Portal-GPL-3,Portal-NOTICE} \
-    README.md ENROLLMENT.md CONNECTOR.md mcp.example.json remote.example.yaml portal/{join.css,index-join.html,join.js,vultimail-grok.mjs} Caddyfile \
+for path in LICENSE NOTICE licenses/{ProtonSync-LICENSE,ProtonSync-NOTICE,LICENSE,Portal-GPL-3,Portal-NOTICE} \
+    README.md ENROLLMENT.md CONNECTOR.md mcp.example.json remote.example.yaml portal/{join.css,index-join.html,join.js,protonsync-grok.mjs} Caddyfile \
     native/{README,COVERAGE,AUDIT,UPGRADE,RECOVERY,IMPORT,CONTAINER,REMOTE}.md proton/{AUTHENTICATED,ENROLLMENT}.md \
     proton/transport/{README,CALENDAR,DRIVE,FAMILY,OUTGOING}.md proton/aliases/README.md \
     dav-blood/README.md dav-blood/deploy/example.toml \
-    systemd/user/vultimail-{auth.service,auth@.service,dav-blood.service,aliases.socket,aliases@.service} \
-    systemd/system/vultimail{.socket,@.service}; do
+    systemd/user/protonsync-{auth.service,auth@.service,dav-blood.service,aliases.socket,aliases@.service} \
+    systemd/system/protonsync{.socket,@.service}; do
     [[ -s $path ]] || fail "$path"
 done
-cmp LICENSE licenses/VultiMail-LICENSE || fail LICENSE
-cmp NOTICE licenses/VultiMail-NOTICE || fail NOTICE
+cmp LICENSE licenses/ProtonSync-LICENSE || fail LICENSE
+cmp NOTICE licenses/ProtonSync-NOTICE || fail NOTICE
 [[ -z $(find . ! -type f ! -type d -print -quit) ]] || fail "unexpected file type"
 [[ -z $(find . -type f \( -iname '*.c' -o -iname '*.h' -o -iname '*.go' -o -iname '*.blood' \) -print -quit) ]] || fail "source code in binary bundle"
 # Include every regular file exactly once. The manifest cannot include itself.

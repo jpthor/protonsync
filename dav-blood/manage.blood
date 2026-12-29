@@ -45,7 +45,7 @@ priv fn plan_device(cfg:Config,args:Vec<str>,secret:str,expires:i64) -> Option<D
     if args.len()<3 || !device_label(args[1]) || secret.len()!=43 {return .None}
     let label=args[1]
     let origin=args[2]
-    let p=Pairing {username:"vulti",origin:origin.clone(),ticket_sha256:digest(secret),expires:expires}
+    let p=Pairing {username:"protonsync",origin:origin.clone(),ticket_sha256:digest(secret),expires:expires}
     if !valid_pairing(p) {return .None}
     let ticket=false
     let custom_user=false
@@ -209,7 +209,7 @@ test "labelled device grants retain old credentials and revocation removes only 
     assert d.label==label && d.scope=="all" && d.pairing.is_some()==ticket
     assert d.calendar_identities.len()==1 && d.calendar_identities[0]==pin2
     if !ticket {
-        let plain=std.bytes.of_str("vulti:$secret")
+        let plain=std.bytes.of_str("protonsync:$secret")
         assert authorized(updated.devices,"Basic ${std.enc.base64_str(plain.view_of(),.Standard)}")=="all"
     }
     assert edit_devices(changed,label,plan.entry)==""

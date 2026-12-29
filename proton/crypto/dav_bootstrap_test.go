@@ -38,7 +38,7 @@ func (s davSetup) write(path string, data record) {
 }
 func (s davSetup) command(args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(s.ctx, s.bin, args...)
-	cmd.Env = []string{"VULTIMAIL_AUTH_DIR=" + s.owner, "VULTIMAIL_MOCK_DIR=" + s.owner}
+	cmd.Env = []string{"PROTONSYNC_AUTH_DIR=" + s.owner, "PROTONSYNC_MOCK_DIR=" + s.owner}
 	return cmd
 }
 func (s davSetup) run(ok bool, args ...string) {
@@ -75,11 +75,11 @@ func (s davSetup) start(args ...string) *exec.Cmd {
 
 func newDAVSetup(t *testing.T, base, name string, shared, cal bool) davSetup {
 	t.Helper()
-	bin := os.Getenv("VULTIMAIL_AUTH_MOCK_BIN")
+	bin := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN")
 	if bin == "" {
 		t.Skip("mock owner required")
 	}
-	if !filepath.IsAbs(bin) || filepath.Base(bin) != "vultimail-auth-mock" || os.Geteuid() == 0 {
+	if !filepath.IsAbs(bin) || filepath.Base(bin) != "protonsync-auth-mock" || os.Geteuid() == 0 {
 		t.Fatal("unprivileged mock required")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -179,7 +179,7 @@ func TestDAVBootstrap(t *testing.T) {
 }
 
 func testFamilyOwners(t *testing.T, shared bool) {
-	gateway := os.Getenv("VULTIDAV_BLOOD_BIN")
+	gateway := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
 	if gateway == "" {
 		t.Skip("gateway required")
 	}
@@ -222,7 +222,7 @@ func testFamilyOwners(t *testing.T, shared bool) {
 			t.Fatal("replaced existing device policy")
 		}
 		check := exec.CommandContext(s.ctx, gateway, "check")
-		check.Env = []string{"VULTIDAV_CONFIG_DIR=" + s.state}
+		check.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + s.state}
 		if err := check.Run(); err != nil {
 			t.Fatal("check after enrollment", err)
 		}
@@ -234,7 +234,7 @@ func testFamilyOwners(t *testing.T, shared bool) {
 		}
 		// No terminal in CI. Supply a generated synthetic device hash instead
 		// of weakening pair's controlling-terminal requirement.
-		headers[name] = "Basic " + base64.StdEncoding.EncodeToString([]byte("vulti:"+rand.Text()+rand.Text()))
+		headers[name] = "Basic " + base64.StdEncoding.EncodeToString([]byte("protonsync:"+rand.Text()+rand.Text()))
 		scope := "contacts"
 		if name == "first" {
 			scope = "all"
@@ -255,19 +255,19 @@ func testFamilyOwners(t *testing.T, shared bool) {
 	}
 	client := http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	probe := func(name string) {
-		req := fixture[*http.Request](t)(http.NewRequest("PROPFIND", fmt.Sprintf("http://127.0.0.1:%d/vulti/", port), nil))
+		req := fixture[*http.Request](t)(http.NewRequest("PROPFIND", fmt.Sprintf("http://127.0.0.1:%d/protonsync/", port), nil))
 		req.Host = "dav.example.invalid"
 		req.Header.Set("Depth", "1")
 		req.Header.Set("Authorization", headers[name])
 		res := fixture[*http.Response](t)(client.Do(req))
 		defer res.Body.Close()
 		xml := string(fixture[[]byte](t)(io.ReadAll(res.Body)))
-		if res.StatusCode != 207 || !strings.Contains(xml, "/vulti/contacts/") || strings.Contains(xml, "first calendar") != (name == "first") || strings.Contains(xml, "/vulti/default/") != (name == "first") {
+		if res.StatusCode != 207 || !strings.Contains(xml, "/protonsync/contacts/") || strings.Contains(xml, "first calendar") != (name == "first") || strings.Contains(xml, "/protonsync/default/") != (name == "first") {
 			t.Fatalf("family discovery %s returned %d", name, res.StatusCode)
 		}
 		// Same UID in both tenants. A fresh GET must reach the correct owner
 		// even after its listener was killed and reclaimed.
-		url := fmt.Sprintf("http://127.0.0.1:%d/vulti/contacts/%x.vcf", port, sha256.Sum256([]byte("shared-id")))
+		url := fmt.Sprintf("http://127.0.0.1:%d/protonsync/contacts/%x.vcf", port, sha256.Sum256([]byte("shared-id")))
 		get := fixture[*http.Request](t)(http.NewRequest("GET", url, nil))
 		get.Host = req.Host
 		get.Header.Set("Authorization", headers[name])

@@ -1,8 +1,8 @@
-> **Legacy reference.** These instructions describe the [previous implementation](https://github.com/jpthor/vultimail/tree/1952659). The current branch uses the [native installer](native/README.md) and [private enrollment](proton/ENROLLMENT.md). Check [current coverage](native/COVERAGE.md) before using any workflow.
+> **Legacy reference.** These instructions describe the [previous implementation](https://github.com/jpthor/protonsync/tree/1952659). The current branch uses the [native installer](native/README.md) and [private enrollment](proton/ENROLLMENT.md). Check [current coverage](native/COVERAGE.md) before using any workflow.
 
 # Account providers
 
-VultiMail selects one account provider per native MCP server. The production registry in [vultimail.py](vultimail.py) currently has one entry, ProtonLite. The MCP server requires an explicit provider. Unknown names, provider mismatches and service failures stop the operation. There is no automatic fallback. Configuration cannot import a plugin or supply executable code.
+ProtonSync selects one account provider per native MCP server. The production registry in [protonsync.py](protonsync.py) currently has one entry, ProtonLite. The MCP server requires an explicit provider. Unknown names, provider mismatches and service failures stop the operation. There is no automatic fallback. Configuration cannot import a plugin or supply executable code.
 
 ## Responsibilities
 
@@ -13,7 +13,7 @@ VultiMail selects one account provider per native MCP server. The production reg
 
 ## Adding a provider
 
-1. Implement `providers.Provider` in a trusted adapter and add its factory to `vultimail.PROVIDERS`. The factory receives only its own local configuration. Validate its keys, scopes and account binding. Keep credentials out of worker configuration and results.
+1. Implement `providers.Provider` in a trusted adapter and add its factory to `protonsync.PROVIDERS`. The factory receives only its own local configuration. Validate its keys, scopes and account binding. Keep credentials out of worker configuration and results.
 2. Set `backend` to the registry name and `supported` to a frozen set of operation names. Include `mail` for header searches. Optional services require `probe` and the appropriate service operation from `calendar`, `contacts` and `drive`. Add only implemented operations from `providers.TOOLS`. Advertise only behavior compatible with the corresponding MCP schema.
 3. Implement `dispatch(operation, args)` with normalized dictionary results. Return `{"ok": true}` for a successful service probe. Fail closed on uncertain availability. Bind every handle to its account and resource, enforce scope at the owner boundary and inspect state before retrying a failed write.
 4. Add owner setup and installation support. Exercise discovery, denied scopes, provider outages and partial writes against synthetic data. Run `python -m unittest tests.test_providers` with the worker dependencies installed.

@@ -6,8 +6,8 @@ target=${1:?absolute portal output directory}
 mkdir -p "$target"
 install -m644 index.html "$target/index-join.html"
 install -m644 join.css "$target/"
-node --check vultimail-grok.mjs
-install -m644 vultimail-grok.mjs "$target/"
+node --check protonsync-grok.mjs
+install -m644 protonsync-grok.mjs "$target/"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cp package*.json join.js "$tmp/"

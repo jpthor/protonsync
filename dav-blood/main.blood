@@ -7,28 +7,28 @@ pub fn main() -> u8 needs {std.os.Libc, std.sys.Env, std.sys.Stdio, std.sys.Rand
 }
 
 fn launch()->u8 needs {std.tasks.Tasks,std.os.Libc,std.sys.Env,std.sys.Stdio,std.sys.Random,std.sys.Clock} {
-    let setting = std.sys.Env.var("VULTIDAV_PORT")
+    let setting = std.sys.Env.var("PROTONSYNC_DAV_PORT")
     let args=std.os.args()
     if !args.is_empty() {
-        if std.sys.Env.var("VULTIDAV_ISSUE_TICKET").is_some() || std.sys.Env.var("VULTIDAV_SYNTHETIC").is_some() ||
-           std.sys.Env.var("VULTIDAV_OWNER_FIXTURE_DIR").is_some() {return 2}
+        if std.sys.Env.var("PROTONSYNC_DAV_ISSUE_TICKET").is_some() || std.sys.Env.var("PROTONSYNC_DAV_SYNTHETIC").is_some() ||
+           std.sys.Env.var("PROTONSYNC_DAV_OWNER_FIXTURE_DIR").is_some() {return 2}
         if args[0]=="--config" {
-            if setting.is_some() || std.sys.Env.var("VULTIDAV_CONFIG_DIR").is_some() {return 2}
+            if setting.is_some() || std.sys.Env.var("PROTONSYNC_DAV_CONFIG_DIR").is_some() {return 2}
             return serve_site(args) ?? 3
         }
-        let dir=std.sys.Env.var("VULTIDAV_CONFIG_DIR") ?? return 2
+        let dir=std.sys.Env.var("PROTONSYNC_DAV_CONFIG_DIR") ?? return 2
         if args.len()!=1 || args[0]!="serve" {return manage_devices(dir,args) ?? 3}
     }
-    if std.sys.Env.var("VULTIDAV_ISSUE_TICKET") is .Some(mode) {
-        if mode!="1" || setting.is_some() || std.sys.Env.var("VULTIDAV_CONFIG_DIR").is_some() ||
-            std.sys.Env.var("VULTIDAV_SYNTHETIC").is_some() || std.sys.Env.var("VULTIDAV_OWNER_FIXTURE_DIR").is_some() {return 2}
+    if std.sys.Env.var("PROTONSYNC_DAV_ISSUE_TICKET") is .Some(mode) {
+        if mode!="1" || setting.is_some() || std.sys.Env.var("PROTONSYNC_DAV_CONFIG_DIR").is_some() ||
+            std.sys.Env.var("PROTONSYNC_DAV_SYNTHETIC").is_some() || std.sys.Env.var("PROTONSYNC_DAV_OWNER_FIXTURE_DIR").is_some() {return 2}
         let raw=issue_ticket()
         if raw=="" {return 1}
         std.sys.Stdio.write_out(raw) ?? return 1
         return 0
     }
-    if std.sys.Env.var("VULTIDAV_CONFIG_DIR") is .Some(dir) {
-        if std.sys.Env.var("VULTIDAV_SYNTHETIC").is_some() || std.sys.Env.var("VULTIDAV_OWNER_FIXTURE_DIR").is_some() { return 2 }
+    if std.sys.Env.var("PROTONSYNC_DAV_CONFIG_DIR") is .Some(dir) {
+        if std.sys.Env.var("PROTONSYNC_DAV_SYNTHETIC").is_some() || std.sys.Env.var("PROTONSYNC_DAV_OWNER_FIXTURE_DIR").is_some() { return 2 }
         let port = 0u16
         if setting is .Some(text) {
             let .Some(valid) = configured_port(text) else { return 2 }
@@ -39,15 +39,15 @@ fn launch()->u8 needs {std.tasks.Tasks,std.os.Libc,std.sys.Env,std.sys.Stdio,std
         let index = mounted_store(cfg,std.perf.now_ns())
         index.config_dir = move dir
         index.binding_id = binding(cfg)
-        if std.sys.Env.var("VULTIDAV_ACTIVATED")==.Some("1") {
+        if std.sys.Env.var("PROTONSYNC_DAV_ACTIVATED")==.Some("1") {
             if setting.is_some() {return 2}
             return serve_activated(mut index) ?? 3
         }
         return serve_configured(mut index,port) ?? 1
     }
-    if setting.is_some() || (std.sys.Env.var("VULTIDAV_SYNTHETIC") ?? "") != "1" { return 2 }
+    if setting.is_some() || (std.sys.Env.var("PROTONSYNC_DAV_SYNTHETIC") ?? "") != "1" { return 2 }
     let store = initial_store(std.perf.now_ns())
-    if std.sys.Env.var("VULTIDAV_OWNER_FIXTURE_DIR") is .Some(dir) {
+    if std.sys.Env.var("PROTONSYNC_DAV_OWNER_FIXTURE_DIR") is .Some(dir) {
         if !(owner_snapshot(dir, mut store) ?? false) { return 3 }
         store.read_only = true
     }
@@ -190,18 +190,18 @@ fn begin_scan(mut s:ServerState,req:Request,body:str) -> (str,Pending) needs {st
 }
 
 fn metadata_only(req:Request,collection:str) -> bool {
-    req.path=="/vulti/$collection/" &&
+    req.path=="/protonsync/$collection/" &&
         (req.method=="OPTIONS" || (req.method=="PROPFIND" && req.depth=="0"))
 }
 
 test "a busy collection only serves nonrecursive metadata" {
     for method in ["OPTIONS","PROPFIND","REPORT","GET","PUT","DELETE"] {
-        let req=Request {method:method.clone(),path:"/vulti/contacts/",depth:"0"}
+        let req=Request {method:method.clone(),path:"/protonsync/contacts/",depth:"0"}
         assert metadata_only(req,"contacts")==(method=="OPTIONS" || method=="PROPFIND")
         assert !metadata_only(req,"default")
         req.depth="1"
         assert metadata_only(req,"contacts")==(method=="OPTIONS")
-        req.path="/vulti/contacts/x.vcf"
+        req.path="/protonsync/contacts/x.vcf"
         assert !metadata_only(req,"contacts")
     }
 }

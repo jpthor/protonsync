@@ -3,7 +3,7 @@ namespace proton
 // Same non-personal records as the DAV HTTP fixture. Identity pins persist
 // across fixture restarts. Per-session opaque handles deliberately do not.
 priv const FIXTURE_CARD: str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:Zoë & Mei\r\nEMAIL:demo@example.invalid\r\nEND:VCARD\r\n"
-priv const FIXTURE_EVENT: str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//VultiMail//DAV Fixture//EN\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20261224T080000Z\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nSUMMARY:Fixture meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+priv const FIXTURE_EVENT: str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//ProtonSync//DAV Fixture//EN\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20261224T080000Z\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nSUMMARY:Fixture meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 
 fn fixture_digest(text: str) -> str { std.enc.hex_32(std.crypto.sha256(text)) }
 

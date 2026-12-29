@@ -1,9 +1,9 @@
 # Native Drive sharing and file versions
 
 The authenticated owner implements Drive membership, copy sharing and versioning
-operations in the [MCP catalog](https://github.com/jpthor/vultimail/blob/a8c6253/blood/catalog.blood). Sharing publishes
+operations in the [MCP catalog](https://github.com/jpthor/protonsync/blob/a8c6253/blood/catalog.blood). Sharing publishes
 a new encrypted copy in an existing dedicated shared folder. Versioning
-uses the VultiMail snapshot directory. Direct access control has its own
+uses the ProtonSync snapshot directory. Direct access control has its own
 grant. Public links and provider revision history remain unchanged.
 
 ## Owner policy
@@ -87,7 +87,7 @@ Creating a share or public link and transferring ownership are unsupported.
 ## Versions
 
 `snapshot_file` validates the reviewed source and creates a timestamped,
-randomly named copy under `VultiMail Versions`, creating the folder if
+randomly named copy under `ProtonSync Versions`, creating the folder if
 needed. `list_file_versions` filters those copies by the digest of the
 original relative path. The path digest matches the earlier provider's
 JSON quoting, including non-ASCII paths. `restore_file_version` requires a
@@ -101,11 +101,11 @@ With `tree_write`, review the exact path, type and ETag before moving,
 copying or deleting a file or directory. `copy_directory` accepts at most
 100 descendants, subject to the file limits below. Targets must be unused.
 Replacing a file using `upload_file` with an ETag moves the reviewed link
-into `VultiMail Versions` first. These steps are independent writes. A
+into `ProtonSync Versions` first. These steps are independent writes. A
 failure can leave a partial copy or only the original in Versions. Inspect
 the affected paths before taking further action.
 
-`trash_drive_item` moves an item into `VultiMail Recovery`. Review it with
+`trash_drive_item` moves an item into `ProtonSync Recovery`. Review it with
 `list_drive_trash` before using `restore_drive_item` to move it back to an
 unused path. `trash_file` still sends files to provider Trash.
 `delete_resource` and `delete_directory` request permanent deletion. Get
@@ -117,7 +117,7 @@ For a volume-backed primary share, the owner first moves the reviewed link
 to Proton Trash. Only a matching successful acknowledgement permits the
 second request, which permanently deletes that same link. No request empties
 Trash. If a step fails, inspect the original folder and Proton Trash before
-taking further action. The private VultiMail Recovery folder is separate.
+taking further action. The private ProtonSync Recovery folder is separate.
 Shares without a volume ID use the direct folder endpoint.
 
 ## Limits and validation

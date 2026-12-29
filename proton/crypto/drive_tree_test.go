@@ -267,11 +267,11 @@ func TestDriveTree(t *testing.T) {
 	if !bytes.Equal(packet(file), packet(req)) {
 		t.Fatal("move changed encrypted passphrase payload")
 	}
-	folder["Name"] = driveWrap(owner, []byte("VultiMail Recovery"), owner)
+	folder["Name"] = driveWrap(owner, []byte("ProtonSync Recovery"), owner)
 	listing(key(root), file, folder)
 	recovery := call("trash_drive_item", record{"path": "sample.txt", "etag": tag})["path"].(string)
 	req = capture(move)
-	if !strings.HasPrefix(recovery, "VultiMail Recovery/") || !strings.HasSuffix(recovery, "-sample.txt") {
+	if !strings.HasPrefix(recovery, "ProtonSync Recovery/") || !strings.HasSuffix(recovery, "-sample.txt") {
 		t.Fatal("recovery name")
 	}
 	restored := record{}
@@ -294,7 +294,7 @@ func TestDriveTree(t *testing.T) {
 	}
 
 	// The mock exposes the emptied source slot only after moving the old link.
-	folder["Name"] = driveWrap(owner, []byte("VultiMail Versions"), owner)
+	folder["Name"] = driveWrap(owner, []byte("ProtonSync Versions"), owner)
 	listing(key(root), file, folder)
 	listing(key(child))
 	listing(key(root)+".changed", folder)
@@ -308,10 +308,10 @@ func TestDriveTree(t *testing.T) {
 	ack("POST " + dest)
 	ack("PUT " + base + "/files/N/revisions/W")
 	replaced := call("upload_file", record{"path": "sample.txt", "content": "replacement", "etag": tag})
-	if replaced["new_link"] != true || !strings.HasPrefix(replaced["previous"].(string), "VultiMail Versions/") {
+	if replaced["new_link"] != true || !strings.HasPrefix(replaced["previous"].(string), "ProtonSync Versions/") {
 		t.Fatal("versioned replacement")
 	}
-	if got := capture(move); got["ParentLinkID"] != "F" || string(driveOpen(nested, got["Name"].(string))) != strings.TrimPrefix(replaced["previous"].(string), "VultiMail Versions/") {
+	if got := capture(move); got["ParentLinkID"] != "F" || string(driveOpen(nested, got["Name"].(string))) != strings.TrimPrefix(replaced["previous"].(string), "ProtonSync Versions/") {
 		t.Fatal("version link")
 	}
 	if got := capture("POST " + base + "/files"); got["ParentLinkID"] != "R" || string(driveOpen(owner, got["Name"].(string))) != "sample.txt" {

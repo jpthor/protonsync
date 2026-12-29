@@ -99,7 +99,7 @@ Shared pages are included. Gateway figures exclude the separate owner.
 The table lists application bytes and installed dependency files separately
 from the Python interpreter, standard library, bytecode and system libraries.
 Python application size counts uncompressed source in the wheel, adding
-the owner service, lite and providers for mail. DAV uses vultimail_dav.py.
+the owner service, lite and providers for mail. DAV uses protonsync_dav.py.
 The Python SDK and mail rows share dependency files. The compiled programs
 include runtime code. The mock owner's size includes its Go archive and
 fixture transport. Its libcurl-linked counterpart was built separately
@@ -133,10 +133,10 @@ export OWNER="$PWD/proton/build/venv/bin/python"
 "$OWNER" -m pip install --require-hashes -r requirements.txt -r requirements-protonlite.txt
 proton/native.sh
 native/package-linux.sh
-export VULTIMAIL_BLOOD_BIN="$PWD/dist/vultimail-blood-linux-arm64"
+export PROTONSYNC_BLOOD_BIN="$PWD/dist/protonsync-blood-linux-arm64"
 tests/check_stack.sh
-VULTIMAIL_AUTH_MOCK_BIN="$PWD/proton/build/vultimail-auth-mock" \
-VULTIDAV_BLOOD_BIN="$PWD/dav-blood/davpilot" \
+PROTONSYNC_AUTH_MOCK_BIN="$PWD/proton/build/protonsync-auth-mock" \
+PROTONSYNC_DAV_BLOOD_BIN="$PWD/dav-blood/davpilot" \
     .venv/bin/python -m unittest discover -s tests -p 'test_authenticated*.py' -v
 .venv/bin/python benchmarks/compare.py --owner-python "$OWNER" \
     --auth-mock --encrypted-dav --pairs 7 --batch-size 50

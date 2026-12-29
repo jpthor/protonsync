@@ -1,4 +1,4 @@
-namespace vultimail
+namespace protonsync
 
 /// An unknown grant invalidates the enrollment.
 fn grant_service(grant: str) -> str {

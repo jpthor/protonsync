@@ -150,8 +150,8 @@ func TestMixedReads(t *testing.T) {
 			write("policy.json", fmt.Sprintf(`{"fingerprint":"%s","token":"%s","user_id":"fixture-owner","address":"%s","mail":true,"blocked_senders":[],"grants":["content","folders"],"calendar_id":"fixture-calendar","worker_calendar":true,"calendar_write":true,"worker_event_edit":true,"worker_contacts":true,"contacts":true}`, fp, token, addr))
 			write("config.json", fmt.Sprintf(`{"backend":"protonlite","protonlite":{"uid":%d,"token":"%s","services":["calendar","contacts"],"grants":["content","folders","event_edit"]}}`, os.Getuid(), token))
 			write("protonlite-session."+fp+".gpg", `{"version":1,"uid":"fixture-uid","username":"fixture@example.invalid","access_token":"fixture-access","refresh_token":"fixture-refresh","salted_key_pass":"fixture-pass"}`)
-			owner := exec.Command(root + "/build/vultimail-auth-mock")
-			owner.Env = []string{"PATH=", "SSL_CERT_FILE=" + cert, "VULTIMAIL_AUTH_DIR=" + dir, "VULTIMAIL_MOCK_DIR=" + dir}
+			owner := exec.Command(root + "/build/protonsync-auth-mock")
+			owner.Env = []string{"PATH=", "SSL_CERT_FILE=" + cert, "PROTONSYNC_AUTH_DIR=" + dir, "PROTONSYNC_MOCK_DIR=" + dir}
 			must(t, owner.Start())
 			defer func() { owner.Process.Kill(); owner.Wait() }()
 			for i := 0; i < 600; i++ {
@@ -160,8 +160,8 @@ func TestMixedReads(t *testing.T) {
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			worker := exec.Command(os.Getenv("VULTIMAIL_BLOOD_BIN"))
-			worker.Env = []string{"PATH=", "CREDENTIALS_DIRECTORY=" + dir, "VULTIMAIL_TEST_SOCKET=" + dir + "/socket"}
+			worker := exec.Command(os.Getenv("PROTONSYNC_BLOOD_BIN"))
+			worker.Env = []string{"PATH=", "CREDENTIALS_DIRECTORY=" + dir, "PROTONSYNC_TEST_SOCKET=" + dir + "/socket"}
 			in, err := worker.StdinPipe()
 			must(t, err)
 			out, err := worker.StdoutPipe()

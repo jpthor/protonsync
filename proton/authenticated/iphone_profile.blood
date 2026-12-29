@@ -4,7 +4,7 @@ namespace proton
 // plist. It carries no credentials, trust certificates or device management.
 priv fn iphone_payload(id:str,kind:str,title:str) -> Option<str> needs {std.sys.Random} {
     let uuid=creation_uuid() ?? return .None
-    .Some("<dict><key>PayloadType</key><string>$kind</string><key>PayloadIdentifier</key><string>$id</string><key>PayloadUUID</key><string>$uuid</string><key>PayloadVersion</key><integer>1</integer><key>PayloadDisplayName</key><string>VultiMail $title</string>")
+    .Some("<dict><key>PayloadType</key><string>$kind</string><key>PayloadIdentifier</key><string>$id</string><key>PayloadUUID</key><string>$uuid</string><key>PayloadVersion</key><integer>1</integer><key>PayloadDisplayName</key><string>ProtonSync $title</string>")
 }
 
 priv fn iphone_account(site:JoinSite,id:str,service:str,title:str) -> Option<str> needs {std.sys.Random} {
@@ -13,9 +13,9 @@ priv fn iphone_account(site:JoinSite,id:str,service:str,title:str) -> Option<str
     let parts=site.dav.split(":")
     let host=parts[0]
     let port=if parts.len()==2 {parts[1].clone()} else {"443"}
-    xml.push("<key>${service}AccountDescription</key><string>VultiMail $title</string>")
+    xml.push("<key>${service}AccountDescription</key><string>ProtonSync $title</string>")
     xml.push("<key>${service}HostName</key><string>$host</string><key>${service}Port</key><integer>$port</integer>")
-    xml.push("<key>${service}UseSSL</key><true/><key>${service}PrincipalURL</key><string>https://$host:$port/vulti/</string>")
+    xml.push("<key>${service}UseSSL</key><true/><key>${service}PrincipalURL</key><string>https://$host:$port/protonsync/</string>")
     xml.push("<key>${service}Username</key><string>${site.label}</string></dict>")
     .Some(move xml)
 }
@@ -36,7 +36,7 @@ fn iphone_profile(site:JoinSite,token:str) -> str needs {std.sys.Random,std.sys.
 }
 
 fn iphone_xml(site:JoinSite,calendars:bool) -> str needs {std.sys.Random} {
-    let id="org.vultimail.${site.dav.replace(":", "-")}.${site.label}"
+    let id="org.protonsync.${site.dav.replace(":", "-")}.${site.label}"
     let title=if calendars {"Contacts &amp; Calendars"} else {"Contacts"}
     let xml="<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\">"
     xml.push(iphone_payload(id,"Configuration",title) ?? return "")

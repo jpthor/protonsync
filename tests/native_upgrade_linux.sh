@@ -4,21 +4,21 @@
 set -euo pipefail
 [[ $EUID == 0 && ${1:-} == --disposable-guest && $# == 2 ]] || exit 2
 cd "$2"
-base=/opt/vultimail-native
+base=/opt/protonsync-native
 admin=$base/install
-family=/etc/systemd/user/vultimail-auth@.service
-[[ -x $admin && -x ./install && ! -e $base/pending-release && ! -e /run/vultimail.sock ]]
+family=/etc/systemd/user/protonsync-auth@.service
+[[ -x $admin && -x ./install && ! -e $base/pending-release && ! -e /run/protonsync.sock ]]
 marker=$(cat "$base/installation")
 uid=${marker% *}
 name=${marker#* }
-[[ $uid =~ ^[1-9][0-9]*$ && ( $name == vultimail || $name == vultimail-native ) ]]
+[[ $uid =~ ^[1-9][0-9]*$ && ( $name == protonsync || $name == protonsync-native ) ]]
 [[ ! -e /etc/$name/config.json.previous ]]
 # Independently preserve all synthetic policy and installation metadata.
 state() {
     sha256sum "$base/installation"
     if [[ -e /etc/$name/config.json ]]; then sha256sum "/etc/$name/config.json"; fi
-    if [[ $name == vultimail-native ]]; then
-        sha256sum /etc/vultimail/config.json /usr/local/bin/vultimail-mcp /etc/systemd/system/vultimail{.socket,@.service}
+    if [[ $name == protonsync-native ]]; then
+        sha256sum /etc/protonsync/config.json /usr/local/bin/protonsync-mcp /etc/systemd/system/protonsync{.socket,@.service}
     fi
 }
 before=$(state)
@@ -31,11 +31,11 @@ deny "$admin" --commit-upgrade
 # prior binaries and units from this release even when rebuilding the same source.
 temp=$(mktemp -d)
 if [[ -f $family ]]; then mv "$family" "$temp/prior-family"; fi
-if [[ -f $base/libexec/vultimail-tools ]]; then mv "$base/libexec/vultimail-tools" "$temp/prior-tools"; fi
-printf '\n# synthetic previous release\n' >>/etc/systemd/user/vultimail-auth.service
-printf 'old release' >>"$base/libexec/vultimail-blood"
+if [[ -f $base/libexec/protonsync-tools ]]; then mv "$base/libexec/protonsync-tools" "$temp/prior-tools"; fi
+printf '\n# synthetic previous release\n' >>/etc/systemd/user/protonsync-auth.service
+printf 'old release' >>"$base/libexec/protonsync-blood"
 previous() {
-    sha256sum "$admin" "$base"/libexec/* "/etc/systemd/system/$name"{.socket,@.service} /etc/systemd/user/vultimail-auth.service
+    sha256sum "$admin" "$base"/libexec/* "/etc/systemd/system/$name"{.socket,@.service} /etc/systemd/user/protonsync-auth.service
 }
 prior=$(previous)
 # Refuse a substituted path, including a dangling link.
@@ -48,8 +48,8 @@ unlink "$family"
 [[ $(state) == "$before" ]]
 grep -Fxq "ConditionUser=$uid" "$family"
 grep -Fxq "LoadCredential=config.json:/etc/$name/config.json" "/etc/systemd/system/$name@.service"
-cmp libexec/vultimail-blood "$base/libexec/vultimail-blood"
-cmp libexec/vultimail-tools "$base/libexec/vultimail-tools"
+cmp libexec/protonsync-blood "$base/libexec/protonsync-blood"
+cmp libexec/protonsync-tools "$base/libexec/protonsync-tools"
 deny ./install --upgrade
 # Refuse to erase an intervening administrator edit on rollback.
 cp "$family" "$temp/staged"
@@ -58,7 +58,7 @@ deny "$admin" --rollback-upgrade
 deny "$admin" --commit-upgrade
 cp "$temp/staged" "$family"
 "$admin" --rollback-upgrade
-[[ ! -e $family && ! -e $base/libexec/vultimail-tools && ! -e $base/pending-release && $(previous) == "$prior" && $(state) == "$before" ]]
+[[ ! -e $family && ! -e $base/libexec/protonsync-tools && ! -e $base/pending-release && $(previous) == "$prior" && $(state) == "$before" ]]
 ./install --upgrade
 "$admin" --commit-upgrade
 [[ ! -e $base/pending-release && $(state) == "$before" ]]
@@ -66,7 +66,7 @@ deny "$admin" --rollback-upgrade
 # systemd provides its own activation and credential delivery. The standalone
 # supervisor is installed only by --migrate-container.
 for binary in libexec/*; do
-    if [[ $binary == libexec/vultimail-container ]]; then
+    if [[ $binary == libexec/protonsync-container ]]; then
         [[ ! -e $base/$binary && ! -L $base/$binary ]]
     else
         cmp "$binary" "$base/$binary"

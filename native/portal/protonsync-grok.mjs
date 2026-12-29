@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 
 process.umask(0o077);
-const dir=join(homedir(),'.vultimail-grok');
+const dir=join(homedir(),'.protonsync-grok');
 const file=join(dir,'connection.json');
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const fail=()=>{throw Error()};
@@ -59,13 +59,13 @@ async function pair(auth,mcp) {
         writeFileSync(tmp,JSON.stringify(state),{flag:'wx',mode:0o600});
         try {linkSync(tmp,file)} finally {unlinkSync(tmp)}
     }
-    const digest=hash(['vultimail-agent-v1',label,auth,mcp,state.key].join('|'));
+    const digest=hash(['protonsync-agent-v1',label,auth,mcp,state.key].join('|'));
     const response=await post('https://'+auth+'/join/'+label,JSON.stringify({action:'pair',digest,link}),
         {origin:'https://'+auth});
     if (response.status!==200) fail();
     const reply=await response.json();
     if (reply.step!=='pair' || !Number.isSafeInteger(reply.expires)) fail();
-    console.log(reply.active===true?'Paired. Run the connection check.':'Ready. Tap Connect Grok on the original VultiMail page.');
+    console.log(reply.active===true?'Paired. Run the connection check.':'Ready. Tap Connect Grok on the original ProtonSync page.');
 }
 async function rpc(state,body) {
     const r=await post('https://'+state.mcp+'/mcp/'+state.label,body,{authorization:'Bearer '+state.key});
@@ -81,9 +81,9 @@ async function main([mode,...args]) {
     const state=load();
     if (mode==='check') {
         const init=await rpc(state,JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',
-            params:{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'vultimail-grok',version:'1'}}}));
+            params:{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'protonsync-grok',version:'1'}}}));
         if (!init?.result?.serverInfo) fail();
-        console.log('VultiMail connected.');
+        console.log('ProtonSync connected.');
         return;
     }
     if (mode!=='stdio' || args.length) fail();
@@ -96,6 +96,6 @@ async function main([mode,...args]) {
     }
 }
 main(process.argv.slice(2)).catch(()=>{
-    console.error('VultiMail connection unavailable. Check the host, private account and pairing step. Keep any existing connection file.');
+    console.error('ProtonSync connection unavailable. Check the host, private account and pairing step. Keep any existing connection file.');
     process.exitCode=1;
 });

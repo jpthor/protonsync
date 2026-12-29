@@ -187,7 +187,7 @@ async function advance(r) {
         case 'offer':
             if (!/^[0-9a-f]{64}$/.test(r.link)) throw Error();
             forgetPair();
-            el('ask').textContent='Connect me to VultiMail\n'+location.origin+'/connect.txt#'+label+'.'+r.link;
+            el('ask').textContent='Connect me to ProtonSync\n'+location.origin+'/connect.txt#'+label+'.'+r.link;
             el('pairintro').textContent='Paste this message into your private Grok chat.';
             el('outbound').hidden=el('waiting').hidden=el('duration').hidden=false;
             el('pairform').hidden=el('renew').hidden=true;
@@ -207,13 +207,13 @@ async function advance(r) {
             show('finish','3 / 3 · Done');
             el('result').textContent='Setup ready';
             el('save').textContent=[
-                r.email_setup?'Check your Proton inbox for “Your VultiMail setup”.':'',
+                r.email_setup?'Check your Proton inbox for “Your ProtonSync setup”.':'',
                 r.iphone || r.android?'Save your phone password'+(r.iphone && r.android?'s':'')+' before closing.':''
             ].filter(Boolean).join(' ');
             el('save').hidden=!el('save').textContent;
             if (r.bot_link) {
                 const copy=document.createElement('button'), note=document.createElement('p');
-                const message='Connect me to VultiMail\n'+r.bot_link;
+                const message='Connect me to ProtonSync\n'+r.bot_link;
                 note.textContent='Paste into your private Grok chat. One use · 72 hours.';
                 copy.textContent='Copy Grok message';
                 copy.onclick=async()=>{
@@ -264,7 +264,7 @@ async function advance(r) {
                 note.textContent='Add '+(enabled('phone_calendar')?'CardDAV and CalDAV':'CardDAV')+' with SSL on port '+port+'.';
                 manual.append(note);
                 detail('iPhone server',dav.hostname,manual);
-                detail('Account URL','https://'+dav.hostname+':'+port+'/vulti/',manual);
+                detail('Account URL','https://'+dav.hostname+':'+port+'/protonsync/',manual);
                 detail('Phone username',r.username,manual);
                 el('details').append(manual);
             }

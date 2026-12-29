@@ -1,9 +1,9 @@
 #!/bin/bash
 # Exercise MCP framing, policy checks and a mock-linked owner with no live endpoints.
 set -euo pipefail
-bin=${VULTIMAIL_AUTH_MOCK_BIN:-"$PWD/proton/build/vultimail-auth-mock"}
-worker=${VULTIMAIL_BLOOD_BIN:?set VULTIMAIL_BLOOD_BIN}
-[[ $EUID != 0 && $bin == /*/vultimail-auth-mock && -x $bin && ! -L $bin && -x $worker ]]
+bin=${PROTONSYNC_AUTH_MOCK_BIN:-"$PWD/proton/build/protonsync-auth-mock"}
+worker=${PROTONSYNC_BLOOD_BIN:?set PROTONSYNC_BLOOD_BIN}
+[[ $EUID != 0 && $bin == /*/protonsync-auth-mock && -x $bin && ! -L $bin && -x $worker ]]
 umask 077
 d=$(mktemp -d /tmp/vm-mcp.XXXXXXXX)
 pid=
@@ -20,11 +20,11 @@ echo '{"version":1,"uid":"fixture-uid","username":"fixture@example.invalid","acc
 echo '{"Code":1000,"User":{"ID":"fixture-owner"}}' >"$d/users.json"
 echo '{"Code":1000,"Addresses":[{"Email":"fixture@example.invalid","Status":1,"ID":"fixture-address"}]}' >"$d/addresses.json"
 echo '{"Code":1000,"Messages":[{"ID":"m1","Sender":{"Address":"fixture@example.invalid"},"Time":1735689600,"Subject":"Synthetic message","Unread":1,"LabelIDs":["0"]}]}' >"$d/messages.json"
-env -i PATH="" VULTIMAIL_AUTH_DIR="$d" VULTIMAIL_MOCK_DIR="$d" "$bin" </dev/null &
+env -i PATH="" PROTONSYNC_AUTH_DIR="$d" PROTONSYNC_MOCK_DIR="$d" "$bin" </dev/null &
 pid=$!
 for i in {1..500}; do [[ -S $d/socket ]] && break; kill -0 "$pid"; sleep .01; done
 [[ -S $d/socket ]]
-env -i PATH="" CREDENTIALS_DIRECTORY="$d" VULTIMAIL_TEST_SOCKET="$d/socket" "$worker" >"$d/replies" <<'REQUESTS'
+env -i PATH="" CREDENTIALS_DIRECTORY="$d" PROTONSYNC_TEST_SOCKET="$d/socket" "$worker" >"$d/replies" <<'REQUESTS'
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}

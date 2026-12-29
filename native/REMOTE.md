@@ -1,6 +1,6 @@
-# Invite a member to VultiMail
+# Invite a member to ProtonSync
 
-Ask your agent to “invite alex@example.invalid to my VultiMail server”.
+Ask your agent to “invite alex@example.invalid to my ProtonSync server”.
 After approval, the issuer registers that address with the server and
 sends an invitation with a private sign-in link. The member opens it, signs
 in and chooses permissions. No reply, SSH, Linux login, GnuPG setup or
@@ -74,7 +74,7 @@ directory run the following commands.
 
 ```sh
 sha256sum -c SHA256SUMS
-sudo /opt/vultimail-remote/remote.sh status
+sudo /opt/protonsync-remote/remote.sh status
 sudo ./remote.sh upgrade
 ```
 
@@ -95,7 +95,7 @@ loginctl, util-linux, CA certificates and tzdata. Point auth.example.invalid and
 mcp.example.invalid at the droplet and verify both IPv4 and any IPv6 records.
 Expose HTTPS and keep receiver_port local. Preserve dav.example.invalid and all existing
 phone routes. Back up Caddy configuration and check for conflicts in the
-vmr- and vmo- unit and account names before installation.
+psr- and pso- unit and account names before installation.
 
 Restrict Caddy administration to the service
 user. Use a [private Unix admin socket](https://caddyserver.com/docs/caddyfile/options#admin)
@@ -111,7 +111,7 @@ ExecReload=
 ExecReload=/usr/bin/caddy reload --config /etc/caddy/Caddyfile --address unix//run/caddy-admin/admin.sock
 ```
 
-From a verified, root-controlled extracted **vultimail-native** directory,
+From a verified, root-controlled extracted **protonsync-native** directory,
 check the completed YAML. This installer refuses
 an existing remote installation. Never clear its directories to retry.
 
@@ -119,7 +119,7 @@ an existing remote installation. Never clear its directories to retry.
 sha256sum -c SHA256SUMS
 ./remote.sh check "$HOME/remote.yaml"
 sudo ./remote.sh install "$HOME/remote.yaml"
-sudo /opt/vultimail-remote/remote.sh status
+sudo /opt/protonsync-remote/remote.sh status
 ```
 
 Merge the rendered caddy settings into /etc/caddy/Caddyfile. Keep existing phone handlers
@@ -131,15 +131,15 @@ unrelated applications. Both the phone page and agent page share a trusted host.
 
 ```caddyfile
 auth.example.invalid {
-    import /etc/vultimail-remote/auth/*.caddy
+    import /etc/protonsync-remote/auth/*.caddy
     # Retain existing phone handlers and any original /family/join here.
 }
 dav.example.invalid {
-    import /etc/vultimail-remote/dav/*.caddy
+    import /etc/protonsync-remote/dav/*.caddy
     # Keep the existing DAV upstream in a final fallback handle.
 }
 mcp.example.invalid {
-    import /etc/vultimail-remote/mcp/*.caddy
+    import /etc/protonsync-remote/mcp/*.caddy
     handle {
         respond 404
     }
@@ -154,9 +154,9 @@ sudo caddy validate --config /etc/caddy/Caddyfile
 sudo systemctl daemon-reload
 sudo systemctl restart caddy
 sudo systemctl reload caddy
-curl -fsS https://auth.example.invalid/agents | grep -q 'Join VultiMail'
+curl -fsS https://auth.example.invalid/agents | grep -q 'Join ProtonSync'
 curl -sS -o /dev/null -w '%{http_code}\n' https://mcp.example.invalid/mcp/unknown
-sudo systemctl start vmr-sync.service
+sudo systemctl start psr-sync.service
 ```
 
 Expect 404 on the unknown endpoint. Verify existing phone setup and DAV
@@ -187,7 +187,7 @@ The direct invitation link works without this optional homepage change.
 
 ## In the member's browser
 
-The sign-in page is a VultiMail client hosted by the family administrator.
+The sign-in page is a ProtonSync client hosted by the family administrator.
 Only proceed on the expected HTTPS hostname and if you trust the server
 operator. The operator controls both the delivered browser code and the
 server. Use a modern JavaScript-enabled browser. Disable link rewriting
@@ -199,7 +199,7 @@ address bar. It is sent only inside same-origin POST requests.
    It must be an active Proton address usable for sign-in. Use the link
    again if the server is still provisioning. Browser setup has a
    15-minute window and is limited to four starts per service lifetime.
-2. Sign in with VultiMail. The bundled Proton SRP library verifies the
+2. Sign in with ProtonSync. The bundled Proton SRP library verifies the
    signed parameters and computes proofs locally. Neither account nor
    separate mailbox passwords are sent to the server. The owner service
    submits an authenticator code to Proton when required. It checks the
@@ -218,7 +218,7 @@ address bar. It is sent only inside same-origin POST requests.
    the full account session. The agent and devices each have separate
    permissions and credentials.
 4. If you selected Grok, choose **Copy Grok message** on the final page
-   or copy the two lines from **Your VultiMail setup** in Proton Mail.
+   or copy the two lines from **Your ProtonSync setup** in Proton Mail.
    Paste them only into your own private bot chat. The link works once
    for 72 hours. Anyone with the link can claim the access you approved.
    No second browser confirmation is needed. Never share the original
@@ -228,7 +228,7 @@ address bar. It is sent only inside same-origin POST requests.
    use the attachment or **Install on iPhone**. On Android use DAVx⁵ with the
    displayed URL, username and Android password.
 
-   When the verified Proton address supports sending, VultiMail attempts
+   When the verified Proton address supports sending, ProtonSync attempts
    one encrypted email from that address to itself after approval. The
    message contains only the selected setup items. The server sends it
    independently of the inviting agent and the member’s Grok send grant.
@@ -238,15 +238,15 @@ address bar. It is sent only inside same-origin POST requests.
    This release covers initial setup. If an existing account needs
    recovery or renewal, contact the server operator. Never reset a
    running account merely to issue another invitation. For emergency
-   disablement stop its vmr-, vmjoin- and vmdav- sockets and services
-   and the vmo- path and service. Revoke the Proton session in the
+   disablement stop its psr-, psjoin- and psdav- sockets and services
+   and the pso- path and service. Revoke the Proton session in the
    account's security settings when disconnecting the server.
 
 ## iPhone discovery
 
 1. Sign in, choose **iPhone** and approve. On an iPhone the box starts checked.
 2. Save the iPhone password on the setup screen.
-3. Open **VultiMail.mobileconfig** from Proton Mail on the iPhone. In Settings,
+3. Open **ProtonSync.mobileconfig** from Proton Mail on the iPhone. In Settings,
    choose **Profile Downloaded → Install** within eight minutes of downloading.
    Check the unsigned profile lists the configured DAV host. Use the saved
    password for each account when prompted.
@@ -258,9 +258,9 @@ for 15 minutes using a secure HttpOnly cookie.
 A used invitation cannot show the password again. For manual setup, add
 CardDAV and, if enabled, CalDAV separately. Use the DAV hostname, the
 generated family username and the password for that iPhone. Leave SSL
-enabled on port 443. The account URL is `https://dav.example.invalid:443/vulti/`
+enabled on port 443. The account URL is `https://dav.example.invalid:443/protonsync/`
 with the configured DAV host. The unauthenticated discovery response is
-401. Authenticated PROPFIND on the discovery URL redirects to /vulti/
+401. Authenticated PROPFIND on the discovery URL redirects to /protonsync/
 with 307. The principal and calendar home should return 207.
 
 When upgrading the gateway, drain sessions and restart active web-enrolled
@@ -284,15 +284,15 @@ only Node built-ins. No Node runtime is needed on the gateway.
 
 ```sh
 # Supply only the complete one-use /connect.txt# URL over private stdin
-node vultimail-grok.mjs pair auth.example.invalid mcp.example.invalid
+node protonsync-grok.mjs pair auth.example.invalid mcp.example.invalid
 # After the client confirms pairing
-node vultimail-grok.mjs check
+node protonsync-grok.mjs check
 # Command for the host's MCP registry
-node /absolute/path/to/vultimail-grok.mjs stdio
+node /absolute/path/to/protonsync-grok.mjs stdio
 ```
 
 The helper stores a locally generated random credential in a user-only
-~/.vultimail-grok/connection.json and submits its account and host-bound
+~/.protonsync-grok/connection.json and submits its account and host-bound
 digest for pairing. Approval stores the pending worker policy and a digest
 of the random link, scoped to the member and configured hosts. The original
 invitation and this 72-hour link have independent deadlines. Opening the
@@ -304,12 +304,12 @@ Never request the connection file or expose it to a shared bot.
 ## Operations
 
 
-The installer saves /etc/vultimail-remote/remote.yaml as root with mode 0600.
-At boot vmr-config.service validates it and prepares worker hosts and receiver
+The installer saves /etc/protonsync-remote/remote.yaml as root with mode 0600.
+At boot psr-config.service validates it and prepares worker hosts and receiver
 settings before activation. Missing or invalid settings prevent startup.
 For changes, back up the YAML, drain requests and validate the edited file
-with `sudo /opt/vultimail-remote/remote.sh check /etc/vultimail-remote/remote.yaml`.
-Use `sudo /opt/vultimail-remote/remote.sh apply` in a maintenance window to
+with `sudo /opt/protonsync-remote/remote.sh check /etc/protonsync-remote/remote.yaml`.
+Use `sudo /opt/protonsync-remote/remote.sh apply` in a maintenance window to
 refresh generated units, socket concurrency, timer and proxy settings.
 Review any changes to the separate issuer, browser and Caddy site blocks
 before applying. Do not change the auth origin on an enrolled installation.
@@ -324,8 +324,8 @@ memory_max_mib only if the host has headroom. A busy or terminated
 request may have taken effect. Inspect state before repeating any write.
 
 If a reload fails, correct the configuration and run
-`sudo /opt/vultimail-remote/remote.sh reconcile`. The reload marker stays
+`sudo /opt/protonsync-remote/remote.sh reconcile`. The reload marker stays
 until success. For rollback stop the timer, remove the three imports and
 validate and reload Caddy. Stop remote MCP, browser and DAV sockets, owner paths and services,
-and vmr-family.service. Keep the registry, private account directories and
+and psr-family.service. Keep the registry, private account directories and
 existing phone services intact. No remote data is removed automatically.

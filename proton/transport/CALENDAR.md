@@ -61,7 +61,7 @@ Run `tests/check_auth.sh` from the repository root. For an isolated run after
 building the mock owner, use the following commands.
 
 ```sh
-VULTIMAIL_AUTH_MOCK_BIN="$PWD/proton/build/vultimail-auth-mock" \
+PROTONSYNC_AUTH_MOCK_BIN="$PWD/proton/build/protonsync-auth-mock" \
   go -C proton/crypto test -tags vmfixture -count=1 \
   -run '^TestCalendar(Invitations|GuestEnvelope|Seal)$' .
 ```

@@ -1,18 +1,18 @@
-> **Legacy reference.** These instructions describe the [previous implementation](https://github.com/jpthor/vultimail/tree/1952659). The current branch uses the [native installer](native/README.md) and [private enrollment](proton/ENROLLMENT.md). Check [current coverage](native/COVERAGE.md) before using any workflow.
+> **Legacy reference.** These instructions describe the [previous implementation](https://github.com/jpthor/protonsync/tree/1952659). The current branch uses the [native installer](native/README.md) and [private enrollment](proton/ENROLLMENT.md). Check [current coverage](native/COVERAGE.md) before using any workflow.
 
 # Reviewed mail, calendar and contact changes
 
-## Upgrade the VultiMail agent host
+## Upgrade the ProtonSync agent host
 
-1. Finish writes, pause any managed DAV sync that uses this adapter and disconnect MCP clients. Leave the independent VultiDAV VPS running.
+1. Finish writes, pause any managed DAV sync that uses this adapter and disconnect MCP clients. Leave the independent ProtonSync VPS running.
 2. Install from the verified checkout with the existing bot and login owner. A delegated installation using `box` and `protonbridge` uses `sudo ./install-legacy.sh box --owner protonbridge`. Use the actual account names. See the [connector upgrade guide](CONNECTOR.md#grok-bot-upgrade-with-a-separate-login-owner). This requires a full connector update, including the bundled ProtonLite wheel, worker and delegated command rules. Keep the enrollment and phone pairings.
 3. The **login owner** chooses each optional grant independently in a private terminal without sudo. These permissions apply to every connector client. Type `ENABLE` to opt in, `DISABLE` to revoke an active grant or Enter to cancel. Each change restarts the private adapter. If a permission is already present, leave it alone.
 
 | Owner command | What it enables | Prerequisites |
 | --- | --- | --- |
-| `vultimail-setup --filters` | Read and manage account rules, including existing advanced scripts. Filing old mail requires a separate review. | Writable enrollment. Header previews need content and folders. Filing also needs organize. |
-| `vultimail-setup --schedule` | Schedule mail and reply-all for future delivery | Send grant and an approved sender |
-| `vultimail-setup --calendar-admin` | Inspect and change calendar preferences and sharing. Includes incoming account invitations. | Calendar and event editing. New invitations also need send and an approved calendar owner address. |
+| `protonsync-setup --filters` | Read and manage account rules, including existing advanced scripts. Filing old mail requires a separate review. | Writable enrollment. Header previews need content and folders. Filing also needs organize. |
+| `protonsync-setup --schedule` | Schedule mail and reply-all for future delivery | Send grant and an approved sender |
+| `protonsync-setup --calendar-admin` | Inspect and change calendar preferences and sharing. Includes incoming account invitations. | Calendar and event editing. New invitations also need send and an approved calendar owner address. |
 
 4. Reconnect the bot using the [connector check](CONNECTOR.md#check-and-connect-the-bot). Inspect `capabilities(check_services=true)`, `grants`, `operations`, `from_addresses` and the selected services. Confirm managed DAV health before resuming sync. Metadata-only clients receive none of these new operations. No live changes are needed to check tool discovery.
 

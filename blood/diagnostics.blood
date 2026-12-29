@@ -1,4 +1,4 @@
-namespace vultimail
+namespace protonsync
 
 // Only allowlisted categories and bounded integers may enter a tool error.
 fn contact_error(op: str, obj: std.json.DocNode) -> str {

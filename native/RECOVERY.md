@@ -1,9 +1,9 @@
 # Encrypted snapshots and selective recovery
 
-Use `/opt/vultimail-native/libexec/vultimail-tools backup` from an
+Use `/opt/protonsync-native/libexec/protonsync-tools backup` from an
 authorized, unprivileged connector account. Only create and restore call the
 local MCP relay. Key generation, inspection and extraction run offline.
-The archive uses the legacy VultiMail backup 1 format, AES-256-GCM with a
+The archive uses the legacy ProtonSync backup 1 format, AES-256-GCM with a
 fresh random nonce and the header authenticated as associated data. The
 file limit is 256 MiB. Protect the key separately from the backups.
 
@@ -15,7 +15,7 @@ account, calendars and date window before capturing any content.
 
 ```sh
 umask 077
-tools=/opt/vultimail-native/libexec/vultimail-tools
+tools=/opt/protonsync-native/libexec/protonsync-tools
 "$tools" backup keygen /private/keys/backup.key
 "$tools" backup create copy.vmb --key /private/keys/backup.key \
     --contacts --account owner@example.invalid --calendar default \

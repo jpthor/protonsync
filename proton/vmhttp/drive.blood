@@ -30,7 +30,7 @@ pub fn drive(uid:[u8],token:[u8],method:[u8],target:[u8],body:[u8],mut out:[u8],
     let dest=std.text.from_utf8_slice(target) ?? return 0
     let headers=std.bytes.Bytes.with_capacity(9216)
     defer {clear_bytes(mut headers)}
-    headers.push_str("User-Agent: VultiMail/0.1\r\n")
+    headers.push_str("User-Agent: ProtonSync/0.1\r\n")
     if uid.len()!=0 {
         if !credential(uid,512) || !dest.starts_with("/drive/") || body.len()>1048576 {return 0}
         headers.push_str("Authorization: Bearer ")

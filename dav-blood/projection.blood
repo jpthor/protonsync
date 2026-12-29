@@ -108,13 +108,13 @@ fn project_fields(body:str,plan:Projection,card:bool) -> str {
 }
 
 test "partial vCard and iCalendar projections omit fields and preserve no-value selectors" {
-    let req=Request {method:"REPORT",path:"/vulti/contacts/",access:"contacts",depth:"1"}
+    let req=Request {method:"REPORT",path:"/protonsync/contacts/",access:"contacts",depth:"1"}
     let store=initial_store(1)
     let query=r#"<A:addressbook-query xmlns:A="urn:ietf:params:xml:ns:carddav" xmlns:D="DAV:"><D:prop><A:address-data content-type="text/vcard" version="3.0"><A:prop name="FN"/><A:prop name="EMAIL" novalue="yes"/></A:address-data></D:prop></A:addressbook-query>"#
     let data=dispatch(mut store,req,query)
     assert data.contains("FN:Zoë") && data.contains("EMAIL:") && !data.contains("demo@example") && !data.contains("UID:c1")
-    let event=Request {method:"REPORT",path:"/vulti/default/",access:"calendar",depth:"1"}
-    let cal=r#"<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><C:calendar-data><C:comp name="VCALENDAR"><C:comp name="VEVENT"><C:prop name="SUMMARY"/></C:comp></C:comp></C:calendar-data></D:prop><D:href>/vulti/default/e1.ics</D:href></C:calendar-multiget>"#
+    let event=Request {method:"REPORT",path:"/protonsync/default/",access:"calendar",depth:"1"}
+    let cal=r#"<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><C:calendar-data><C:comp name="VCALENDAR"><C:comp name="VEVENT"><C:prop name="SUMMARY"/></C:comp></C:comp></C:calendar-data></D:prop><D:href>/protonsync/default/e1.ics</D:href></C:calendar-multiget>"#
     let body=dispatch(mut store,event,cal)
     assert body.contains("SUMMARY:Fixture meeting") && !body.contains("UID:e1") && !body.contains("DTSTART:")
     assert dispatch(mut store,event,cal.replace("SUMMARY","invalid name")).contains("400 Bad Request")

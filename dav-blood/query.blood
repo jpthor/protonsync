@@ -183,7 +183,7 @@ fn query_matches(props:Selection,item:Item) -> bool {
 }
 
 test "CardDAV matches escaped Unicode names and binds text and parameters to one address" {
-    let req=Request {method:"REPORT",path:"/vulti/contacts/",access:"contacts",depth:"1"}
+    let req=Request {method:"REPORT",path:"/protonsync/contacts/",access:"contacts",depth:"1"}
     let store=initial_store(2)
     store.items[4].body=store.items[4].body.replace("EMAIL:demo","item1.EMAIL;TYPE=home:wrong@example.invalid\r\nEMAIL;TYPE=work:demo")
     let query=r#"<A:addressbook-query xmlns:A="urn:ietf:params:xml:ns:carddav" xmlns:D="DAV:"><D:prop><D:getetag/></D:prop><A:filter test="allof"><A:prop-filter name="FN"><A:text-match match-type="equals">ZOË &amp; MEI</A:text-match></A:prop-filter><A:prop-filter name="EMAIL" test="allof"><A:param-filter name="TYPE"><A:text-match>WORK</A:text-match></A:param-filter><A:text-match match-type="starts-with">demo</A:text-match></A:prop-filter><A:prop-filter name="TEL"><A:is-not-defined/></A:prop-filter></A:filter></A:addressbook-query>"#
@@ -197,7 +197,7 @@ test "CardDAV matches escaped Unicode names and binds text and parameters to one
 }
 
 test "CalDAV predicates combine with UTC windows and ignore nested alarms" {
-    let req=Request {method:"REPORT",path:"/vulti/default/",access:"calendar",depth:"1"}
+    let req=Request {method:"REPORT",path:"/protonsync/default/",access:"calendar",depth:"1"}
     let store=initial_store(1)
     store.items[5].body=store.items[5].body.replace("END:VEVENT","BEGIN:VALARM\r\nSUMMARY:Alarm\r\nEND:VALARM\r\nEND:VEVENT")
     let query=r#"<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"><C:time-range start="20261224T100000Z" end="20261224T101500Z"/><C:prop-filter name="SUMMARY"><C:text-match negate-condition="no">MEETING</C:text-match></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>"#
@@ -208,12 +208,12 @@ test "CalDAV predicates combine with UTC windows and ignore nested alarms" {
 }
 
 test "PROPFIND distinguishes unsupported from unavailable collection properties" {
-    let req=Request {method:"PROPFIND",path:"/vulti/contacts/",access:"contacts",depth:"0"}
+    let req=Request {method:"PROPFIND",path:"/protonsync/contacts/",access:"contacts",depth:"0"}
     let store=initial_store(3)
     let query=r#"<D:propfind xmlns:D="DAV:" xmlns:S="http://calendarserver.org/ns/"><D:allprop/><D:include><S:getctag/><S:other/></D:include></D:propfind>"#
     let ready=dispatch(mut store,req,query)
     assert ready.contains("<CS:getctag>") && ready.contains("404 Not Found") && ready.contains("A:supported-address-data")
     store.items[2].token=""
     let hidden=dispatch(mut store,req,query)
-    assert hidden.contains("503 Service Unavailable") && !hidden.contains("vultimail.invalid/sync/")
+    assert hidden.contains("503 Service Unavailable") && !hidden.contains("protonsync.invalid/sync/")
 }

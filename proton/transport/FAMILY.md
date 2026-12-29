@@ -11,7 +11,7 @@ Private enrollment is still required.
 
 ## Configure the issuer
 
-Use the private owner configuration directory (`VULTIMAIL_AUTH_DIR`, mode
+Use the private owner configuration directory (`PROTONSYNC_AUTH_DIR`, mode
 0700). The owner and worker must allow mail, the chosen sender and sending.
 Include INBOX in the owner's folder scope. The connector must issue message
 handles to enable verification. Custom folders additionally require the
@@ -32,9 +32,9 @@ configuration file the preview reports that invitations are disabled.
 
 ## Configure the receiver
 
-Run `vultimail-auth --family-join` as an unprivileged user in a separate
-service with `VULTIDAV_FAMILY_DIR` set to the absolute path of a private
-0700 directory. Leave `VULTIMAIL_AUTH_DIR` and `VULTIMAIL_AUTH_ENROLL`
+Run `protonsync-auth --family-join` as an unprivileged user in a separate
+service with `PROTONSYNC_DAV_FAMILY_DIR` set to the absolute path of a private
+0700 directory. Leave `PROTONSYNC_AUTH_DIR` and `PROTONSYNC_AUTH_ENROLL`
 unset. Create `family.json` with mode 0600. Replace the example values,
 including the public key placeholder.
 

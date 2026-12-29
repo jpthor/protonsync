@@ -16,7 +16,7 @@ priv fn family_claims(data:std.json.DocNode) -> str {
     let .Some(stamp)=claims.at(4) else {return ""}
     let issued=stamp.as_u64() ?? 0
     let now=unsigned_arg(data,"now",0)
-    let expected=if provider_bool(data,"agents") {"vultimail-agent-join-v2"} else {"vultidav-join-v1"}
+    let expected=if provider_bool(data,"agents") {"protonsync-agent-join-v2"} else {"protonsync-dav-join-v1"}
     if (purpose.as_str() ?? "")!=expected || (origin.as_str() ?? "")!=provider_string(data,"origin") ||
        (sender.as_str() ?? "")!=provider_string(data,"sender") || issued==0 || issued>now || now-issued>=86400 {return ""}
     let email=address.as_str() ?? ""
@@ -111,7 +111,7 @@ priv fn family_client(move client:std.os.Fd) -> bool needs {std.os.Libc,Vault} f
 }
 
 fn family_receiver() -> u8 needs {std.os.Libc,std.sys.Stdio,std.sys.Env,Vault} fails {std.os.Errno} {
-    if std.sys.Env.var("VULTIMAIL_AUTH_DIR").is_some() || std.sys.Env.var("VULTIMAIL_AUTH_ENROLL").is_some() {return 2}
+    if std.sys.Env.var("PROTONSYNC_AUTH_DIR").is_some() || std.sys.Env.var("PROTONSYNC_AUTH_ENROLL").is_some() {return 2}
     let cfg=obj(family_call(r#""Action":"config""#))
     if cfg.is_empty() || !owner_fields(cfg.root(),["origin","sender","public_key","accounts","auth","port","agents"]) {return 2}
     let port=unsigned_arg(cfg.root(),"port",65536)
@@ -138,7 +138,7 @@ test "family join admits only bounded binary POST requests" {
 @tag("generated")
 test "family claims are scoped to one origin and expire after 24 hours" (seed:u64,mut tape:std.Tape) {
     let age=tape.pick(86450)
-    let text="{\"sender\":\"x@y\",\"origin\":\"https://test\",\"now\":${age+500},\"claims\":[\"vultidav-join-v1\",\"https://test\",\"x@y\",\"z@y\",500]}"
+    let text="{\"sender\":\"x@y\",\"origin\":\"https://test\",\"now\":${age+500},\"claims\":[\"protonsync-dav-join-v1\",\"https://test\",\"x@y\",\"z@y\",500]}"
     let valid=obj(text)
     assert (family_claims(valid.root())=="z@y")== (age<86400)
     let wrong=obj(text.replace("test\",\"x","other\",\"x"))
@@ -146,9 +146,9 @@ test "family claims are scoped to one origin and expire after 24 hours" (seed:u6
 }
 
 test "an agent slot requires a distinct signed purpose" {
-    let raw=r#"{"agents":true,"sender":"x@y","origin":"https://example.invalid","now":500,"claims":["vultimail-agent-join-v2","https://example.invalid","x@y","z@y",470]}"#
+    let raw=r#"{"agents":true,"sender":"x@y","origin":"https://example.invalid","now":500,"claims":["protonsync-agent-join-v2","https://example.invalid","x@y","z@y",470]}"#
     let good=obj(raw)
-    let dav=obj(raw.replace("vultimail-agent-join-v2","vultidav-join-v1"))
+    let dav=obj(raw.replace("protonsync-agent-join-v2","protonsync-dav-join-v1"))
     let disabled=obj(raw.replace("true","false"))
     assert family_claims(good.root())=="z@y"
     assert family_claims(dav.root())=="" && family_claims(disabled.root())==""

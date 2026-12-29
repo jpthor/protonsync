@@ -11,29 +11,29 @@ With Blood 0.0.22 on PATH, from the repository root run
 
 ```sh
 (cd dav-blood && blood check && blood test --release && blood test --asan && blood test --seeds 2000 && blood build --release -o davpilot)
-VULTIDAV_BLOOD_BIN="$PWD/dav-blood/davpilot" go test -count=1 dav-blood/gateway_test.go
-VULTIDAV_SYNTHETIC=1 dav-blood/davpilot
+PROTONSYNC_DAV_BLOOD_BIN="$PWD/dav-blood/davpilot" go test -count=1 dav-blood/gateway_test.go
+PROTONSYNC_DAV_SYNTHETIC=1 dav-blood/davpilot
 ```
 
 The first stdout line is the chosen TCP port. Connect to 127.0.0.1 over HTTP.
-Basic authentication uses the public username `vulti` and a public fixture
+Basic authentication uses the public username `protonsync` and a public fixture
 password from this table. Never use real credentials or personal data.
-The principal is `/vulti/`. Stop with Ctrl-C. The server also exits after
+The principal is `/protonsync/`. Stop with Ctrl-C. The server also exits after
 1,024 connections and discards its in-memory store.
 
 | Collection | Read fixture | Writable fixture |
 | --- | --- | --- |
-| /vulti/contacts/ | fixture-contacts | fixture-write-contacts |
-| /vulti/default/ | fixture-calendar | fixture-write-calendar |
+| /protonsync/contacts/ | fixture-contacts | fixture-write-contacts |
+| /protonsync/default/ | fixture-calendar | fixture-write-calendar |
 | Both | fixture-all | fixture-write |
 
 ## Synthetic owner snapshot
 
 The optional startup snapshot reads the same synthetic records from the
-Blood owner socket. Set `VULTIDAV_OWNER_FIXTURE_DIR` on the DAV process to
-the fixture owner's `VULTIMAIL_OWNER_FIXTURE_DIR`. Use a fresh
-`/tmp/vultidav-XXXXXX` directory with mode 0700. The owner must run in
-`VULTIMAIL_OWNER_FIXTURE_SCOPE=full` mode. The server checks directory
+Blood owner socket. Set `PROTONSYNC_DAV_OWNER_FIXTURE_DIR` on the DAV process to
+the fixture owner's `PROTONSYNC_OWNER_FIXTURE_DIR`. Use a fresh
+`/tmp/protonsync-dav-XXXXXX` directory with mode 0700. The owner must run in
+`PROTONSYNC_OWNER_FIXTURE_SCOPE=full` mode. The server checks directory
 and socket type, owner UID, permissions and Unix peer identity. It verifies
 the fixed account and calendar pins, resolves the two opaque resource handles
 through the fixture protocol and checks each body and digest against the
@@ -42,7 +42,7 @@ All scopes are read-only in this mode. No HTTP input reaches the socket.
 
 ## Configured gateway
 
-A private launcher sets `VULTIDAV_CONFIG_DIR` to an absolute directory
+A private launcher sets `PROTONSYNC_DAV_CONFIG_DIR` to an absolute directory
 owned by the DAV process user with mode 0700. Keep all parent directories
 trusted. The server opens `config.json` relative to that directory, rejects
 symlinks and checks that the file is regular, owner-only (0400 or 0600), has
@@ -99,7 +99,7 @@ No public fixture credentials are accepted in this mode. The scopes
 allow contact or calendar mutations as described below. Atomically replace the file to update or
 revoke devices. An empty list disables all access. Changing owner or window
 settings requires a restart. See the synthetic configuration in
-[the HTTP tests](https://github.com/jpthor/vultimail/blob/a8c6253/proton/crypto/calendar_override_test.go) for a complete example.
+[the HTTP tests](https://github.com/jpthor/protonsync/blob/a8c6253/proton/crypto/calendar_override_test.go) for a complete example.
 
 Each authorized collection request checks only its own collection.
 The gateway checks the peer UID before sending a token and checks the
@@ -151,8 +151,8 @@ First follow [private DAV preparation](../proton/ENROLLMENT.md#prepare-a-dav-dev
 The owner exports `candidate.json` with `--dav-candidate` while its
 service is stopped. Start that service before enrolling the gateway.
 
-Run the installed `vultimail-dav-blood` as the gateway owner with
-`VULTIDAV_CONFIG_DIR` set. In the source build the executable is `davpilot`.
+Run the installed `protonsync-dav-blood` as the gateway owner with
+`PROTONSYNC_DAV_CONFIG_DIR` set. In the source build the executable is `davpilot`.
 The following commands use the native JSON configuration above.
 
 - `enroll` installs a private `candidate.json` as the initial `config.json`.
@@ -182,7 +182,7 @@ The native command also accepts these management flags.
   returns bounded per-collection counts, phases and timestamps from the
   current instance, including retry timestamps. A restart invalidates the old report until the next
   collection scan. `--report-health MARKER` also checks the supplied
-  `X-VultiMail-DAV` instance marker.
+  `X-ProtonSync-DAV` instance marker.
 - `--pair LABEL --url HTTPS_ORIGIN` selects QR pairing. Use `--password`
   for direct credentials, `--username NAME` for a custom Basic username,
   or `--with-calendar` for the configured calendars. A matching
@@ -196,16 +196,16 @@ The native command also accepts these management flags.
 ### Standalone family server
 
 The same binary also accepts the standalone TOML layout. Leave
-`VULTIDAV_CONFIG_DIR`, `VULTIDAV_PORT` and fixture variables unset.
+`PROTONSYNC_DAV_CONFIG_DIR`, `PROTONSYNC_DAV_PORT` and fixture variables unset.
 Use an absolute TOML path owned by a trusted account with group and
 other writes disabled. Use a private state root with mode 0700.
 A [sample configuration](deploy/example.toml) shows two accounts.
 
 ```sh
-vultimail-dav-blood --config /etc/vultidav/config.toml check
-vultimail-dav-blood --config /etc/vultidav/config.toml --state /var/lib/vultidav enroll alex
-vultimail-dav-blood --config /etc/vultidav/config.toml --state /var/lib/vultidav pair alex phone --qr
-vultimail-dav-blood --config /etc/vultidav/config.toml --state /var/lib/vultidav serve
+protonsync-dav-blood --config /etc/protonsync-dav/config.toml check
+protonsync-dav-blood --config /etc/protonsync-dav/config.toml --state /var/lib/protonsync-dav enroll alex
+protonsync-dav-blood --config /etc/protonsync-dav/config.toml --state /var/lib/protonsync-dav pair alex phone --qr
+protonsync-dav-blood --config /etc/protonsync-dav/config.toml --state /var/lib/protonsync-dav serve
 ```
 
 The parser accepts the documented top-level keys, `[users.LABEL]` tables,
@@ -222,7 +222,7 @@ Each user needs a separate 0700 subdirectory of the state root, named by
 their label. If a user already has a native MCP owner on this host, the
 gateway can reuse that account's existing session under the same login UID.
 Follow [Prepare a DAV device](../proton/ENROLLMENT.md#prepare-a-dav-device)
-with the existing owner and the new label directory as `VULTIDAV_CONFIG_DIR`.
+with the existing owner and the new label directory as `PROTONSYNC_DAV_CONFIG_DIR`.
 Stop the shared owner for candidate generation and restart it in normal
 shared mode before enrollment. This interrupts MCP briefly. No second
 login or dedicated unit is needed for that account. The gateway runs with
@@ -260,7 +260,7 @@ Run `export-invitations 5241` with the same `--config` and `--state`
 options to create `family.json` in the state root. Choose an unused
 receiver port distinct from the gateway port. The command refuses to
 replace an existing policy. Run the registration receiver separately
-with that state root as `VULTIDAV_FAMILY_DIR`. After verifying a new
+with that state root as `PROTONSYNC_DAV_FAMILY_DIR`. After verifying a new
 pending label, the administrator must add its matching user declaration,
 provision its private native owner configuration and restart the gateway.
 
@@ -285,7 +285,7 @@ share a separate 60-request limit per minute, independent of DAV authentication.
 
 1. Open the trusted setup site in a private browser. Start setup and leave
    the browser open. The site never asks for a Proton password.
-2. As the gateway owner, run `vultimail-dav-blood approve` privately. Check
+2. As the gateway owner, run `protonsync-dav-blood approve` privately. Check
    the account and host, then enter the reference shown in **your own**
    browser. Never use a reference supplied by someone else.
 3. Return to the same browser and check approval. Within 15 minutes, choose
@@ -299,7 +299,7 @@ Treat the code and its DAVx⁵ URI as private until they expire.
 
 ### One-time DAVx⁵ setup
 
-An owner-only launcher can run `VULTIDAV_ISSUE_TICKET=1 davpilot` separately
+An owner-only launcher can run `PROTONSYNC_DAV_ISSUE_TICKET=1 davpilot` separately
 from the server and capture its private JSON output. The result contains
 `ticket`, `ticket_sha256` and `expires` (Unix seconds). Never log this
 output or pairing URLs. Add the hash and expiry to a device entry in
@@ -332,7 +332,7 @@ or `contacts-delete` for those privileges plus DELETE. Neither includes
 calendar access. The owner independently requires `contacts` and the
 matching `contact_write` or `contact_delete` permission.
 
-Use `/vulti/contacts/<name>.vcf` with a UID digest or custom stem. Use
+Use `/protonsync/contacts/<name>.vcf` with a UID digest or custom stem. Use
 `If-None-Match: *` to create, or the exact strong ETag from a fresh GET
 in `If-Match` to replace or delete. A replacement keeps the UID. The
 gateway rereads the collection and checks device access immediately
@@ -360,7 +360,7 @@ DELETE from a `calendar-delete` device. Each scope grants calendar reads
 and excludes contacts. The owner must separately allow `calendar_write`
 or `calendar_delete`. The example Caddy proxy continues to reject writes.
 
-Use `/vulti/<alias>/<name>.ics` with a UID digest or custom stem.
+Use `/protonsync/<alias>/<name>.ics` with a UID digest or custom stem.
 Creation requires `If-None-Match: *` and disables
 overwrite. Replacements and deletions require a current strong ETag in
 `If-Match`. The owner verifies the calendar and account pins, the opaque
@@ -426,20 +426,20 @@ For changes to a series schedule, submit the complete reviewed master via
 `save_event`. Pinned `delete_event` requires
 `worker_event_delete` in addition to the edit permissions. Use the
 `read_event` ETag as the reviewed snapshot. The
-[calendar tests](https://github.com/jpthor/vultimail/blob/a8c6253/proton/crypto/calendar_override_test.go) exercise these
+[calendar tests](https://github.com/jpthor/protonsync/blob/a8c6253/proton/crypto/calendar_override_test.go) exercise these
 paths with generated keys and mock HTTP responses only.
 
 ## Optional Linux staging templates
 
-Configured mode accepts `VULTIDAV_PORT` as an optional nonzero decimal TCP
+Configured mode accepts `PROTONSYNC_DAV_PORT` as an optional nonzero decimal TCP
 port from 1 through 65535. Omit it for a kernel-assigned port. Whitespace,
 leading zeros, signs, hostnames and out-of-range numbers stop startup.
 Binding is always limited to 127.0.0.1. An occupied port fails startup.
 Synthetic mode rejects this variable.
 
-The [systemd user service](deploy/vultimail-dav-blood.service) expects a
-staged binary at `~/.local/libexec/vultimail-dav-blood` and the private
-configuration directory `~/.config/vultimail-dav-blood`. It uses loopback
+The [systemd user service](deploy/protonsync-dav-blood.service) expects a
+staged binary at `~/.local/libexec/protonsync-dav-blood` and the private
+configuration directory `~/.config/protonsync-dav-blood`. It uses loopback
 port 15232. Have the account owner supervise the matching authenticated
 owner service separately. The gateway requires its socket for collection
 requests. The unit does not perform login or set up accounts.

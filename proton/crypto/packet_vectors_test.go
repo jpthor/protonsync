@@ -46,14 +46,14 @@ type pgpBatchOutput struct {
 
 func requirePacketMock(t *testing.T) {
 	t.Helper()
-	if os.Getenv("VULTIMAIL_AUTH_MOCK_BIN") == "" {
+	if os.Getenv("PROTONSYNC_AUTH_MOCK_BIN") == "" {
 		t.Skip("mock-linked owner required")
 	}
 }
 
 func operation(r *Request) []byte {
-	bin := os.Getenv("VULTIMAIL_AUTH_MOCK_BIN")
-	if !filepath.IsAbs(bin) || filepath.Base(bin) != "vultimail-auth-mock" {
+	bin := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN")
+	if !filepath.IsAbs(bin) || filepath.Base(bin) != "protonsync-auth-mock" {
 		panic("invalid packet fixture path")
 	}
 	info, err := os.Lstat(bin)

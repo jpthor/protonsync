@@ -20,11 +20,11 @@ import (
 )
 
 func TestDAVFamily(t *testing.T) {
-	bin := os.Getenv("VULTIMAIL_AUTH_MOCK_BIN")
+	bin := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN")
 	if bin == "" {
 		t.Skip("requires isolated mock-linked receiver")
 	}
-	if !filepath.IsAbs(bin) || filepath.Base(bin) != "vultimail-auth-mock" {
+	if !filepath.IsAbs(bin) || filepath.Base(bin) != "protonsync-auth-mock" {
 		t.Fatal("fixture binary required")
 	}
 	dir := t.TempDir()
@@ -43,7 +43,7 @@ func TestDAVFamily(t *testing.T) {
 	}
 	start := func() string {
 		cmd := exec.Command(bin, "--family-join")
-		cmd.Env = []string{"VULTIDAV_FAMILY_DIR=" + dir}
+		cmd.Env = []string{"PROTONSYNC_DAV_FAMILY_DIR=" + dir}
 		out := fixture[io.ReadCloser](t)(cmd.StdoutPipe())
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -56,7 +56,7 @@ func TestDAVFamily(t *testing.T) {
 	url := start()
 	now := time.Now().Unix()
 	sign := func(host, from, address string, stamp int64) string {
-		data := driveJSON([]any{"vultidav-join-v1", host, from, address, stamp})
+		data := driveJSON([]any{"protonsync-dav-join-v1", host, from, address, stamp})
 		return fmt.Sprintf("%x.%x", data, ed25519.Sign(key, data))
 	}
 	client := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
@@ -113,13 +113,13 @@ func TestDAVFamily(t *testing.T) {
 	if call(proof) != "" {
 		t.Fatal("DAV proof created an agent")
 	}
-	data := driveJSON([]any{"vultimail-agent-join-v2", origin, sender, recipient, now})
+	data := driveJSON([]any{"protonsync-agent-join-v2", origin, sender, recipient, now})
 	agentProof := fmt.Sprintf("%x.%x", data, ed25519.Sign(key, data))
 	if call(agentProof) != expected || call(agentProof) != expected {
 		t.Fatal("agent receipt or replay")
 	}
 	index := exec.Command(bin, "--family-agents")
-	index.Env = []string{"VULTIDAV_FAMILY_DIR=" + dir}
+	index.Env = []string{"PROTONSYNC_DAV_FAMILY_DIR=" + dir}
 	if got := string(fixture[[]byte](t)(index.Output())); strings.TrimSpace(got) != fmt.Sprintf("[%q]", expected) {
 		t.Fatal("unexpected slot index")
 	}

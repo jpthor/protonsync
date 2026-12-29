@@ -23,7 +23,7 @@ outdir=$(cd ../build && pwd)
 ../vmdb/build.sh "$@"
 if ! "$mock" || "$check"; then ../vmhttp/build.sh "$@"; fi
 if [[ $(uname -s) == Darwin ]]; then export CGO_LDFLAGS="$CGO_LDFLAGS -L$(brew --prefix openssl@3)/lib"; fi
-out="$outdir/vultimail-auth"
+out="$outdir/protonsync-auth"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 cp ../build/libvmdb.a "$stage/"
@@ -71,7 +71,7 @@ Package {
     version: "0.1.0"
     entry: "proton.main"
     ffi: .Some { value: Ffi {
-        symbols: ["vm_proton_https", "vm_proton_finish", "vm_proton_drop", "vm_proton_invite", "vm_proton_drive", "bsqlite_*", "vmdb_thread_*", "vm_auth_*", "vultimail_proton_call", "getuid", "setrlimit", "geteuid", "fstatfs"]
+        symbols: ["vm_proton_https", "vm_proton_finish", "vm_proton_drop", "vm_proton_invite", "vm_proton_drive", "bsqlite_*", "vmdb_thread_*", "vm_auth_*", "protonsync_proton_call", "getuid", "setrlimit", "geteuid", "fstatfs"]
         common: Link { c_sources: [$sources], include_dirs: ["."], lib_dirs: ["."], libs: [$libs] }
         macos: Link { frameworks: ["CoreFoundation", "Security"], libs: ["resolv"] }
         linux: Link { libs: ["pthread","dl"] }
@@ -94,7 +94,7 @@ blood build proton.main --release -o "$out"
 if "$mock" && "$check"; then
     # Exercise the shipped Blood packet paths against independent upstream
     # vectors. The synthetic entry point exists only in the mock executable.
-    (cd "$outdir/../crypto" && VULTIMAIL_AUTH_MOCK_BIN="$out" GOFLAGS= GOWORK=off \
+    (cd "$outdir/../crypto" && PROTONSYNC_AUTH_MOCK_BIN="$out" GOFLAGS= GOWORK=off \
         go test -mod=readonly -tags vmfixture -count=1 \
         -run '^(TestDriveInvitationSigning|TestCalendarSeal|TestOutgoingBridge|TestOutgoingAttachment|TestPacketBridge|TestCardSeal|TestMailboxDerivationAndConfirmation)$' .)
 fi

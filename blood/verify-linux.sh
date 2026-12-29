@@ -9,7 +9,7 @@ case "$(uname -sm)" in
   'Linux aarch64') arch=arm64; machine=b700 ;;
   *) echo 'The Blood worker requires Linux x86-64 or arm64.' >&2; exit 1 ;;
 esac
-release="dist/vultimail-blood-linux-$arch"
+release="dist/protonsync-blood-linux-$arch"
 binary=${1:-$release}
 [[ -f $binary && ! -L $binary && -f $release.manifest && ! -L $release.manifest ]] ||
   { echo "Missing $release or manifest. Use a trusted release, run blood/build-linux.sh before installation." >&2; exit 1; }

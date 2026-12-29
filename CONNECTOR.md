@@ -8,7 +8,7 @@ owner profile, GPG keys, worker configuration, or the owner socket token.
 
 ## Check and connect the bot
 
-Use a stdio MCP client with the command `/usr/local/bin/vultimail-mcp`
+Use a stdio MCP client with the command `/usr/local/bin/protonsync-mcp`
 as the authorized bot. Supply no arguments, credentials or environment
 overrides. See [mcp.example.json](mcp.example.json). Use one connection.
 

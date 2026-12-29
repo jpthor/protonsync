@@ -18,7 +18,7 @@ tests/check_auth.sh
 
 The second script runs Blood verification, generated tests,
 fuzz cases, release and AddressSanitizer tests and builds two executables.
-Only `proton/build/vultimail-auth-mock` runs in integration tests. Its
+Only `proton/build/protonsync-auth-mock` runs in integration tests. Its
 transport and session encryption are replaced at build time. The same Blood
 file locking and atomic publication code runs in both builds. The fixture supplies
 ephemeral keys and a synthetic SRP peer. Never install the mock binary.
@@ -27,9 +27,9 @@ See [transport](transport/README.md).
 
 ## Service boundary
 
-The [user unit](deploy/vultimail-auth.service) describes the private owner
-process. The installer rewrites the template to use `/opt/vultimail-native/libexec`, a dedicated
-non-root account and an owner-controlled absolute `VULTIMAIL_AUTH_DIR`
+The [user unit](deploy/protonsync-auth.service) describes the private owner
+process. The installer rewrites the template to use `/opt/protonsync-native/libexec`, a dedicated
+non-root account and an owner-controlled absolute `PROTONSYNC_AUTH_DIR`
 with mode 0700. The directory holds a private `policy.json` (0600), an
 exclusive lock and a GPG-encrypted session. The unit never enrolls an
 account or automatically retries a failed login. The owner needs a working
@@ -62,13 +62,13 @@ account or automatically retries a failed login. The owner needs a working
 | contact_write | Allow the DAV owner to create and replace supported signed contacts |
 | contact_delete | Independently allow permanent DAV contact deletion |
 
-By default the socket is `$VULTIMAIL_AUTH_DIR/socket` with mode 0600.
+By default the socket is `$PROTONSYNC_AUTH_DIR/socket` with mode 0600.
 The [configured DAV gateway](../dav-blood/README.md) runs as the owner,
 checks the socket peer and uses its own per-device permissions. It binds
 to loopback. Keep the owner directory separate from the gateway configuration.
 
 Specifying a different worker UID with mail enabled selects the shared
-`/var/lib/vultimail-protonlite/adapter.sock` instead. The parent directory
+`/var/lib/protonsync-protonlite/adapter.sock` instead. The parent directory
 must belong to the owner with mode 0711. An exclusive directory lock prevents two
 owners from taking the same endpoint. A restart reclaims only a matching
 recorded socket that explicitly refuses connections. Live or unfamiliar

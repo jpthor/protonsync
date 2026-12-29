@@ -28,27 +28,27 @@ fn root_file(path:str) -> str needs { std.os.Libc } fails { std.os.Errno } {
 }
 
 fn legacy_scope() -> Scope needs { std.os.Libc } fails { std.os.Errno } {
-    let st=std.os.lstat("/etc/vultimail")?
+    let st=std.os.lstat("/etc/protonsync")?
     if std.sys.stat_uid(st)!=0 || std.sys.stat_mode(st)!=0o040700 { return Scope {} }
-    parse_scope(root_file("/etc/vultimail/config.json")?)
+    parse_scope(root_file("/etc/protonsync/config.json")?)
 }
 
 fn legacy_host(bot:str,uid:str,container:bool) -> bool needs { std.os.Libc, std.sys.Process } fails { std.os.Errno } {
     let old=legacy_scope()?
     if !old.ok || std.json.encode(old.uid)!=uid { return false }
     let groups=output(["/usr/bin/id","-Gn",bot.clone()]) ?? return false
-    if !groups.split(" ").contains("vultimail-clients") { return false }
-    let dir=std.os.lstat("/var/lib/vultimail-protonlite")?
+    if !groups.split(" ").contains("protonsync-clients") { return false }
+    let dir=std.os.lstat("/var/lib/protonsync-protonlite")?
     if std.sys.stat_mode(dir)!=0o040711 || std.json.encode(std.sys.stat_uid(dir))!=uid { return false }
     if !container {
-        for unit in ["vultimail.socket","vultimail@.service"] {
+        for unit in ["protonsync.socket","protonsync@.service"] {
             if !std.os.exists("/etc/systemd/system/$unit")? { return false }
         }
     }
     // Migration keeps the current relay until an administrator cuts over.
-    let relay="/usr/local/bin/vultimail-mcp"
+    let relay="/usr/local/bin/protonsync-mcp"
     if !release_file(relay,"755")? {return false}
-    (!container && matches_release("vultimail-mcp",relay)) || python_relay(relay)
+    (!container && matches_release("protonsync-mcp",relay)) || python_relay(relay)
 }
 
 fn narrower(old:Scope, next:Scope) -> bool {
@@ -70,12 +70,12 @@ fn redacted(old:Scope) -> str {
 }
 
 fn admin(op:str) -> bool needs { std.sys.Stdio, std.os.Libc } fails { std.os.Errno, std.sys.IoError } {
-    let marker=root_file("/opt/vultimail-native/installation")?
+    let marker=root_file("/opt/protonsync-native/installation")?
     let parts=marker.split(" ")
     if parts.len()!=2 { return false }
     let name=parts[1]
-    let migration=name=="vultimail-native"
-    if !migration && name!="vultimail" {return false}
+    let migration=name=="protonsync-native"
+    if !migration && name!="protonsync" {return false}
     let old=if migration && !policy_command(op) {legacy_scope()?} else {Scope {}}
     if migration && !policy_command(op) && (!old.ok || std.json.encode(old.uid)!=parts[0]) {return false}
     if op=="--export-policy" {
@@ -88,14 +88,14 @@ fn admin(op:str) -> bool needs { std.sys.Stdio, std.os.Libc } fails { std.os.Err
     let lock=std.os.open("/etc/$name",std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow(),0)?
     defer std.os.close(move lock)?
     std.os.flock(lock,.ExclusiveNonBlocking)?
-    if std.os.exists("/opt/vultimail-native/pending-release")? {return false}
+    if std.os.exists("/opt/protonsync-native/pending-release")? {return false}
     let dest="/etc/$name/config.json"
     if op=="--commit-access" || op=="--rollback-access" {return finish_access(dest,op=="--rollback-access")?}
     let input=std.bytes.Bytes.new()
     while input.len()<=65536 && std.sys.Stdio.read_in_max(mut input,65537-input.len())?>0 {}
     if input.len()>65536 {return false}
     let data=input.to_str() ?? return false
-    let container=std.os.exists("/opt/vultimail-native/container")?
+    let container=std.os.exists("/opt/protonsync-native/container")?
     if container && op=="--attach-simplelogin" {
         let proposed=revised_policy(root_file(dest)?,op,data) ?? return false
         if !exact_container(legacy_scope()?,parse_scope(proposed)) {return false}

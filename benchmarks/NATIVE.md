@@ -58,7 +58,7 @@ MCP initialization. Peak RSS after a fixture search is the median of three.
 To reproduce after building, run from the repository root.
 
 ```sh
-VULTIMAIL_BLOOD_BENCH=1 VULTIMAIL_BLOOD_BIN="$PWD/dist/vultimail-blood-linux-arm64" \
+PROTONSYNC_BLOOD_BENCH=1 PROTONSYNC_BLOOD_BIN="$PWD/dist/protonsync-blood-linux-arm64" \
   .venv/bin/python -B -m unittest discover -s tests -p test_blood_worker.py -v
 ```
 

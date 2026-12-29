@@ -35,7 +35,7 @@ func TestWebJoin(t *testing.T) {
 	t.Run("Android only", func(t *testing.T) { webJoin(t, false, "android") })
 }
 func webJoin(t *testing.T, all bool, mode string) {
-	bin := os.Getenv("VULTIMAIL_AUTH_MOCK_BIN")
+	bin := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN")
 	if bin == "" || os.Getuid() == 0 {
 		t.Skip("requires nonroot mock owner")
 	}
@@ -72,10 +72,10 @@ func webJoin(t *testing.T, all bool, mode string) {
 		defer file.Close()
 		cmd := exec.Command(bin, "--web-join")
 		cmd.ExtraFiles = []*os.File{file}
-		cmd.Env = []string{"VULTIMAIL_AUTH_DIR=" + home, "VULTIMAIL_MOCK_DIR=" + root, "VM_ENROLL_FIXTURE=1", "VM_MAIL_CAPTURE=1",
-			"VULTIMAIL_JOIN_FP=" + strings.Repeat("F", 40), "VULTIMAIL_REMOTE_LABEL=" + label,
-			fmt.Sprintf("VULTIMAIL_JOIN_WORKER=%d", os.Getuid()+1), "VULTIMAIL_AUTH_HOST=auth.example.invalid",
-			"VULTIMAIL_MCP_HOST=mcp.example.invalid", "VULTIMAIL_DAV_HOST=dav.example.invalid"}
+		cmd.Env = []string{"PROTONSYNC_AUTH_DIR=" + home, "PROTONSYNC_MOCK_DIR=" + root, "VM_ENROLL_FIXTURE=1", "VM_MAIL_CAPTURE=1",
+			"PROTONSYNC_JOIN_FP=" + strings.Repeat("F", 40), "PROTONSYNC_REMOTE_LABEL=" + label,
+			fmt.Sprintf("PROTONSYNC_JOIN_WORKER=%d", os.Getuid()+1), "PROTONSYNC_AUTH_HOST=auth.example.invalid",
+			"PROTONSYNC_MCP_HOST=mcp.example.invalid", "PROTONSYNC_DAV_HOST=dav.example.invalid"}
 		if all {
 			cmd.Env = append(cmd.Env, "VM_ENROLL_SEND=1")
 		}
@@ -124,7 +124,7 @@ func webJoin(t *testing.T, all bool, mode string) {
 		return result
 	}
 	bearer := "vm1_" + strings.Repeat("a", 64)
-	binding := digest("vultimail-agent-v1|" + label + "|auth.example.invalid|mcp.example.invalid|" + bearer)
+	binding := digest("protonsync-agent-v1|" + label + "|auth.example.invalid|mcp.example.invalid|" + bearer)
 	call("pair", record{"digest": binding}, 403)
 	call("begin", record{"address": "wrong@example.invalid"}, 403)
 	call("begin", record{"address": enrollmentUser, "ticket": strings.Repeat("1", 64)}, 403)
@@ -277,7 +277,7 @@ func webJoin(t *testing.T, all bool, mode string) {
 		t.Fatal("missing profile handoff")
 	}
 	cookie := cookies[0]
-	if cookie.Name != "__Host-vm-"+label || cookie.Path != "/" || cookie.Domain != "" || !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != 900 || len(cookie.Value) != 64 || cookie.Value == ticket || cookie.Value == nonce {
+	if cookie.Name != "__Host-protonsync-"+label || cookie.Path != "/" || cookie.Domain != "" || !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != 900 || len(cookie.Value) != 64 || cookie.Value == ticket || cookie.Value == nonce {
 		t.Fatal("invalid profile cookie")
 	}
 	download := func(value string, status int) string {
@@ -292,7 +292,7 @@ func webJoin(t *testing.T, all bool, mode string) {
 		if resp.StatusCode != status || resp.Header.Get("Cache-Control") != "no-store" || status == 403 && xml != "" {
 			t.Fatalf("profile response %d, expected %d", resp.StatusCode, status)
 		}
-		if status == 200 && (resp.Header.Get("Content-Type") != "application/x-apple-aspen-config" || !strings.Contains(resp.Header.Get("Content-Disposition"), "VultiMail.mobileconfig")) {
+		if status == 200 && (resp.Header.Get("Content-Type") != "application/x-apple-aspen-config" || !strings.Contains(resp.Header.Get("Content-Disposition"), "ProtonSync.mobileconfig")) {
 			t.Fatal("incorrect profile headers")
 		}
 		return xml
@@ -319,7 +319,7 @@ func webJoin(t *testing.T, all bool, mode string) {
 		if kind == "CalDAV" && mode != "both" {
 			continue
 		}
-		for _, field := range []string{"Username</key><string>" + label + "</string>", "UseSSL</key><true/>", "PrincipalURL</key><string>https://dav.example.invalid:443/vulti/</string>", "Port</key><integer>443</integer>", "HostName</key><string>dav.example.invalid</string>"} {
+		for _, field := range []string{"Username</key><string>" + label + "</string>", "UseSSL</key><true/>", "PrincipalURL</key><string>https://dav.example.invalid:443/protonsync/</string>", "Port</key><integer>443</integer>", "HostName</key><string>dav.example.invalid</string>"} {
 			if !strings.Contains(xml, "<key>"+kind+field) {
 				t.Fatal("profile missing", kind, field)
 			}
@@ -378,7 +378,7 @@ func webJoin(t *testing.T, all bool, mode string) {
 	owner := exec.Command(bin, "--serve-agent")
 	write("users.json", `{"Code":1000,"User":{"ID":"fixture-owner"}}`)
 	write("addresses.json", `{"Code":1000,"Addresses":[{"ID":"fixture-address","Email":"fixture@example.invalid","Status":1,"Send":1,"Keys":[{"ID":"fixture-key","Primary":1,"PrivateKey":"fixture"}]}]}`)
-	owner.Env = []string{"VULTIMAIL_AUTH_DIR=" + home, "VULTIMAIL_MOCK_DIR=" + root}
+	owner.Env = []string{"PROTONSYNC_AUTH_DIR=" + home, "PROTONSYNC_MOCK_DIR=" + root}
 	if err := owner.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +415,7 @@ func checkSetupMail(t *testing.T, root string, ring *pgp.KeyRing, label, mode st
 	t.Helper()
 	draft := mailRecord(t, root, "draft.request")["Message"].(record)
 	to := draft["ToList"].([]any)
-	if len(to) != 1 || to[0].(record)["Address"] != enrollmentUser || draft["Sender"].(record)["Address"] != enrollmentUser || len(draft["CCList"].([]any)) != 0 || len(draft["BCCList"].([]any)) != 0 || draft["Subject"] != "Your VultiMail setup" {
+	if len(to) != 1 || to[0].(record)["Address"] != enrollmentUser || draft["Sender"].(record)["Address"] != enrollmentUser || len(draft["CCList"].([]any)) != 0 || len(draft["BCCList"].([]any)) != 0 || draft["Subject"] != "Your ProtonSync setup" {
 		t.Fatal("unexpected profile message")
 	}
 	packages := mailRecord(t, root, "send.request")["Packages"].([]any)
@@ -433,7 +433,7 @@ func checkSetupMail(t *testing.T, root string, ring *pgp.KeyRing, label, mode st
 
 	body := strings.ReplaceAll(open(target["BodyKeyPacket"], decode(pack["Body"])), "\r\n", "\n")
 	if link, ok := done["bot_link"].(string); ok {
-		if !strings.Contains(body, "Connect me to VultiMail\n"+link) || !strings.Contains(body, "72 hours") {
+		if !strings.Contains(body, "Connect me to ProtonSync\n"+link) || !strings.Contains(body, "72 hours") {
 			t.Fatal("email and browser links differ")
 		}
 	} else if strings.Contains(body, "connect.txt") {
@@ -465,11 +465,11 @@ func checkSetupMail(t *testing.T, root string, ring *pgp.KeyRing, label, mode st
 		}
 		fields[part.FormName()] = fixture[[]byte](t)(io.ReadAll(part))
 	}
-	if string(fields["Filename"]) != "VultiMail.mobileconfig" || string(fields["MIMEType"]) != "application/x-apple-aspen-config" || string(fields["MessageID"]) != "profile-draft" {
+	if string(fields["Filename"]) != "ProtonSync.mobileconfig" || string(fields["MIMEType"]) != "application/x-apple-aspen-config" || string(fields["MessageID"]) != "profile-draft" {
 		t.Fatal("wrong profile metadata")
 	}
 	xml := open(target["AttachmentKeyPackets"].(record)["profile-file"], fields["DataPacket"])
-	if !strings.Contains(xml, "com.apple.carddav.account") || strings.Contains(xml, "com.apple.caldav.account") != calendars || !strings.Contains(xml, label) || !strings.Contains(body, "VultiMail.mobileconfig") || !strings.Contains(body, "dav.example.invalid") {
+	if !strings.Contains(xml, "com.apple.carddav.account") || strings.Contains(xml, "com.apple.caldav.account") != calendars || !strings.Contains(xml, label) || !strings.Contains(body, "ProtonSync.mobileconfig") || !strings.Contains(body, "dav.example.invalid") {
 		t.Fatal("wrong profile or instructions")
 	}
 	for _, secret := range secrets {

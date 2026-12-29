@@ -8,7 +8,7 @@ with a separate 64-character random IPC token, a SimpleLogin API key in
 Keep the source file at mode 0600 in a private directory. Only the token
 and permitted flags belong in the worker's SimpleLogin configuration.
 The socket requires the existing owner-controlled directory
-`/var/lib/vultimail-simplelogin`. Do not activate it alongside another
+`/var/lib/protonsync-simplelogin`. Do not activate it alongside another
 adapter using that socket.
 
 The adapter uses the MCP schema to reject malformed parameters, checks

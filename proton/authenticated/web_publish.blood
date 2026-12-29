@@ -255,15 +255,15 @@ fn join_setup_email(site:JoinSite,mut s:JoinState)
     if s.profile!="" {
         xml=iphone_profile(site,s.profile)
         if xml!="" {
-            body.push("Open VultiMail.mobileconfig on your iPhone. In Settings, tap Profile Downloaded → Install. Check the profile lists ${site.dav}. Use the iPhone password from your VultiMail setup screen when asked.\n\n")
+            body.push("Open ProtonSync.mobileconfig on your iPhone. In Settings, tap Profile Downloaded → Install. Check the profile lists ${site.dav}. Use the iPhone password from your ProtonSync setup screen when asked.\n\n")
         }
     }
     if s.bot_link!="" {
-        body.push("Copy the two lines below to your own Grok in a private chat. Anyone with the link can claim your approved access once within 72 hours.\n\nConnect me to VultiMail\n${s.bot_link}")
+        body.push("Copy the two lines below to your own Grok in a private chat. Anyone with the link can claim your approved access once within 72 hours.\n\nConnect me to ProtonSync\n${s.bot_link}")
     }
     if body=="" {return}
     let email=quoted(address)
-    let message=obj("{\"sender\":$email,\"recipients\":[$email],\"subject\":\"Your VultiMail setup\",\"body\":${quoted(body)}}")
+    let message=obj("{\"sender\":$email,\"recipients\":[$email],\"subject\":\"Your ProtonSync setup\",\"body\":${quoted(body)}}")
     s.a.senders=[address.clone()]
     let _=deliver_mail(mut s.a,message.root(),true,Delivery {setup:true,profile:move xml})
 }

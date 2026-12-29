@@ -52,7 +52,7 @@ fn connect() -> Option<Client> needs {std.sys.ProcSys,ToolSys,std.sys.Env,std.sy
 }
 
 priv fn handshake(mut c:Client) -> bool needs {std.sys.Clock,std.os.Libc} {
-    let .Some(hello)=rpc(mut c,"initialize",r#"{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"vultimail-tools","version":"1.0"}}"#) else {return false}
+    let .Some(hello)=rpc(mut c,"initialize",r#"{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"protonsync-tools","version":"1.0"}}"#) else {return false}
     let hello_doc=ipc_object(hello)
     let .Some(result)=hello_doc.root().get("result") else {return false}
     if text_value(result,"protocolVersion")!="2025-06-18" || !tool_send(mut c,std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")) {return false}

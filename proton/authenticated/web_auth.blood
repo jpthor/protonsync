@@ -1,6 +1,6 @@
 namespace proton
 
-// The browser runs Proton's signed-modulus SRP client. VultiMail receives
+// The browser runs Proton's signed-modulus SRP client. ProtonSync receives
 // a proof, never the password. No upstream tokens leave the owner process.
 priv fn verify_page(mut s:JoinState,res:HttpReply,stage:str) -> str {
     if s.answers>=2 || login_code(res)!=9001 {return ""}

@@ -2,7 +2,7 @@
 # Synthetic one-shot requests. Only the test executable accepts scripted replies.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-bin=proton/build/vultimail-aliases-mock
+bin=proton/build/protonsync-aliases-mock
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 export CREDENTIALS_DIRECTORY="$dir"

@@ -11,7 +11,7 @@ uint64_t vm_auth_mail_upload(const uint8_t *uid,size_t ulen,const uint8_t *token
     for(size_t i=2;i<62;i++) if(!body[i] || !strchr("0123456789abcdef",body[i])) return 0;
     for(size_t i=0;i<ulen;i++) if(uid[i]<33 || uid[i]>126) return 0;
     for(size_t i=0;i<tlen;i++) if(token[i]<33 || token[i]>126) return 0;
-    const char *dir=getenv("VULTIMAIL_MOCK_DIR");
+    const char *dir=getenv("PROTONSYNC_MOCK_DIR");
     if (!dir || !*dir || ulen!=11 || memcmp(uid,"fixture-uid",11)) return 0;
     char path[4096];
     if(snprintf(path,sizeof(path),"%s/upload.json",dir)>=(int)sizeof(path)) return 0;

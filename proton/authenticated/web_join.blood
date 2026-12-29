@@ -54,21 +54,21 @@ fn join_hex(value:str) -> bool {
 }
 
 priv fn join_site() -> Option<JoinSite> needs {std.sys.Env,std.os.Libc,std.sys.Fs,PrivateOwner} {
-    if !owner_private_process() || std.sys.Env.var("VULTIMAIL_AUTH_ENROLL").is_some() {return .None}
-    let label=std.sys.Env.var("VULTIMAIL_REMOTE_LABEL") ?? return .None
+    if !owner_private_process() || std.sys.Env.var("PROTONSYNC_AUTH_ENROLL").is_some() {return .None}
+    let label=std.sys.Env.var("PROTONSYNC_REMOTE_LABEL") ?? return .None
     if !member_label(label) || !label.starts_with("family-") || label.len()!=23 {return .None}
     let uid=(std.os.current_euid() ?? return .None).to_u64()
-    let home=std.sys.Env.var("VULTIMAIL_AUTH_DIR") ?? return .None
-    let base="/var/lib/vultimail-remote/$label"
+    let home=std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? return .None
+    let base="/var/lib/protonsync-remote/$label"
     if PrivateOwner.fixture()==1 {
         if !home.starts_with("/tmp/") {return .None}
         base=std.path.normalize("$home/../test")
-    } else if home!="/home/vmo-$label/.local/share/vultimail-auth" {return .None}
-    let worker=std.num.parse_u64(std.sys.Env.var("VULTIMAIL_JOIN_WORKER") ?? "") ?? return .None
-    let fp=std.sys.Env.var("VULTIMAIL_JOIN_FP") ?? return .None
-    let auth=std.sys.Env.var("VULTIMAIL_AUTH_HOST") ?? return .None
-    let mcp=std.sys.Env.var("VULTIMAIL_MCP_HOST") ?? return .None
-    let dav=std.sys.Env.var("VULTIMAIL_DAV_HOST") ?? return .None
+    } else if home!="/home/pso-$label/.local/share/protonsync-auth" {return .None}
+    let worker=std.num.parse_u64(std.sys.Env.var("PROTONSYNC_JOIN_WORKER") ?? "") ?? return .None
+    let fp=std.sys.Env.var("PROTONSYNC_JOIN_FP") ?? return .None
+    let auth=std.sys.Env.var("PROTONSYNC_AUTH_HOST") ?? return .None
+    let mcp=std.sys.Env.var("PROTONSYNC_MCP_HOST") ?? return .None
+    let dav=std.sys.Env.var("PROTONSYNC_DAV_HOST") ?? return .None
     if worker==uid || worker==0 || auth==mcp || dav==auth || mcp==dav ||
        !member_origin("https://$auth") || !member_origin("https://$mcp") || !member_origin("https://$dav") {return .None}
     let ticket=(std.sys.Fs.read_text("$base/permit") ?? "").trim().split("|")
@@ -101,7 +101,7 @@ priv fn join_headers(raw:str,site:JoinSite,mut http:JoinHttp) -> u64 {
             name=="content-type" && value!="application/json" || name=="transfer-encoding" ||
             name=="expect" || name=="content-encoding" {return 0}
         if download && name=="cookie" {
-            let prefix="__Host-vm-${site.label}="
+            let prefix="__Host-protonsync-${site.label}="
             for item in value.split(";") {
                 let field=item.trim()
                 if field.starts_with(prefix) {
@@ -153,10 +153,10 @@ priv fn join_client(move client:std.os.Fd,site:JoinSite,mut s:JoinState) -> bool
     let result=if http.profile!="" {iphone_profile(site,http.profile)} else {join_dispatch(site,mut s,input)}
     let headers="Content-Type: application/json"
     if result!="" && http.profile!="" {
-        headers="Content-Type: application/x-apple-aspen-config\r\nContent-Disposition: attachment; filename=\"VultiMail.mobileconfig\"\r\nX-Content-Type-Options: nosniff"
+        headers="Content-Type: application/x-apple-aspen-config\r\nContent-Disposition: attachment; filename=\"ProtonSync.mobileconfig\"\r\nX-Content-Type-Options: nosniff"
         s.step="done"
     } else if s.step=="done" && s.profile!="" {
-        headers.push("\r\nSet-Cookie: __Host-vm-${site.label}=${s.profile}; Max-Age=900; Path=/; Secure; HttpOnly; SameSite=Strict")
+        headers.push("\r\nSet-Cookie: __Host-protonsync-${site.label}=${s.profile}; Max-Age=900; Path=/; Secure; HttpOnly; SameSite=Strict")
     }
     std.text.zeroize(mut input)
     let status=if result=="" {"403 Forbidden"} else {"200 OK"}

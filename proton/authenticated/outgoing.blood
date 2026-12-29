@@ -152,7 +152,7 @@ fn submit_mail(mut a: Account,args: std.json.DocNode,sending: bool,delivery: Del
     if delivery.profile!="" {
         if !delivery.setup {return "null"}
         let encoded=std.enc.base64_str(delivery.profile,.Standard)
-        let file=protect_file(auth,"VultiMail.mobileconfig","application/x-apple-aspen-config",encoded) ?? return "null"
+        let file=protect_file(auth,"ProtonSync.mobileconfig","application/x-apple-aspen-config",encoded) ?? return "null"
         files.push(move file)
     }
     let material = obj(mail_bridge(auth,"{\"Action\":\"signed_text\",\"Text\":${quoted(body)}}",1048576))

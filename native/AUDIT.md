@@ -1,6 +1,6 @@
 # Workflow regression audit
 
-The reference is [1952659](https://github.com/jpthor/vultimail/tree/1952659).
+The reference is [1952659](https://github.com/jpthor/protonsync/tree/1952659).
 The [coverage matrix](COVERAGE.md) covers discovery and dispatch. These
 additional tests exercise historical workflows and failure cases with
 synthetic identities. They do not measure frequency of use or certify

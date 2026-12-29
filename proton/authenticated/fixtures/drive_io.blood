@@ -7,7 +7,7 @@ fn drive_transport(uid:str,token:str,method:str,target:str,body:[u8],mut data:st
     if uid=="" {
         if token!="fixture-block" {return 0}
     } else if uid!="fixture-uid" || (token!="fixture-access" && token!="fixture-rotated") {return 0}
-    let path=std.sys.Env.var("VULTIMAIL_MOCK_DIR") ?? return 0
+    let path=std.sys.Env.var("PROTONSYNC_MOCK_DIR") ?? return 0
     let .Some(dir)=owner_directory(path) else {return 0}
     defer dir.close_quiet()
     let digest=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("$method $target")))

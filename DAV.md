@@ -1,6 +1,6 @@
-> **Legacy reference.** These instructions describe the [previous implementation](https://github.com/jpthor/vultimail/tree/1952659). The current branch uses the [native installer](native/README.md) and [private enrollment](proton/ENROLLMENT.md). Check [current coverage](native/COVERAGE.md) before using any workflow.
+> **Legacy reference.** These instructions describe the [previous implementation](https://github.com/jpthor/protonsync/tree/1952659). The current branch uses the [native installer](native/README.md) and [private enrollment](proton/ENROLLMENT.md). Check [current coverage](native/COVERAGE.md) before using any workflow.
 
-# CardDAV and CalDAV for VultiMail
+# CardDAV and CalDAV for ProtonSync
 
 This optional Linux user service connects one ProtonLite account to iPhone and DAVx⁵. It is experimental. Only offline tests have run. Start with a test account or disposable records, keep backups, and leave your existing phone defaults in place until both directions work on both phones.
 
@@ -19,7 +19,7 @@ Phone numbers are saved as entered. See [duplicate review](SYNC.md).
 
 ## Sync health and duplicate UIDs
 
-On the managed host, run `sudo vultimail-dav --status` to check external discovery and `sudo vultimail-dav --health` to see the local dashboard. The latter uses the live worker even if the external HTTPS route is down. It doesn't initiate a sync or contact Proton.
+On the managed host, run `sudo protonsync-dav --status` to check external discovery and `sudo protonsync-dav --health` to see the local dashboard. The latter uses the live worker even if the external HTTPS route is down. It doesn't initiate a sync or contact Proton.
 
 Each row covers Contacts or one configured calendar. All times are UTC and start fresh when the worker restarts.
 
@@ -34,10 +34,10 @@ The dashboard shows at most five conflict fingerprints per collection. Match a f
 
 Detailed contact read diagnostics and calendar identity checks require the current MCP worker and ProtonLite owner service. On installations that predate this feature, use the **full installer**. The `--dav-only` and `--calendar-refresh` shortcuts leave older components in place.
 
-1. Finish active writes, pause phone sync and disconnect other MCP clients. Record the current profiles with `sudo vultimail-dav --status`. Confirm which calendars the existing devices should see before the first upgraded start. Keep the same enrollment and calendar mapping during the upgrade.
+1. Finish active writes, pause phone sync and disconnect other MCP clients. Record the current profiles with `sudo protonsync-dav --status`. Confirm which calendars the existing devices should see before the first upgraded start. Keep the same enrollment and calendar mapping during the upgrade.
 2. From the updated checkout, the administrator runs `sudo ./install-legacy.sh box --owner protonbridge`. Substitute the existing bot and login owner. Omit `--owner` for a non-delegated installation. Keep the existing route and device pairings. Avoid `--stop` and `--reset`.
-3. On systemd, the existing login owner privately runs `systemctl --user restart vultimail-protonlite.service`. On a standalone host the owner can run `vultimail-login` privately and reuse the saved session. Reconnect MCP, follow the [connector check](CONNECTOR.md#check-and-connect-the-bot) and verify the configured aliases and their `identities` in `list_calendars` if CalDAV is enabled. Stop on a failed check.
-4. The administrator runs `sudo systemctl restart vultimail-dav-managed.service` on systemd. For a running standalone gateway, use `sudo vultimail-dav --enable-calendar` to reload an existing CalDAV configuration or `sudo vultimail-dav --disable-calendar` to keep Contacts alone. Verify `sudo vultimail-dav --status` and `sudo vultimail-dav --health` before resuming sync.
+3. On systemd, the existing login owner privately runs `systemctl --user restart protonsync-protonlite.service`. On a standalone host the owner can run `protonsync-login` privately and reuse the saved session. Reconnect MCP, follow the [connector check](CONNECTOR.md#check-and-connect-the-bot) and verify the configured aliases and their `identities` in `list_calendars` if CalDAV is enabled. Stop on a failed check.
+4. The administrator runs `sudo systemctl restart protonsync-dav-managed.service` on systemd. For a running standalone gateway, use `sudo protonsync-dav --enable-calendar` to reload an existing CalDAV configuration or `sudo protonsync-dav --disable-calendar` to keep Contacts alone. Verify `sudo protonsync-dav --status` and `sudo protonsync-dav --health` before resuming sync.
 
 The first successful identity lookup for each alias establishes the baseline for existing pairings. Earlier versions stored only aliases, so this baseline cannot detect a change made before that first lookup. After upgrading, review the [device grant instructions](#multiple-calendars-with-names-and-colours) whenever replacing a calendar.
 
@@ -48,9 +48,9 @@ Use a current ProtonLite connector. Follow the [connector check](CONNECTOR.md#ch
 After [upgrading](#upgrade-an-existing-managed-gateway) the running managed gateway, the administrator can enable CalDAV.
 
 ```sh
-sudo vultimail-dav --enable-calendar
-sudo vultimail-dav --status
-sudo vultimail-dav --health
+sudo protonsync-dav --enable-calendar
+sudo protonsync-dav --status
+sudo protonsync-dav --health
 ```
 
 This restarts the worker on the existing HTTPS route and checks discovery. Failed startup checks trigger an attempt to restore the previous configuration. Existing contacts-only credentials keep their original access. For a fresh install, add `--with-calendar --no-pair` to the chosen setup command below.
@@ -59,14 +59,14 @@ To keep an existing phone pairing, [update its calendar grant](#multiple-calenda
 
 ```sh
 # iPhone, one device password for both accounts
-sudo vultimail-dav --pair iphone-dual --with-calendar --password
+sudo protonsync-dav --pair iphone-dual --with-calendar --password
 # DAVx⁵, five-minute QR for both collections
-sudo vultimail-dav --pair pixel-dual --with-calendar
+sudo protonsync-dav --pair pixel-dual --with-calendar
 ```
 
 On iPhone add a CalDAV account in Calendar settings and a CardDAV account in Contacts settings if needed. Use the displayed HTTPS server, username and device password for both. In DAVx⁵ select the calendar and address book. Avoid selecting Contacts twice if retaining a previous contacts-only account. Verify a simple timed event without alerts or attendees in both directions before choosing the new default calendar.
 
-To return to contacts only, run `sudo vultimail-dav --disable-calendar`. Dual credentials regain calendar access if re-enabled with the same aliases and identities. Use `sudo vultimail-dav --revoke LABEL` to remove a credential permanently. Phone deletions remain disabled in managed mode.
+To return to contacts only, run `sudo protonsync-dav --disable-calendar`. Dual credentials regain calendar access if re-enabled with the same aliases and identities. Use `sudo protonsync-dav --revoke LABEL` to remove a credential permanently. Phone deletions remain disabled in managed mode.
 
 ### Multiple calendars with names and colours
 
@@ -75,17 +75,17 @@ The managed gateway serves one enrollment. Share a second calendar with that acc
 From a running, upgraded managed gateway, use one command in place of the plain enable command. These are example aliases and labels.
 
 ```sh
-sudo vultimail-dav --enable-calendar \
+sudo protonsync-dav --enable-calendar \
   --calendar-profile default 273EB2 "Personal" \
   --calendar-profile calendar-7 8080FF "Shared"
-sudo vultimail-dav --status
+sudo protonsync-dav --status
 ```
 
-Each profile takes an enrolled alias, six hexadecimal RGB digits and a display name. Supply the full set including `default`. Startup checks the selected aliases and probes each with a read before serving. Status prints the configured mapping. Check the names, colours and event ownership on each client before writing. Each calendar has its own collection URL under `/vulti/ALIAS/`. CalDAV advertises the name and Apple calendar-color property with full opacity. Client overrides can take precedence. This changes no Proton metadata.
+Each profile takes an enrolled alias, six hexadecimal RGB digits and a display name. Supply the full set including `default`. Startup checks the selected aliases and probes each with a read before serving. Status prints the configured mapping. Check the names, colours and event ownership on each client before writing. Each calendar has its own collection URL under `/protonsync/ALIAS/`. CalDAV advertises the name and Apple calendar-color property with full opacity. Client overrides can take precedence. This changes no Proton metadata.
 
 New `--with-calendar` credentials grant Contacts plus the configured calendars. Each grant is tied to both the alias and the calendar identity. If `default` or another alias points to a replacement calendar, existing devices lose access to that alias. Their Contacts and unchanged calendar grants remain active. After checking the replacement and all other served profiles, renew access only on the devices that should receive the entire set.
 
-To extend a confirmed pairing to all currently configured calendars, verify the label and profiles, then run `sudo vultimail-dav --device-calendars pixel` as administrator. The device keeps its username, password and Contacts access. Pending QR tickets are ineligible. To remove calendar access while retaining Contacts, run `sudo vultimail-dav --device-contacts-only pixel`. Other devices are unaffected.
+To extend a confirmed pairing to all currently configured calendars, verify the label and profiles, then run `sudo protonsync-dav --device-calendars pixel` as administrator. The device keeps its username, password and Contacts access. Pending QR tickets are ineligible. To remove calendar access while retaining Contacts, run `sudo protonsync-dav --device-contacts-only pixel`. Other devices are unaffected.
 
 On DAVx⁵ allow Calendar access, open the existing account, refresh the CalDAV collections and select the desired calendars. Refresh collection discovery after changing a name or colour. Avoid enabling duplicate contacts or calendars on older accounts.
 
@@ -102,32 +102,32 @@ To update an existing managed systemd gateway with a current connector, run thes
 
 ```sh
 sudo ./install-legacy.sh box --dav-only
-sudo systemctl restart vultimail-dav-managed.service
-sudo vultimail-dav --status
+sudo systemctl restart protonsync-dav-managed.service
+sudo protonsync-dav --status
 ```
 
 Choose one of these commands, replacing the example username with your DAV login label. The default label for the first device is `pixel`. Add `--no-pair` to defer the QR.
 
 ```sh
-sudo vultimail-setup --dav --funnel --username user@example.org
+sudo protonsync-setup --dav --funnel --username user@example.org
 # Alternatively, with an existing private HTTPS reverse proxy
-sudo vultimail-setup --dav --private --url https://dav.example.org --username user@example.org
+sudo protonsync-setup --dav --private --url https://dav.example.org --username user@example.org
 ```
 
 **Funnel publishes the authenticated endpoint on the public internet.** The phone needs only DAVx⁵ and HTTPS. The host needs a Tailscale account, MagicDNS, HTTPS and permission to use Funnel. Setup installs Tailscale from its signed stable apt repository if needed. Follow the private Tailscale login and approval prompts. Use a dedicated node with no conflicting Serve or Funnel routes and a current Tailscale release supporting Unix sockets. The hostname appears in public certificate records. Setup uses the node's native HTTPS hostname without changing your DNS. The proxy targets a protected Unix socket so an unrelated process on port 5232 cannot be published.
 
-**Private mode** uses your existing VPN and proxy to `127.0.0.1:5232` as described [below](#connect-privately). The host must resolve the HTTPS address and trust its certificate. Preserve the X-VultiMail-DAV response header for readiness checks. Both modes verify a matching gateway and 401 responses on the origin and both discovery paths before pairing. A failed check removes a newly created Funnel route when ownership can be confirmed. Check `sudo tailscale funnel status` after a failed or interrupted setup.
+**Private mode** uses your existing VPN and proxy to `127.0.0.1:5232` as described [below](#connect-privately). The host must resolve the HTTPS address and trust its certificate. Preserve the X-ProtonSync-DAV response header for readiness checks. Both modes verify a matching gateway and 401 responses on the origin and both discovery paths before pairing. A failed check removes a newly created Funnel route when ownership can be confirmed. Check `sudo tailscale funnel status` after a failed or interrupted setup.
 
 Keep the QR private. Open DAVx⁵ → + → QR code / connection profile, scan within five minutes, complete login within another five minutes and select **Proton Contacts** only. Never send the QR through chat. Use a unique device label per phone. Revoke a stale or expired label before reusing it.
 
 ```sh
-sudo vultimail-dav --status
-sudo vultimail-dav --pair pixel
-sudo vultimail-dav --revoke pixel
-sudo vultimail-dav --stop
+sudo protonsync-dav --status
+sudo protonsync-dav --pair pixel
+sudo protonsync-dav --revoke pixel
+sudo protonsync-dav --stop
 ```
 
-The administrator supervises the listener. The enrolled bot runs the DAV worker and pairing operations. Systemd hosts start automatically after reboot. On standalone hosts, add `sudo vultimail-dav --start` to your host startup hook after the connector and owner service are ready. An exited worker restarts automatically. Use `--stop` to disable managed startup and remove the managed Funnel route. This leaves Tailscale installed and preserves pairings for the same enrollment, mode, origin and username. Revoke unwanted devices before stopping. Run setup again after stopping, or after changing enrollment.
+The administrator supervises the listener. The enrolled bot runs the DAV worker and pairing operations. Systemd hosts start automatically after reboot. On standalone hosts, add `sudo protonsync-dav --start` to your host startup hook after the connector and owner service are ready. An exited worker restarts automatically. Use `--stop` to disable managed startup and remove the managed Funnel route. This leaves Tailscale installed and preserves pairings for the same enrollment, mode, origin and username. Revoke unwanted devices before stopping. Run setup again after stopping, or after changing enrollment.
 
 A burst of 60 failed authentication or ticket attempts within a minute can temporarily throttle all devices. The gateway suppresses request logs. The proxy sees decrypted data. Use private mode if you cannot accept exposure to public requests.
 
@@ -145,9 +145,9 @@ From this checkout run
 
 ```sh
 bash deploy/install-dav.sh
-base="$HOME/.local/share/vultimail-dav"
+base="$HOME/.local/share/protonsync-dav"
 dav() {
-    "$base/venv/bin/python" -I -B "$base/vultimail_dav.py" --state "$HOME/.local/state/vultimail-dav" "$@"
+    "$base/venv/bin/python" -I -B "$base/protonsync_dav.py" --state "$HOME/.local/state/protonsync-dav" "$@"
 }
 ```
 
@@ -155,8 +155,8 @@ For Contacts alone, run `dav --contacts-only` under the bot's supervisor. For a 
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable --now vultimail-dav.service
-systemctl --user status vultimail-dav.service
+systemctl --user enable --now protonsync-dav.service
+systemctl --user status protonsync-dav.service
 ```
 
 Configure private HTTPS before pairing. The gateway accepts no logins until a device is enrolled.
@@ -205,9 +205,9 @@ dav --pair pixel --username owner@example.invalid
 dav --pair iphone --username owner@example.invalid
 ```
 
-Use your private HTTPS hostname, the chosen username and the corresponding device password. The username is a DAV login label. The host selects the Proton account. Legacy pairings retain username `vulti` and the internal principal URL stays `/vulti/`.
+Use your private HTTPS hostname, the chosen username and the corresponding device password. The username is a DAV login label. The host selects the Proton account. Legacy pairings retain username `protonsync` and the internal principal URL stays `/protonsync/`.
 
-- **iPhone** — In Settings → Apps → Contacts → Contacts Accounts → Add Account → Other, add CardDAV. Under Apps → Calendar → Calendar Accounts, add CalDAV separately. Use SSL on port 443 for both. If discovery fails, try the principal URL `https://dav.example.org/vulti/`.
+- **iPhone** — In Settings → Apps → Contacts → Contacts Accounts → Add Account → Other, add CardDAV. Under Apps → Calendar → Calendar Accounts, add CalDAV separately. Use SSL on port 443 for both. If discovery fails, try the principal URL `https://dav.example.org/protonsync/`.
 - **GrapheneOS** — In DAVx⁵ add an account using URL and username. Enter `https://dav.example.org/`, grant Contacts and Calendar access, select the address book and calendar, then sync. Use a calendar app that reads Android calendar storage. Allow DAVx⁵ background operation in the same profile.
 
 For Contacts alone, skip the event checks. Verify a phone-only contact, a contact with email and a timed event created in Proton appear on both phones. Change the phone number on iPhone and move the event on Pixel. Check both edits in Proton and on the opposite phone. Repeat with new disposable records created on each phone. Check that no extra copies, lost fields, or shifted times appear before changing defaults. Existing iCloud or Google records stay in their original accounts.
@@ -217,5 +217,5 @@ For Contacts alone, skip the event checks. Verify a phone-only contact, a contac
 From the checkout after installing, run
 
 ```sh
-~/.local/share/vultimail-dav/venv/bin/python -m unittest discover -s tests -p test_dav.py -v
+~/.local/share/protonsync-dav/venv/bin/python -m unittest discover -s tests -p test_dav.py -v
 ```

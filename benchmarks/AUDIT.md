@@ -1,8 +1,8 @@
-# VultiMail Linux ARM64 audit
+# ProtonSync Linux ARM64 audit
 
-These historical commands use the [comparison harness from 241f1c5](https://github.com/jpthor/vultimail/blob/241f1c5/benchmarks/audit-linux.sh). Run them from that revision.
+These historical commands use the [comparison harness from 241f1c5](https://github.com/jpthor/protonsync/blob/241f1c5/benchmarks/audit-linux.sh). Run them from that revision.
 
-[Earlier build](https://github.com/jpthor/vultimail/tree/290ce38) · [Audited build](https://github.com/jpthor/vultimail/tree/ed7a17c) · [Python reference](https://github.com/jpthor/vultimail/tree/1952659)
+[Earlier build](https://github.com/jpthor/protonsync/tree/290ce38) · [Audited build](https://github.com/jpthor/protonsync/tree/ed7a17c) · [Python reference](https://github.com/jpthor/protonsync/tree/1952659)
 
 The release combines the worker, authenticated Proton owner, DAV, SimpleLogin, recovery and import utilities, and installer. The production archive has no Python runtime, scripts or wheels. It uses Blood with Go and C bindings and system dependencies. The historical Python reference ran separately.
 
@@ -37,7 +37,7 @@ The largest apparent slowdowns involved SDK folding and fixture discovery. A [20
 
 ## Comparison with Python
 
-[Earlier run](audit-before.jsonl) and [audited run](audit-after.jsonl) each use the unchanged [archived harness](https://github.com/jpthor/vultimail/blob/1952659/benchmarks/compare.py). Each native build was paired with Python seven times, alternating launch order. The table shows Python from the audited run. The two native columns here were recorded at different times. For example, Python inbox latency also moved from 56.96 to 74.09 µs. Prefer the directly alternating experiment above when comparing commits.
+[Earlier run](audit-before.jsonl) and [audited run](audit-after.jsonl) each use the unchanged [archived harness](https://github.com/jpthor/protonsync/blob/1952659/benchmarks/compare.py). Each native build was paired with Python seven times, alternating launch order. The table shows Python from the audited run. The two native columns here were recorded at different times. For example, Python inbox latency also moved from 56.96 to 74.09 µs. Prefer the directly alternating experiment above when comparing commits.
 
 | Latency in µs | Earlier Blood | Audited Blood | Change | Python (new run) | Python / audited |
 |---|---:|---:|---:|---:|---:|
@@ -54,7 +54,7 @@ The first REPORT measures one call after discovery. Warm measurements take the m
 
 ### Why the warm REPORT differs
 
-With its original defaults, Python served warm queries in 253 µs, compared with 675 µs for Blood. The [old collection](https://github.com/jpthor/vultimail/blob/1952659/vultimail_dav.py#L398-L400) can reuse a published snapshot for 600 seconds. Blood requests an inventory on every report, rechecks configuration and maintains a private sync checkpoint. Both gateways used the same mock-linked native owner per build. The owner can reuse decrypted cards when their input matches.
+With its original defaults, Python served warm queries in 253 µs, compared with 675 µs for Blood. The [old collection](https://github.com/jpthor/protonsync/blob/1952659/protonsync_dav.py#L398-L400) can reuse a published snapshot for 600 seconds. Blood requests an inventory on every report, rechecks configuration and maintains a private sync checkpoint. Both gateways used the same mock-linked native owner per build. The owner can reuse decrypted cards when their input matches.
 
 A separate [diagnostic](audit-refresh.jsonl) reduced only the Python snapshot lifetime to zero. Warm times were 1,242 µs for Python and 711 µs for Blood. First calls took 2,044 µs and 2,233 µs respectively. This isolates an important difference in refresh behavior. It does not replace the stock comparison. No production caching or authorization rules changed for this experiment.
 

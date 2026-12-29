@@ -14,7 +14,7 @@ fn adapter_base(dir:str,shared:bool) -> str needs {PrivateOwner} {
     if !shared {return dir.clone()}
     // Mock-linked owners must never open the system adapter path.
     if PrivateOwner.fixture()==1 {return "$dir/mock-adapter"}
-    "/var/lib/vultimail-protonlite"
+    "/var/lib/protonsync-protonlite"
 }
 
 fn adapter_path(base:str,shared:bool) -> str {

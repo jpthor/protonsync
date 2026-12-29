@@ -1,4 +1,4 @@
-// Standalone offline integration. Run go test dav-blood/gateway_test.go with VULTIDAV_BLOOD_BIN set.
+// Standalone offline integration. Run go test dav-blood/gateway_test.go with PROTONSYNC_DAV_BLOOD_BIN set.
 package gateway
 
 import (
@@ -23,9 +23,9 @@ import (
 )
 
 func TestPinnedGateway(t *testing.T) {
-	bin := os.Getenv("VULTIDAV_BLOOD_BIN")
+	bin := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
 	if bin == "" {
-		t.Skip("set VULTIDAV_BLOOD_BIN")
+		t.Skip("set PROTONSYNC_DAV_BLOOD_BIN")
 	}
 	if !filepath.IsAbs(bin) || os.Geteuid() == 0 {
 		t.Fatal("requires absolute binary and unprivileged account")
@@ -172,7 +172,7 @@ func TestPinnedGateway(t *testing.T) {
 	manage := func(success bool, args ...string) string {
 		t.Helper()
 		tool := exec.Command(bin, args...)
-		tool.Env = []string{"VULTIDAV_CONFIG_DIR=" + dir}
+		tool.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir}
 		out, e := tool.CombinedOutput()
 		if success != (e == nil) || strings.Contains(string(out), key) || strings.Contains(string(out), account) || strings.Contains(string(out), digest(auth)) {
 			t.Fatal("unexpected management outcome", args)
@@ -206,7 +206,7 @@ func TestPinnedGateway(t *testing.T) {
 	origin := ""
 	launch := func() {
 		cmd = exec.Command(bin, "serve")
-		cmd.Env = []string{"VULTIDAV_CONFIG_DIR=" + dir}
+		cmd.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir}
 		out, e := cmd.StdoutPipe()
 		must(e)
 		must(cmd.Start())
@@ -248,25 +248,25 @@ func TestPinnedGateway(t *testing.T) {
 		}
 	}
 	options(true)
-	call("OPTIONS", "/vulti/contacts/", "", 200)
-	call("OPTIONS", "/vulti/calendar-2/", "", 200)
-	meta := call("PROPFIND", "/vulti/", "", 207)
-	if strings.Contains(meta, "/vulti/default/") || !strings.Contains(meta, "Work &amp; travel") || !strings.Contains(meta, "#123456FF") {
+	call("OPTIONS", "/protonsync/contacts/", "", 200)
+	call("OPTIONS", "/protonsync/calendar-2/", "", 200)
+	meta := call("PROPFIND", "/protonsync/", "", 207)
+	if strings.Contains(meta, "/protonsync/default/") || !strings.Contains(meta, "Work &amp; travel") || !strings.Contains(meta, "#123456FF") {
 		t.Fatal("incorrect scoped discovery")
 	}
-	call("PROPFIND", "/vulti/default/", "", 403)
+	call("PROPFIND", "/protonsync/default/", "", 403)
 	if calls.Load() != 0 {
 		t.Fatal("unauthorized collection reached owner")
 	}
-	if call("GET", "/vulti/calendar-2/"+digest("sample")+".ics", "", 200) != event {
+	if call("GET", "/protonsync/calendar-2/"+digest("sample")+".ics", "", 200) != event {
 		t.Fatal("incorrect named calendar")
 	}
 	sync := func(collection, token string, want int) string {
-		return call("REPORT", "/vulti/"+collection+"/", `<sync-collection xmlns="DAV:"><sync-token>`+token+`</sync-token><sync-level>1</sync-level><prop><getetag/></prop></sync-collection>`, want)
+		return call("REPORT", "/protonsync/"+collection+"/", `<sync-collection xmlns="DAV:"><sync-token>`+token+`</sync-token><sync-level>1</sync-level><prop><getetag/></prop></sync-collection>`, want)
 	}
 	// Reuse is conditional on the owner confirming the exact request. Check
 	// owner round trips directly so a stale local reply cannot pass on timing.
-	const collection = "/vulti/contacts/"
+	const collection = "/protonsync/contacts/"
 	const query = `<C:addressbook-query xmlns:C="urn:ietf:params:xml:ns:carddav" xmlns:D="DAV:"><D:prop><D:getetag/><C:address-data/></D:prop><C:filter/></C:addressbook-query>`
 	grant["scope"] = "contacts-delete"
 	delete(grant, "calendar_identities")
@@ -293,7 +293,7 @@ func TestPinnedGateway(t *testing.T) {
 		}
 		return got
 	}
-	ledger := filepath.Join(dir, "sync-"+digest(`["`+account+`","/vulti/contacts/",""]`)+".json")
+	ledger := filepath.Join(dir, "sync-"+digest(`["`+account+`","/protonsync/contacts/",""]`)+".json")
 	first := report(query, false, complete, 207)
 	if !strings.Contains(first, "Fixture Contact") || report(query, true, confirmed, 207) != first {
 		t.Fatal("warm report differs from cold inventory")
@@ -408,7 +408,7 @@ func TestPinnedGateway(t *testing.T) {
 	config["devices"] = []row{grant}
 	save()
 	block.Store(true)
-	slow, err := http.NewRequest("GET", origin+"/vulti/calendar-2/"+digest("sample")+".ics", nil)
+	slow, err := http.NewRequest("GET", origin+"/protonsync/calendar-2/"+digest("sample")+".ics", nil)
 	must(err)
 	slow.Header.Set("Authorization", auth)
 	finished := make(chan int, 1)
@@ -426,12 +426,12 @@ func TestPinnedGateway(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("calendar scan did not start")
 	}
-	call("PROPFIND", "/vulti/", "", 207)
-	call("GET", "/vulti/calendar-2/"+digest("sample")+".ics", "", 503)
+	call("PROPFIND", "/protonsync/", "", 207)
+	call("GET", "/protonsync/calendar-2/"+digest("sample")+".ics", "", 503)
 	// The real owner handles requests serially. Unlike the synthetic peer,
 	// it cannot answer contact queries during a calendar scan.
 	queued := calls.Load()
-	phone, e := http.NewRequest("PROPFIND", origin+"/vulti/contacts/", nil)
+	phone, e := http.NewRequest("PROPFIND", origin+"/protonsync/contacts/", nil)
 	must(e)
 	phone.Header.Set("Authorization", auth)
 	phone.Header.Set("Depth", "0")
@@ -459,7 +459,7 @@ func TestPinnedGateway(t *testing.T) {
 	delete(grant, "calendar_identities")
 	save()
 	options(false)
-	file := "/vulti/contacts/" + digest("person") + ".vcf"
+	file := "/protonsync/contacts/" + digest("person") + ".vcf"
 	if data := call("GET", file, "", 200); data != card {
 		t.Fatal("lost committed record", data)
 	}
@@ -487,7 +487,7 @@ func TestPinnedGateway(t *testing.T) {
 	unauth, e := client.Get(origin + "/")
 	must(e)
 	unauth.Body.Close()
-	if unauth.StatusCode != 401 || metrics.Instance == "" || unauth.Header.Get("X-VultiMail-DAV") != metrics.Instance || unauth.Header.Get("WWW-Authenticate") == "" {
+	if unauth.StatusCode != 401 || metrics.Instance == "" || unauth.Header.Get("X-ProtonSync-DAV") != metrics.Instance || unauth.Header.Get("WWW-Authenticate") == "" {
 		t.Fatal("health marker")
 	}
 	conflict.Store(false)
@@ -543,7 +543,7 @@ func TestPinnedGateway(t *testing.T) {
 	}
 	bulk.Store(true)
 	pauseBulk.Store(true)
-	const contacts = "/vulti/contacts/"
+	const contacts = "/protonsync/contacts/"
 	inventory, e := http.NewRequest("REPORT", origin+contacts, strings.NewReader(`<sync-collection xmlns="DAV:"><sync-token/><sync-level>1</sync-level><prop><getetag/></prop></sync-collection>`))
 	must(e)
 	inventory.Header.Set("Authorization", auth)
@@ -581,7 +581,7 @@ func TestPinnedGateway(t *testing.T) {
 	metadata, e := io.ReadAll(response.Body)
 	response.Body.Close()
 	must(e)
-	if response.StatusCode != 207 || !strings.Contains(string(metadata), "Proton Contacts") || !strings.Contains(string(metadata), "503 Service Unavailable") || strings.Contains(string(metadata), "https://vultimail.invalid/sync/") || calls.Load() != during {
+	if response.StatusCode != 207 || !strings.Contains(string(metadata), "Proton Contacts") || !strings.Contains(string(metadata), "503 Service Unavailable") || strings.Contains(string(metadata), "https://protonsync.invalid/sync/") || calls.Load() != during {
 		t.Fatal("cold discovery must return only static collection data")
 	}
 	close(bulkRelease)
@@ -602,12 +602,12 @@ func TestPinnedGateway(t *testing.T) {
 	grant["calendar_identities"] = []string{base}
 	save()
 	before := calls.Load()
-	call("PROPFIND", "/vulti/calendar-2/", "", 403)
+	call("PROPFIND", "/protonsync/calendar-2/", "", 403)
 	if calls.Load() != before {
 		t.Fatal("revoked grant reached owner")
 	}
 	issue := exec.Command(bin)
-	issue.Env = []string{"VULTIDAV_ISSUE_TICKET=1"}
+	issue.Env = []string{"PROTONSYNC_DAV_ISSUE_TICKET=1"}
 	out, e := issue.Output()
 	must(e)
 	var invite row
@@ -638,8 +638,8 @@ func TestPinnedGateway(t *testing.T) {
 		t.Fatal("bad profile")
 	}
 	auth = "Basic " + base64.StdEncoding.EncodeToString([]byte("phone:"+profile.BasicAuth.Password))
-	call("PROPFIND", "/vulti/", "", 207)
-	call("GET", "/vulti/default/", "", 403)
+	call("PROPFIND", "/protonsync/", "", 207)
+	call("GET", "/protonsync/default/", "", 403)
 	stop()
 	data, e := os.ReadFile(filepath.Join(dir, "device-"+digest(ticket)+".json"))
 	must(e)
@@ -649,28 +649,28 @@ func TestPinnedGateway(t *testing.T) {
 	launch()
 	manage(false, "--health")
 	call("GET", url, "", 404)
-	call("PROPFIND", "/vulti/", "", 207)
+	call("PROPFIND", "/protonsync/", "", 207)
 	manage(true, "--device-calendars", "phone")
-	if !strings.Contains(call("PROPFIND", "/vulti/", "", 207), "/vulti/default/") {
+	if !strings.Contains(call("PROPFIND", "/protonsync/", "", 207), "/protonsync/default/") {
 		t.Fatal("missing calendar access")
 	}
 	manage(true, "--device-contacts-only", "phone")
-	call("PROPFIND", "/vulti/default/", "", 403)
+	call("PROPFIND", "/protonsync/default/", "", 403)
 	if manage(true, "devices") != "phone contacts\n" {
 		t.Fatal("device list")
 	}
 	manage(false, "revoke", "other")
 	manage(true, "--revoke", "phone")
 	manage(false, "revoke", "phone")
-	call("PROPFIND", "/vulti/", "", 401)
+	call("PROPFIND", "/protonsync/", "", 401)
 }
 
 // No provider or real browser. Simulate an owner-side approval file after
 // checking the browser reference against the historical encoding.
 func TestBrowserApproval(t *testing.T) {
-	bin := os.Getenv("VULTIDAV_BLOOD_BIN")
+	bin := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
 	if bin == "" {
-		t.Skip("set VULTIDAV_BLOOD_BIN")
+		t.Skip("set PROTONSYNC_DAV_BLOOD_BIN")
 	}
 	if !filepath.IsAbs(bin) || os.Geteuid() == 0 {
 		t.Fatal("isolated non-root DAV fixture required")
@@ -707,7 +707,7 @@ func TestBrowserApproval(t *testing.T) {
 	must(err)
 	pinned := digest(digest(string(binding)) + "|" + origin + "|" + dav)
 	cmd := exec.Command(bin, "serve")
-	cmd.Env = []string{"VULTIDAV_CONFIG_DIR=" + dir}
+	cmd.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir}
 	out, err := cmd.StdoutPipe()
 	must(err)
 	must(cmd.Start())
@@ -726,7 +726,7 @@ func TestBrowserApproval(t *testing.T) {
 		req.Header.Set("Origin", from)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		if token != "" {
-			req.AddCookie(&http.Cookie{Name: "__Host-vultidav", Value: token})
+			req.AddCookie(&http.Cookie{Name: "__Host-protonsync", Value: token})
 		}
 		response, err := client.Do(req)
 		must(err)
@@ -748,7 +748,7 @@ func TestBrowserApproval(t *testing.T) {
 	invoke("GET", "/", origin, "", 200)
 	invoke("POST", "/begin", dav, "", 403)
 	invoke("GET", "/setup", origin, "", 403)
-	invoke("GET", "/vulti/", origin, "", 404)
+	invoke("GET", "/protonsync/", origin, "", 404)
 	for _, phone := range []string{"pixel", "iphone"} {
 		invoke("POST", "/begin", origin, "", 303)
 		sum := sha256.Sum256([]byte(token))
@@ -795,9 +795,9 @@ func TestBrowserApproval(t *testing.T) {
 }
 
 func TestStandaloneDAV(t *testing.T) {
-	bin := os.Getenv("VULTIDAV_BLOOD_BIN")
+	bin := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
 	if bin == "" {
-		t.Skip("set VULTIDAV_BLOOD_BIN")
+		t.Skip("set PROTONSYNC_DAV_BLOOD_BIN")
 	}
 	if !filepath.IsAbs(bin) || os.Geteuid() == 0 {
 		t.Fatal("requires isolated unprivileged user")
@@ -831,7 +831,7 @@ func TestStandaloneDAV(t *testing.T) {
 		must(os.Mkdir(filepath.Join(dir, name), 0700))
 		address := name + "@example.invalid"
 		toml += fmt.Sprintf("[users.%s]\naddress='%s'\ncalendars=[{name='%s calendar',color='112233'}]\n", name, address, name)
-		header[name] = "Basic " + base64.StdEncoding.EncodeToString([]byte("vulti:"+rand.Text()+rand.Text()))
+		header[name] = "Basic " + base64.StdEncoding.EncodeToString([]byte("protonsync:"+rand.Text()+rand.Text()))
 		cal := digest(name + "-default")
 		configs[name] = row{"uid": os.Geteuid(), "socket": "/tmp/unavailable-" + name, "token": digest(name + "-token"), "address": address,
 			"account_identity": digest(name), "calendar_identity": cal, "start": "20261224T000000Z", "end": "20261225T000000Z",
@@ -885,7 +885,7 @@ func TestStandaloneDAV(t *testing.T) {
 	client := http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{}}
 	probe := func(name, host string, status int) string {
 		t.Helper()
-		req, e := http.NewRequest("PROPFIND", fmt.Sprintf("http://127.0.0.1:%d/vulti/", port), nil)
+		req, e := http.NewRequest("PROPFIND", fmt.Sprintf("http://127.0.0.1:%d/protonsync/", port), nil)
 		must(e)
 		req.Header.Set("Authorization", header[name])
 		req.Header.Set("Depth", "1")

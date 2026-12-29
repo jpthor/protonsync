@@ -1,8 +1,8 @@
-> **Legacy reference.** These instructions describe the [previous implementation](https://github.com/jpthor/vultimail/tree/1952659). The current branch uses the [native installer](native/README.md) and [private enrollment](proton/ENROLLMENT.md). Check [current coverage](native/COVERAGE.md) before using any workflow.
+> **Legacy reference.** These instructions describe the [previous implementation](https://github.com/jpthor/protonsync/tree/1952659). The current branch uses the [native installer](native/README.md) and [private enrollment](proton/ENROLLMENT.md). Check [current coverage](native/COVERAGE.md) before using any workflow.
 
 # Contact sync and duplicate review
 
-Save contacts in the VultiMail address book on iPhone or the DAVx⁵ account on Android. VultiMail passes phone numbers through as entered. It never infers a country or adds a dialing prefix. Previous region settings are ignored.
+Save contacts in the ProtonSync address book on iPhone or the DAVx⁵ account on Android. ProtonSync passes phone numbers through as entered. It never infers a country or adds a dialing prefix. Previous region settings are ignored.
 
 ## Review the existing address book
 
@@ -13,7 +13,7 @@ umask 077
 mkdir -p "$HOME/private"
 review="$HOME/private/contacts.review.json"
 cleanup_contacts() {
-    /opt/vultimail/venv/bin/python -I -B /opt/vultimail/vultimail_cleanup.py "$@"
+    /opt/protonsync/venv/bin/python -I -B /opt/protonsync/protonsync_cleanup.py "$@"
 }
 cleanup_contacts review "$review" --account owner@example.org
 ```
@@ -35,4 +35,4 @@ The gateway still inventories every contact ID to detect removals. If the server
 
 ## Calendar identity
 
-CalDAV learns the current identity of each alias on its first upgraded start. The owner service verifies this identity during each bound calendar call. Changing the default calendar cannot silently redirect a paired device to the replacement after that baseline. Review the profiles before running `sudo vultimail-dav --device-calendars LABEL` for each device that should receive all currently configured calendars. Other pairings keep their grants and device passwords.
+CalDAV learns the current identity of each alias on its first upgraded start. The owner service verifies this identity during each bound calendar call. Changing the default calendar cannot silently redirect a paired device to the replacement after that baseline. Review the profiles before running `sudo protonsync-dav --device-calendars LABEL` for each device that should receive all currently configured calendars. Other pairings keep their grants and device passwords.

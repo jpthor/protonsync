@@ -87,7 +87,7 @@ fn group_id(name:std.ffi.CStr) -> u32 needs {std.Unsafe,Linux} {
     g.read_at(4)
 }
 fn worker_identity() -> Option<Identity> needs {std.Unsafe,Linux} {
-    let name=c"vultimail-native-worker"
+    let name=c"protonsync-native-worker"
     let p=Linux.user(name)
     if p.is_null() {return .None}
     let ids=Identity {uid:p.read_at(4),gid:p.read_at(5)}
@@ -95,8 +95,8 @@ fn worker_identity() -> Option<Identity> needs {std.Unsafe,Linux} {
     .Some(ids)
 }
 fn allow_clients(worker_gid:u32) -> bool needs {std.Unsafe,Linux} {
-    let gid=group_id(c"vultimail-clients")
-    let path=c"/run/vultimail.sock"
+    let gid=group_id(c"protonsync-clients")
+    let path=c"/run/protonsync.sock"
     gid!=0 && gid!=worker_gid && Linux.socket_owner(path,0,gid)==0 && Linux.chmod(path,0o660)==0
 }
 
@@ -165,7 +165,7 @@ fn spawn(fd:i32,cfg:Listener) -> i32 needs {std.Unsafe,Linux,std.os.Libc} {
     if code.is_null() {return -1}
     defer Linux.release(code)
     let program=Program {count:filter.len().to_u16(),code:code.raw()}
-    let path=if cfg.mcp {c"/opt/vultimail-native/libexec/vultimail-blood"} else {c"/opt/vultimail-native/libexec/vultimail-aliases"}
+    let path=if cfg.mcp {c"/opt/protonsync-native/libexec/protonsync-blood"} else {c"/opt/protonsync-native/libexec/protonsync-aliases"}
     let argv=Args {values:[path.as_ptr(),0]}
     provide {std.mem.Arena} {
         let dir=std.ffi.CStr.from_str("CREDENTIALS_DIRECTORY=${cfg.credentials}") ?? return -1

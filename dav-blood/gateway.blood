@@ -30,14 +30,14 @@ priv fn read_record(conn: Connection, cfg: Config, card: bool, handle: str) -> O
     let item=record_item(body,card,parsed)
     item.owner_handle = handle.clone()
     if !card {
-        item.parent="/vulti/${cfg.selected}/"
+        item.parent="/protonsync/${cfg.selected}/"
         item.href="${item.parent}${digest(item.uid)}.ics"
     }
     .Some(move item)
 }
 
 priv fn record_item(body: str, card: bool,meta:Metadata) -> Item {
-    let parent = if card { "/vulti/contacts/" } else { "/vulti/default/" }
+    let parent = if card { "/protonsync/contacts/" } else { "/protonsync/default/" }
     let suffix = if card { "vcf" } else { "ics" }
     let href = "$parent${digest(meta.uid)}.$suffix"
     Item {
@@ -229,7 +229,7 @@ fn can_read(scope: str, path: str, method: str, same_binding: bool) -> bool {
 }
 
 priv fn challenge() -> str {
-    response("401 Unauthorized", "WWW-Authenticate: Basic realm=\"VultiMail\"\r\n", "", false)
+    response("401 Unauthorized", "WWW-Authenticate: Basic realm=\"ProtonSync\"\r\n", "", false)
 }
 
 fn gateway_request(mut pending:Pending,mut index: Store, request: Request, body: str) -> str needs {std.sys.Random, std.sys.Clock, std.os.Libc } {
@@ -254,7 +254,7 @@ fn gateway_request(mut pending:Pending,mut index: Store, request: Request, body:
         return challenge()
     }
     let sync=device.scope=="sync"
-    let scope=if !sync {device.scope.clone()} else if req.path.starts_with("/vulti/contacts/") {"contacts-delete"} else {"calendar-delete"}
+    let scope=if !sync {device.scope.clone()} else if req.path.starts_with("/protonsync/contacts/") {"contacts-delete"} else {"calendar-delete"}
     let event_write = scope == "calendar-write" || scope == "calendar-delete"
     req.writable = event_write || scope == "contacts-write" || scope == "contacts-delete"
     req.deletable = scope == "contacts-delete" || scope == "calendar-delete"
@@ -273,7 +273,7 @@ fn gateway_request(mut pending:Pending,mut index: Store, request: Request, body:
     }
     let alias=calendar_path_alias(req.path)
     if alias!="" && !select_calendar(mut cfg,snapshot,alias) { return error_reply("403 Forbidden") }
-    let card = req.path.starts_with("/vulti/contacts/")
+    let card = req.path.starts_with("/protonsync/contacts/")
     if card || alias!="" {
         index.tracked=if card {"contacts"} else {alias.clone()}
         let known=false
@@ -333,7 +333,7 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     let started=std.perf.now_ns()
     let deadline = started + 30000000000
     let conn = Connection { path: cfg.socket.clone(), uid: cfg.uid, key: cfg.token.clone(), deadline }
-    let parent = if card { "/vulti/contacts/" } else { "/vulti/$alias/" }
+    let parent = if card { "/protonsync/contacts/" } else { "/protonsync/$alias/" }
     let key=checkpoint_key(cfg,parent,card)
     let query=report_key(req,raw,body)
     let validation=ReportValidation {}

@@ -4,8 +4,8 @@ namespace davpilot
 // validated handles and the synthetic calendar pin is fixed here. No client
 // request can select a socket, supply credentials or reach an owner method.
 fn fixture_dir(dir: str) -> bool {
-    if !dir.starts_with("/tmp/vultidav-") || dir.len() < 20 || dir.len() > 90 { return false }
-    for c in std.bytes.of_str(dir[14..dir.len()]) {
+    if !dir.starts_with("/tmp/protonsync-dav-") || dir.len() < 26 || dir.len() > 90 { return false }
+    for c in std.bytes.of_str(dir[20..dir.len()]) {
         if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { return false }
     }
     true
@@ -129,8 +129,8 @@ fn owner_snapshot(dir: str, mut store: Store) -> bool needs { std.os.Libc } fail
 }
 
 test "owner fixture boundary does not accept general socket paths" {
-    assert fixture_dir("/tmp/vultidav-a0b1c2")
-    for dir in ["/tmp/other-abcdef", "/tmp/vultidav-abcdef/../x", "/run/vultimail", "/tmp/vultidav-aaaaaa/", "/tmp/vultidav-"] {
+    assert fixture_dir("/tmp/protonsync-dav-a0b1c2")
+    for dir in ["/tmp/other-abcdef", "/tmp/protonsync-dav-abcdef/../x", "/run/protonsync", "/tmp/protonsync-dav-aaaaaa/", "/tmp/protonsync-dav-"] {
         assert !fixture_dir(dir)
     }
 }

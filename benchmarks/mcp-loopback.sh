@@ -2,8 +2,8 @@
 # Run only on an isolated copy. The test owner must never reach a real host.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export VULTIMAIL_BLOOD_BIN=${VULTIMAIL_BLOOD_BIN:?provide the built worker}
-[[ -x $VULTIMAIL_BLOOD_BIN && $VULTIMAIL_BLOOD_BIN == /* ]]
+export PROTONSYNC_BLOOD_BIN=${PROTONSYNC_BLOOD_BIN:?provide the built worker}
+[[ -x $PROTONSYNC_BLOOD_BIN && $PROTONSYNC_BLOOD_BIN == /* ]]
 d=$(mktemp -d /tmp/vm-mixed.XXXXXXXX)
 trap 'rm -rf "$d"' EXIT
 mkdir "$d/proton"

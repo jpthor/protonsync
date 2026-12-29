@@ -123,6 +123,6 @@ fn busy_report(mut a:Account,args:std.json.DocNode) -> str needs {std.sys.Clock,
     }
     intervals.sort()
     let uid=owner_nonce() ?? return "null"
-    let text="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//VultiMail//EN\r\nBEGIN:VFREEBUSY\r\nUID:${uid[0..32]}\r\nDTSTAMP:${event_clock()}\r\nDTSTART:$start\r\nDTEND:$end\r\n${std.text.join(intervals,"")}END:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+    let text="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//ProtonSync//EN\r\nBEGIN:VFREEBUSY\r\nUID:${uid[0..32]}\r\nDTSTAMP:${event_clock()}\r\nDTSTART:$start\r\nDTEND:$end\r\n${std.text.join(intervals,"")}END:VFREEBUSY\r\nEND:VCALENDAR\r\n"
     "{\"address\":${quoted(address)},\"available\":${intervals.is_empty()},\"freebusy\":${quoted(text)}}"
 }

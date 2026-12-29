@@ -4,7 +4,7 @@ These operations are for a human login owner on the Linux host. Keep
 the owner account separate from the bot, worker and administrator. Never
 ask an agent to enter secrets, launch a sign-in or read session files.
 The commands below assume the native installation under
-`/opt/vultimail-native`. No Python interpreter is required.
+`/opt/protonsync-native`. No Python interpreter is required.
 
 The owner needs a working private GnuPG setup, the full fingerprint of
 the intended encryption key and trusted account identifiers. The login
@@ -20,9 +20,9 @@ location owned by that login. Set the profile mode to 0600.
 
 ```sh
 umask 077
-export VULTIMAIL_AUTH_DIR="$HOME/.local/share/vultimail-auth"
-install -d -m700 "$VULTIMAIL_AUTH_DIR"
-owner=/opt/vultimail-native/libexec/vultimail-auth
+export PROTONSYNC_AUTH_DIR="$HOME/.local/share/protonsync-auth"
+install -d -m700 "$PROTONSYNC_AUTH_DIR"
+owner=/opt/protonsync-native/libexec/protonsync-auth
 ```
 
 For a fresh metadata-only installation, a profile looks like this.
@@ -56,7 +56,7 @@ For a **fresh installation** run this once.
 
 Keep the old installation and encrypted state intact. Use the same owner UID.
 Ask the administrator for the redacted worker export produced by
-`/opt/vultimail-native/install --export-policy`. Receive it as a private
+`/opt/protonsync-native/install --export-policy`. Receive it as a private
 0600 file owned by the login owner. Never copy the previous protected
 session, credentials or a browser token. The owner creates a new profile
 with the prior account pins, blocked senders, folder restrictions and
@@ -253,9 +253,9 @@ ID for each alias. For contacts alone, use `"calendars": []`.
 
 ```sh
 umask 077
-export VULTIDAV_CONFIG_DIR="$HOME/.config/vultimail-dav-blood"
-install -d -m700 "$VULTIDAV_CONFIG_DIR"
-"$owner" --dav-candidate "$VULTIDAV_CONFIG_DIR" "$HOME/dav-plan.json"
+export PROTONSYNC_DAV_CONFIG_DIR="$HOME/.config/protonsync-dav-blood"
+install -d -m700 "$PROTONSYNC_DAV_CONFIG_DIR"
+"$owner" --dav-candidate "$PROTONSYNC_DAV_CONFIG_DIR" "$HOME/dav-plan.json"
 ```
 
 The owner checks its authenticated account, address, calendar inventory
@@ -273,7 +273,7 @@ and inspect a preexisting or live endpoint before retrying.
 ## Dedicated DAV-only owners for a family
 
 Use one private directory per label. For `alex`, set
-`VULTIMAIL_AUTH_DIR=$HOME/.local/share/vultimail-dav-owners/alex` and
+`PROTONSYNC_AUTH_DIR=$HOME/.local/share/protonsync-dav-owners/alex` and
 create it empty with mode 0700. Replace `--init` with
 `"$owner" --init-dav "$HOME/alex-profile.json"`. Include the fingerprint,
 account ID, address, `"contacts":true`, `"blocked_senders":[]`, optional
@@ -285,7 +285,7 @@ socket path within 100 bytes.
 Complete private login as above and generate the candidate into the
 gateway's separate mode-0700 state directory for `alex`. For the standalone
 TOML layout, match the account address, calendar titles, colors and alias
-order exactly. Start the installed user unit `vultimail-auth@alex.service`
+order exactly. Start the installed user unit `protonsync-auth@alex.service`
 and use the standalone gateway's `enroll alex` command. Repeat for each
 additional label. Never run both a shared and dedicated owner against
 the same state directory.

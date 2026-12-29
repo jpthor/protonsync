@@ -1,4 +1,4 @@
-> **Legacy reference.** These instructions describe the [previous implementation](https://github.com/jpthor/vultimail/tree/1952659). The current branch uses the [native installer](native/README.md) and [private enrollment](proton/ENROLLMENT.md). Check [current coverage](native/COVERAGE.md) before using any workflow.
+> **Legacy reference.** These instructions describe the [previous implementation](https://github.com/jpthor/protonsync/tree/1952659). The current branch uses the [native installer](native/README.md) and [private enrollment](proton/ENROLLMENT.md). Check [current coverage](native/COVERAGE.md) before using any workflow.
 
 # Android contacts to Proton
 
@@ -6,10 +6,10 @@ This is a one-time copy from an Android Contacts vCard 2.1 export into the enrol
 
 ## Upgrade
 
-1. Keep phone sync paused until the import verifies. Schedule a short connector outage. The administrator should record the existing DAV mode, origin and username before stopping a managed gateway with `sudo vultimail-dav --stop`. This removes the managed route and configuration. Device pairings persist for the same enrollment, origin, mode and username. Leave an unused gateway off.
+1. Keep phone sync paused until the import verifies. Schedule a short connector outage. The administrator should record the existing DAV mode, origin and username before stopping a managed gateway with `sudo protonsync-dav --stop`. This removes the managed route and configuration. Device pairings persist for the same enrollment, origin, mode and username. Leave an unused gateway off.
 2. Pull main with `git pull --ff-only origin main` from a clean main checkout. The administrator runs the **full** installer with the existing bot and login owner. For a delegated installation with bot `box` and owner `protonbridge`, the command is `sudo ./install-legacy.sh box --owner protonbridge`. Use the existing names and omit `--owner` for an installation without delegation. The DAV-only installer leaves the older owner service and MCP worker in place.
-3. The login owner runs `vultimail-login` privately and reuses the saved session to restart the owner service with existing grants. No agent should perform the login. Reconnect MCP clients. As the enrolled bot, follow the [connector check](CONNECTOR.md#check-and-connect-the-bot) before import. Stop on failure and refer the owner to [ProtonLite setup](PROTONLITE.md).
-4. The commands below use the previously provisioned managed DAV environment at `/opt/vultimail/dav-venv`. If it is absent, the bot can run `bash deploy/install-dav.sh` in the checkout and use `base="$HOME/.local/share/vultimail-dav"` and `python="$base/venv/bin/python"` instead. This separate virtual environment does not start a gateway.
+3. The login owner runs `protonsync-login` privately and reuses the saved session to restart the owner service with existing grants. No agent should perform the login. Reconnect MCP clients. As the enrolled bot, follow the [connector check](CONNECTOR.md#check-and-connect-the-bot) before import. Stop on failure and refer the owner to [ProtonLite setup](PROTONLITE.md).
+4. The commands below use the previously provisioned managed DAV environment at `/opt/protonsync/dav-venv`. If it is absent, the bot can run `bash deploy/install-dav.sh` in the checkout and use `base="$HOME/.local/share/protonsync-dav"` and `python="$base/venv/bin/python"` instead. This separate virtual environment does not start a gateway.
 
 ## Import as the enrolled bot
 
@@ -18,14 +18,14 @@ Have the owner transfer the VCF privately to a directory accessible only to the 
 Set these values for your source file and approved account in the same shell. The importer checks that the address is active on the connected Proton account. An active alias works even if it cannot send. Leave the sender allowlist unchanged. A DAV login label alone does not identify the destination.
 
 ```bash
-base=/opt/vultimail
+base=/opt/protonsync
 python="$base/dav-venv/bin/python"
 file="$HOME/private/contacts.vcf"
 address='user@example.org'
 count=100
 checksum='replace-with-the-owner-supplied-sha256'
 import_android_contacts() {
-    "$python" -I -B "$base/vultimail_import.py" "$file" \
+    "$python" -I -B "$base/protonsync_import.py" "$file" \
         --account "$address" --expected "$count" --sha256 "$checksum" "$@"
 }
 ```

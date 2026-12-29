@@ -9,7 +9,7 @@ pub fn main() -> u8 needs {std.sys.Env,std.os.Libc,std.sys.Process,std.sys.Stdio
             if args[0]=="import" {return import_main(sub)}
             if args[0]=="backup" {return backup_main(sub)}
         }
-        std.sys.Stdio.eprintln("Usage: vultimail-tools import|backup ...")
+        std.sys.Stdio.eprintln("Usage: protonsync-tools import|backup ...")
         2
     }
 }

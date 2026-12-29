@@ -19,9 +19,9 @@ priv fn transfer_paths(source:str,destination:str) -> bool {
 priv fn recovery_allowed(op:str,path:str,dest:str) -> bool {
     if !drive_path(path) || path=="" {return false}
     let first=filter_fold(path.split("/")[0])
-    let recovery=filter_fold("VultiMail Recovery")
-    if op=="trash_drive_item" {return first!=recovery && first!=filter_fold("VultiMail Versions")}
-    op=="restore_drive_item" && transfer_paths(path,dest) && path.starts_with("VultiMail Recovery/") &&
+    let recovery=filter_fold("ProtonSync Recovery")
+    if op=="trash_drive_item" {return first!=recovery && first!=filter_fold("ProtonSync Versions")}
+    op=="restore_drive_item" && transfer_paths(path,dest) && path.starts_with("ProtonSync Recovery/") &&
         filter_fold(dest.split("/")[0])!=recovery
 }
 
@@ -102,8 +102,8 @@ fn drive_replace(mut a:Account,path:str,tag:str,encoded:str,mime:str) -> str nee
     let nonce=owner_nonce() ?? return "null"
     let stamp=mail_now_ms()/1000
     if stamp==0 {return "null"}
-    let previous="VultiMail Versions/${version_prefix(path)}$stamp-${nonce[0..16]}"
-    if support_folder(mut a,"VultiMail Versions",true)!=.Some(true) {return "null"}
+    let previous="ProtonSync Versions/${version_prefix(path)}$stamp-${nonce[0..16]}"
+    if support_folder(mut a,"ProtonSync Versions",true)!=.Some(true) {return "null"}
     if !transfer_link(mut a,path,previous,tag,false) {return "null"}
     // The source link is retained even if installing the replacement fails.
     if drive_store_file(mut a,path,encoded,mime)!=r#"{"created":true}"# {return "null"}
@@ -157,7 +157,7 @@ priv fn recovery_page(mut a:Account,args:std.json.DocNode) -> str needs { Vault,
     let limit=unsigned_arg(args,"limit",50)
     let offset=unsigned_arg(args,"offset",0)
     if offset>100000 || limit<1 || limit>50 {return "null"}
-    let name="VultiMail Recovery"
+    let name="ProtonSync Recovery"
     let .Some(found)=support_folder(mut a,name,false) else {return "null"}
     if !found {return r#"{"items":[],"more":false}"#}
     let .Some(folder)=drive_folder(mut a,name) else {return "null"}
@@ -237,8 +237,8 @@ fn drive_manage_tree(mut a:Account,op:str,args:std.json.DocNode) -> str needs { 
         if op=="trash_drive_item" {
             if !owner_fields(args,["path","etag","directory"]) || reviewed_link(mut a,path,tag,directory).is_none() {return "null"}
             let suffix=owner_nonce() ?? return "null"
-            destination="VultiMail Recovery/${suffix[0..24]}-$name"
-            if !drive_path(destination) || support_folder(mut a,"VultiMail Recovery",true)!=.Some(true) {return "null"}
+            destination="ProtonSync Recovery/${suffix[0..24]}-$name"
+            if !drive_path(destination) || support_folder(mut a,"ProtonSync Recovery",true)!=.Some(true) {return "null"}
         } else if !owner_fields(args,["path","etag","destination","directory"]) {return "null"}
     } else {
         if !owner_fields(args,["path","etag","destination"]) {return "null"}
@@ -256,8 +256,8 @@ test "Drive transfers reject descendants and recovery stays inside its namespace
     assert !transfer_paths(path,"$path/child")
     assert !transfer_paths(path,"../$path")
     assert transfer_paths(path,"new/$path")
-    assert !recovery_allowed("trash_drive_item","VultiMail Versions/$path","")
+    assert !recovery_allowed("trash_drive_item","ProtonSync Versions/$path","")
     assert !recovery_allowed("restore_drive_item",path,"new/$path")
-    assert !recovery_allowed("restore_drive_item","VultiMail Recovery/$path","VultiMail Recovery/other")
-    assert recovery_allowed("restore_drive_item","VultiMail Recovery/$path","new/$path")
+    assert !recovery_allowed("restore_drive_item","ProtonSync Recovery/$path","ProtonSync Recovery/other")
+    assert recovery_allowed("restore_drive_item","ProtonSync Recovery/$path","new/$path")
 }

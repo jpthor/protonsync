@@ -26,11 +26,11 @@ import (
 // mutation payloads back as provider records. Never inherit a real service
 // environment or let the HTTP client follow redirects or proxy settings.
 func TestCalendarOverride(t *testing.T) {
-	mock, dav := os.Getenv("VULTIMAIL_AUTH_MOCK_BIN"), os.Getenv("VULTIDAV_BLOOD_BIN")
+	mock, dav := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN"), os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
 	if mock == "" && dav == "" {
 		t.Skip("requires mock owner and Blood DAV binaries")
 	}
-	if os.Geteuid() == 0 || filepath.Base(mock) != "vultimail-auth-mock" {
+	if os.Geteuid() == 0 || filepath.Base(mock) != "protonsync-auth-mock" {
 		t.Fatal("requires unprivileged mock-linked owner")
 	}
 	for _, path := range []string{mock, dav} {
@@ -61,7 +61,7 @@ func TestCalendarOverride(t *testing.T) {
 		{"Response": record{"Code": 1000, "Event": record{"ID": "detached-one"}}},
 	}})
 	socket := filepath.Join(dir, "socket")
-	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("vulti:"+rand.Text()+rand.Text()))
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("protonsync:"+rand.Text()+rand.Text()))
 	save("config", record{"socket": socket, "uid": os.Getuid(), "token": token, "address": address,
 		"account_identity": digest(`["account","fixture-owner"]`), "calendar_identity": digest(`["calendar","fixture-owner","fixture-calendar"]`),
 		"start": "20261224T000000Z", "end": "20261225T000000Z", "devices": []record{{"authorization_sha256": digest(auth), "scope": "calendar-delete"}}})
@@ -78,7 +78,7 @@ func TestCalendarOverride(t *testing.T) {
 		t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
 		return out
 	}
-	launch(mock, "VULTIMAIL_AUTH_DIR="+dir, "VULTIMAIL_MOCK_DIR="+dir, "VM_EVENT_CAPTURE=1")
+	launch(mock, "PROTONSYNC_AUTH_DIR="+dir, "PROTONSYNC_MOCK_DIR="+dir, "VM_EVENT_CAPTURE=1")
 	deadline := time.Now().Add(8 * time.Second)
 	for {
 		if info, err := os.Lstat(socket); err == nil && info.Mode()&os.ModeSocket != 0 {
@@ -89,10 +89,10 @@ func TestCalendarOverride(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	out := launch(dav, "VULTIDAV_CONFIG_DIR="+dir)
+	out := launch(dav, "PROTONSYNC_DAV_CONFIG_DIR="+dir)
 	line := fixture[string](t)(bufio.NewReader(out).ReadString('\n'))
 	port := fixture[uint64](t)(strconv.ParseUint(strings.TrimSpace(line), 10, 16))
-	url := fmt.Sprintf("http://127.0.0.1:%d/vulti/default/%s.ics", port, digest("e1"))
+	url := fmt.Sprintf("http://127.0.0.1:%d/protonsync/default/%s.ics", port, digest("e1"))
 	client := &http.Client{Timeout: 8 * time.Second, Transport: &http.Transport{DisableCompression: true, DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	request := func(body, tag string, want int) (string, string) {
 		t.Helper()

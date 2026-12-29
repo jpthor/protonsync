@@ -5,7 +5,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 cp *.blood package.lock "$stage/"
 for file in ../../blood/{scope,policy,catalog}.blood; do
-    sed "1s/namespace vultimail/namespace vminstall/" "$file" > "$stage/$(basename "$file")"
+    sed "1s/namespace protonsync/namespace vminstall/" "$file" > "$stage/$(basename "$file")"
 done
 cd "$stage"
 export BLOOD_CPU=generic

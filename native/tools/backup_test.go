@@ -131,8 +131,8 @@ func TestMain(m *testing.M) {
 }
 
 func TestBackupWorkflow(t *testing.T) {
-	bin := os.Getenv("VULTIMAIL_TOOLS_MOCK_BIN")
-	if !filepath.IsAbs(bin) || filepath.Base(bin) != "vultimail-tools-mock" {
+	bin := os.Getenv("PROTONSYNC_TOOLS_MOCK_BIN")
+	if !filepath.IsAbs(bin) || filepath.Base(bin) != "protonsync-tools-mock" {
 		t.Fatal("expected isolated mock binary")
 	}
 	check := func(err error) {
@@ -157,7 +157,7 @@ func TestBackupWorkflow(t *testing.T) {
 		defer cancel()
 		proc := exec.CommandContext(ctx, bin, append([]string{"backup"}, append(strings.Fields(cmd), opts...)...)...)
 		proc.Dir = base
-		proc.Env = []string{"VULTIMAIL_TOOLS_RELAY=" + relay}
+		proc.Env = []string{"PROTONSYNC_TOOLS_RELAY=" + relay}
 		out, err := proc.CombinedOutput()
 		if (err == nil) != success || ctx.Err() != nil || bytes.Contains(out, []byte("Private fixture")) {
 			t.Fatalf("unexpected %s %v %s", cmd, err, out)
@@ -186,7 +186,7 @@ func TestBackupWorkflow(t *testing.T) {
 		t.Fatal("wrong extraction")
 	}
 	run(false, "extract snap --key key --directory out")
-	magic := []byte("VultiMail backup 1\n")
+	magic := []byte("ProtonSync backup 1\n")
 	v := read("snap")
 	block, e := aes.NewCipher(read("key"))
 	check(e)

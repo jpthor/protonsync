@@ -84,7 +84,7 @@ priv fn copy_page(a:Account,parent:DriveNode,rows:Vec<DriveRow>,args:std.json.Do
         if items.len()>=limit {more=true;break}
         let id=copy_token(a,parent,row,alias)
         if id=="" {return "null"}
-        let key=if alias=="" {"\"path\":${quoted(drive_join("VultiMail Versions",row.name))},\"collection\":${row.directory}"} else {"\"name\":${quoted(row.name)}"}
+        let key=if alias=="" {"\"path\":${quoted(drive_join("ProtonSync Versions",row.name))},\"collection\":${row.directory}"} else {"\"name\":${quoted(row.name)}"}
         items.push("{$key,\"etag\":\"$id\"}")
     }
     "{\"items\":[${std.text.join(items,",")}],\"more\":$more}"
@@ -171,7 +171,7 @@ fn version_prefix(path:str) -> str {
 }
 
 fn drive_versions(mut a:Account,op:str,args:std.json.DocNode) -> str needs {std.sys.Clock, Vault, ProtonCurl, std.sys.Random } {
-    let versions="VultiMail Versions"
+    let versions="ProtonSync Versions"
     let tag=provider_string(args,"etag")
     if op=="restore_file_version" {
         if !owner_fields(args,["snapshot","destination","etag"]) {return "null"}
@@ -213,7 +213,7 @@ fn drive_versions(mut a:Account,op:str,args:std.json.DocNode) -> str needs {std.
     if stamp==0 {return "null"}
     let name="$prefix$stamp-${nonce[0..16]}"
     if !found {
-        let create=obj(r#"{"name":"VultiMail Versions"}"#)
+        let create=obj(r#"{"name":"ProtonSync Versions"}"#)
         if drive_change(mut a,"create_folder",create.root())!=r#"{"created":true}"# {return "null"}
     }
     let .Some(node)=drive_folder(mut a,versions) else {return "null"}

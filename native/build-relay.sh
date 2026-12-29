@@ -13,6 +13,6 @@ blood test --asan
 blood test --release
 blood build --release -o "$out"
 cp package.blood package.lock "$stage/"
-sed "s|/run/vultimail.sock|$stage/socket|" main.blood > "$stage/main.blood"
+sed "s|/run/protonsync.sock|$stage/socket|" main.blood > "$stage/main.blood"
 (cd "$stage" && blood pkg fetch && blood build --release -o test-relay)
 RELAY_TEST_DIR="$stage" go test -count=1 relay_test.go

@@ -1,4 +1,4 @@
-namespace vultimail
+namespace protonsync
 
 @derive(Copy, Eq, Hash)
 struct AliasFlags { write: bool = false, forwarding: bool = false, delete: bool = false }

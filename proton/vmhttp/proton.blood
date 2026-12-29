@@ -37,7 +37,7 @@ pub fn proton_https(uid:[u8],token:[u8],route:[u8],body:[u8],proof:[u8],mut out:
     if verb=="" {return 0}
     let headers=std.bytes.Bytes.with_capacity(18432)
     defer {clear_bytes(mut headers)}
-    headers.push_str("Accept: application/vnd.protonmail.v1+json\r\nContent-Type: application/json\r\nx-pm-appversion: Other\r\nUser-Agent: VultiMail/0.1\r\n")
+    headers.push_str("Accept: application/vnd.protonmail.v1+json\r\nContent-Type: application/json\r\nx-pm-appversion: Other\r\nUser-Agent: ProtonSync/0.1\r\n")
     if uid.len()!=0 {
         headers.push_str("x-pm-uid: ")
         headers.push_bytes(uid)

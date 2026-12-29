@@ -1,9 +1,9 @@
-# VultiMail
+# ProtonSync
 
 [![Written in Blood 0.0.22](https://img.shields.io/badge/written%20in-Blood%200.0.22-dc1f3a?style=flat-square)](https://blood-lang.org)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](LICENSE)
 
-VultiMail connects a local MCP client to Proton Mail, Calendar, Contacts
+ProtonSync connects a local MCP client to Proton Mail, Calendar, Contacts
 and Drive. A separate service handles SimpleLogin. The native Linux
 distribution includes the Blood worker, owner, DAV gateway and installer.
 Blood also implements the MCP relay, import and backup tools, container
@@ -41,12 +41,12 @@ from HEAD. The [CI workflow](.github/workflows/blood.yml) builds and tests
 the archive on Linux ARM64 and x86-64. Never run installation tests on a
 host containing real accounts.
 
-The [legacy reference](https://github.com/jpthor/vultimail/tree/1952659)
+The [legacy reference](https://github.com/jpthor/protonsync/tree/1952659)
 preserves the previous Python application and comparison harness. This
 branch includes a [native DAV gateway](dav-blood/README.md) with standalone
 TOML configuration, browser approval and device pairing. The old installers,
 Python maintenance tools and separate web application remain in the reference.
-The [archived benchmark harness](https://github.com/jpthor/vultimail/blob/241f1c5/benchmarks/audit-linux.sh)
+The [archived benchmark harness](https://github.com/jpthor/protonsync/blob/241f1c5/benchmarks/audit-linux.sh)
 is available for reproducing historical comparisons. Current CI uses native builds only.
 
 ## Optional custom domain
@@ -83,9 +83,9 @@ Domain ownership lets you move future delivery between providers. It cannot rest
 
 ## Licence
 
-VultiMail uses [Apache-2.0](LICENSE) except where a separate licence applies.
+ProtonSync uses [Apache-2.0](LICENSE) except where a separate licence applies.
 
 - [ProtonLite and the Proton adapter](proton/LICENSE) use the MIT licence.
 - The [web enrollment client and Grok helper](native/portal/LICENSE) use GPL-3.0-only.
 
-See [NOTICE](NOTICE) for attribution and third-party licences. VultiMail is independent of Proton AG.
+See [NOTICE](NOTICE) for attribution and third-party licences. ProtonSync is independent of Proton AG.

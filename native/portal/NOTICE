@@ -1,4 +1,4 @@
-The VultiMail web enrollment client and Grok helper use GPL-3.0-only.
+The ProtonSync web enrollment client and Grok helper use GPL-3.0-only.
 The browser client uses @protontech/crypto from Proton AG under GPL-3.0 and its
 dependencies. See native/portal/LICENSE (licenses/Portal-GPL-3 in the Linux suite)
 and the native/portal directory in the suite-source archive for the source,

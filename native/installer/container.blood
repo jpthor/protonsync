@@ -37,19 +37,19 @@ fn absent(path:str) -> bool needs {std.os.Libc,std.sys.Process} fails {std.os.Er
 }
 
 fn deploy_container(bot:str,uid:str) -> bool needs {std.os.Libc,std.sys.Process,std.sys.Stdio} fails {std.os.Errno} {
-    let base="/opt/vultimail-native"
-    let config="/etc/vultimail-native"
-    let relay="/usr/local/bin/vultimail-mcp"
-    let account="vultimail-native-worker"
+    let base="/opt/protonsync-native"
+    let config="/etc/protonsync-native"
+    let relay="/usr/local/bin/protonsync-mcp"
+    let account="protonsync-native-worker"
     if !legacy_host(bot,uid,true)? || !absent(base)? || !absent(config)? ||
        !trusted_release_dir("/usr/local/bin",false)? ||
        output(["/usr/bin/getent","passwd",account.clone()]).is_some() ||
        output(["/usr/bin/getent","group",account.clone()]).is_some() {return false}
     if legacy_scope()?.sl_token!="" {
-        let st=std.os.lstat("/var/lib/vultimail-simplelogin")?
+        let st=std.os.lstat("/var/lib/protonsync-simplelogin")?
         if std.sys.stat_mode(st)!=0o040711 || std.json.encode(std.sys.stat_uid(st))!=uid {return false}
     }
-    for path in ["/usr/bin/gpg","/usr/share/zoneinfo/UTC","/usr/sbin/useradd","/usr/sbin/nologin","libexec/vultimail-container"] {
+    for path in ["/usr/bin/gpg","/usr/share/zoneinfo/UTC","/usr/sbin/useradd","/usr/sbin/nologin","libexec/protonsync-container"] {
         if !std.os.exists(path)? {return false}
     }
     // Never stop the Python stack, traverse the owner's home or replace
@@ -60,17 +60,17 @@ fn deploy_container(bot:str,uid:str) -> bool needs {std.os.Libc,std.sys.Process,
        !run(["/usr/bin/cp","-R","licenses/.","$base/licenses/"]) ||
        !release_copy("install","$base/install","755") ||
        !release_copy(relay,"$base/relays/legacy","755") || !python_relay("$base/relays/legacy") ||
-       !release_copy("vultimail-mcp","$base/relays/native","755") ||
-       !matches_release("vultimail-mcp","$base/relays/native") {return false}
+       !release_copy("protonsync-mcp","$base/relays/native","755") ||
+       !matches_release("protonsync-mcp","$base/relays/native") {return false}
     let digest=output(["/usr/bin/sha256sum","$base/relays/native"]) ?? return false
     if !create_private("$base/relays/native.sha256",digest)? {return false}
-    for bin in ["vultimail-blood","vultimail-auth","vultimail-aliases","vultimail-dav-blood","vultimail-tools","vultimail-container"] {
+    for bin in ["protonsync-blood","protonsync-auth","protonsync-aliases","protonsync-dav-blood","protonsync-tools","protonsync-container"] {
         if !release_copy("libexec/$bin","$base/libexec/$bin","755") {return false}
     }
     if !run(["/usr/sbin/useradd","--system","--user-group","--no-create-home","--home-dir","/nonexistent","--shell","/usr/sbin/nologin",account.clone()]) {return false}
     let worker=output(["/usr/bin/id","-u",account.clone()]) ?? return false
     if !release_owner(worker) || worker==uid || !create_private("$base/container","$worker $uid")? ||
-       !create_private("$base/installation","$uid vultimail-native")? {return false}
+       !create_private("$base/installation","$uid protonsync-native")? {return false}
     std.sys.Stdio.eprintln("Installed container services with worker_uid=$worker. Existing relay and services are unchanged. Complete private enrollment and policy checks before switching.")
     true
 }
@@ -79,9 +79,9 @@ fn deploy_container(bot:str,uid:str) -> bool needs {std.os.Libc,std.sys.Process,
 // first. Do not unlink a socket owned by another process. The reverse path
 // remains available even if native credentials are absent or unreadable.
 fn container_action(op:str) -> bool needs {std.os.Libc,std.sys.Process,std.sys.Stdio} fails {std.os.Errno} {
-    let base="/opt/vultimail-native"
-    let config="/etc/vultimail-native"
-    let relay="/usr/local/bin/vultimail-mcp"
+    let base="/opt/protonsync-native"
+    let config="/etc/protonsync-native"
+    let relay="/usr/local/bin/protonsync-mcp"
     let old="$base/relays/legacy"
     let native="$base/relays/native"
     if !trusted_release_dir(base,false)? || !trusted_release_dir("$base/relays",true)? ||
@@ -91,7 +91,7 @@ fn container_action(op:str) -> bool needs {std.os.Libc,std.sys.Process,std.sys.S
     std.os.flock(lock,.ExclusiveNonBlocking)?
     let saved=root_file("$base/container")?.split(" ")
     if saved.len()!=2 || !release_owner(saved[0]) || !release_owner(saved[1]) ||
-       root_file("$base/installation")?!="${saved[1]} vultimail-native" ||
+       root_file("$base/installation")?!="${saved[1]} protonsync-native" ||
        !release_file(old,"755")? || !python_relay(old) ||
        !release_file(relay,"755")? {return false}
     let rollback=op=="--restore-container"
@@ -106,7 +106,7 @@ fn container_action(op:str) -> bool needs {std.os.Libc,std.sys.Process,std.sys.S
         if !release_file(native,"755")? {return false}
         let staged=output(["/usr/bin/sha256sum",native.clone()]) ?? return false
         if staged!=digest {return false}
-        let worker=output(["/usr/bin/id","-u","vultimail-native-worker"]) ?? return false
+        let worker=output(["/usr/bin/id","-u","protonsync-native-worker"]) ?? return false
         let legacy=legacy_scope()?
         let data=root_file("$config/config.json")?
         let deployed=parse_scope(data)
@@ -118,13 +118,13 @@ fn container_action(op:str) -> bool needs {std.os.Libc,std.sys.Process,std.sys.S
         }
         if op!="--switch-container" || !absent("$config/config.json.previous")? || !absent("$config/config.json.proposed")? {return false}
     }
-    if !absent("/run/vultimail.sock")? {return false}
+    if !absent("/run/protonsync.sock")? {return false}
     let to=if rollback {old.clone()} else {native.clone()}
     if !rollback && !matches_release(relay,old) {return false}
     let tmp=output(["/usr/bin/mktemp","$relay.container-XXXXXXXXXX"]) ?? return false
     if !release_copy(to,tmp,"755") || !matches_release(to,tmp) ||
        output(["/usr/bin/sha256sum",relay.clone()])!=.Some(before.clone()) ||
-       !absent("/run/vultimail.sock")? {
+       !absent("/run/protonsync.sock")? {
         std.os.unlink(tmp)?
         return false
     }

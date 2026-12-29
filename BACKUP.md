@@ -1,4 +1,4 @@
-> **Legacy reference.** These instructions describe the [previous implementation](https://github.com/jpthor/vultimail/tree/1952659). The current branch uses the [native installer](native/README.md) and [private enrollment](proton/ENROLLMENT.md). Check [current coverage](native/COVERAGE.md) before using any workflow.
+> **Legacy reference.** These instructions describe the [previous implementation](https://github.com/jpthor/protonsync/tree/1952659). The current branch uses the [native installer](native/README.md) and [private enrollment](proton/ENROLLMENT.md). Check [current coverage](native/COVERAGE.md) before using any workflow.
 
 # Encrypted contacts and calendar snapshots
 
@@ -16,10 +16,10 @@ Set the paths for your account and private storage. Keep the key on separate pro
 umask 077
 mkdir -p "$HOME/private/snapshots" "$HOME/private/keys"
 key="$HOME/private/keys/contacts-calendar.key"
-vultimail_backup() {
-  /opt/vultimail/venv/bin/python -I -B /opt/vultimail/vultimail_backup.py "$@"
+protonsync_backup() {
+  /opt/protonsync/venv/bin/python -I -B /opt/protonsync/protonsync_backup.py "$@"
 }
-vultimail_backup keygen "$key"
+protonsync_backup keygen "$key"
 ```
 
 The last command creates a new 256-bit AES key. Run it once. Existing key and archive paths are never overwritten. Key and archive files must belong to the current user and have no group or public permissions. Use trusted directories. Do not send the key or plaintext records to a bot or commit them to source control.
@@ -30,10 +30,10 @@ Finish edits and pause competing syncs. Verify active aliases with MCP `list_cal
 
 ```bash
 file="$HOME/private/snapshots/$(date -u +%Y%m%dT%H%M%SZ).vmb"
-vultimail_backup create "$file" --key "$key" \
+protonsync_backup create "$file" --key "$key" \
   --contacts --account owner@example.org \
   --calendar default --calendar calendar-2
-vultimail_backup inspect "$file" --key "$key"
+protonsync_backup inspect "$file" --key "$key"
 ```
 
 Check the reported dates and counts. Calendar coverage defaults to 90 days before today through the start of the day 365 days ahead, in UTC. To choose a different interval, add both `--start 2025-01-01 --end 2028-01-01`. The end date is exclusive. Events are collected from the provider's listings in windows of up to 31 days. Recurrences with the same record handle are archived once. Phone-only contacts are included even when the email export omits them.
@@ -45,14 +45,14 @@ A snapshot is an application-level export, bounded by the reported start and fin
 Choose a known-good archive. These two commands are offline. Extraction writes **plaintext** files into a new private directory using numeric IDs and collection names. Protect the directory and treat its contents as untrusted data.
 
 ```bash
-vultimail_backup inspect "$file" --key "$key"
-vultimail_backup extract "$file" --key "$key" --directory "$HOME/private/review"
+protonsync_backup inspect "$file" --key "$key"
+protonsync_backup extract "$file" --key "$key" --directory "$HOME/private/review"
 ```
 
 Pause writers. Recheck the account, destination calendars and their current sharing audiences. Preview only the collections you want to restore.
 
 ```bash
-vultimail_backup restore "$file" --key "$key" \
+protonsync_backup restore "$file" --key "$key" \
   --contacts --account owner@example.org --calendar default
 ```
 

@@ -31,7 +31,7 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
     finish_mock(NULL,0);
     if (slots != 2 || (hv_len && !EQ(hv,hv_len,"synthetic-verification"))) return 0;
     const char *file = NULL;
-    const char *dir = getenv("VULTIMAIL_MOCK_DIR");
+    const char *dir = getenv("PROTONSYNC_MOCK_DIR");
     if (!dir || !*dir || !capacity) return 0;
     if (EQ(route, len, "/auth/v4/info") || EQ(route, len, "/auth/v4")) {
         if (uid_len || token_len || !body_len) return 0;

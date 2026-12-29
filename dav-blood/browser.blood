@@ -11,7 +11,7 @@ fn browser_origins(dir:str) -> Option<BrowserOrigins> needs {std.os.Libc} {
     let origins=std.json.decode<BrowserOrigins>(raw) ?? return .None
     if origins.auth==origins.dav {return .None}
     for url in [origins.auth.clone(),origins.dav.clone()] {
-        if url!=std.text.ascii_lower_str(url) || !valid_pairing(Pairing {origin:url.clone(),username:"vulti",expires:1,ticket_sha256:digest("setup")}) {return .None}
+        if url!=std.text.ascii_lower_str(url) || !valid_pairing(Pairing {origin:url.clone(),username:"protonsync",expires:1,ticket_sha256:digest("setup")}) {return .None}
     }
     .Some(move origins)
 }
@@ -78,9 +78,9 @@ priv fn setup_html(value:str) -> str {
 
 priv fn setup_page(title:str,content:str,clear:bool) -> str {
     let headers="Content-Type: text/html; charset=utf-8\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'\r\n"
-    if clear {headers.push("Set-Cookie: __Host-vultidav=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict\r\n")}
+    if clear {headers.push("Set-Cookie: __Host-protonsync=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict\r\n")}
     let style=r#"body{font:17px/1.55 system-ui;background:#eef3f6;color:#173541;padding:2rem 1rem}main{max-width:30rem;margin:auto;padding:2rem;background:white;border-radius:1rem}strong{color:#146a73}h1{line-height:1.15}a{color:#116274}label,img{display:block;margin:1rem 0}button,input[type=text]{font:inherit;padding:.6rem;border-radius:.5rem}button{border:none;background:#115961;color:white;padding:.7rem 1.3rem}code{overflow-wrap:anywhere;padding:.8rem;display:block;background:#eff7f6}img{max-width:100%}"#
-    let page="<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>$title · VultiDAV</title><style>$style</style><main><strong>VultiDAV</strong><h1>$title</h1>$content<p>Use a private browser on a device you trust.</p></main></html>"
+    let page="<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>$title · ProtonSync</title><style>$style</style><main><strong>ProtonSync</strong><h1>$title</h1>$content<p>Use a private browser on a device you trust.</p></main></html>"
     response("200 OK",headers,page,false)
 }
 
@@ -88,7 +88,7 @@ fn setup_token(cookie:str) -> str {
     let token=""
     for field in cookie.split(";") {
         let pair=std.text.splitn(field.trim(),"=",2)
-        if pair.len()!=2 || pair[0]!="__Host-vultidav" {continue}
+        if pair.len()!=2 || pair[0]!="__Host-protonsync" {continue}
         if token!="" || pair[1].len()!=43 {return ""}
         for b in std.bytes.of_str(pair[1]) {
             if !std.text.is_ascii_alnum(b) && b!='_' && b!='-' {return ""}
@@ -156,8 +156,9 @@ priv fn setup_device(dir:str,code:str,body:str,origins:BrowserOrigins) -> str ne
         if profile.is_empty() {return denied}
         let .Some(creds)=profile.root().get("basicAuth") else {return denied}
         let password=field(creds,"password")
-        if password.len()!=43 {return denied}
-        text.push("<p>Add the CardDAV or CalDAV account in Settings.</p><p>Server ${origins.dav}</p><p>Username vulti</p><p>Password</p><code>${setup_html(password)}</code>")
+        let username=field(creds,"username")
+        if password.len()!=43 || username=="" {return denied}
+        text.push("<p>Add the CardDAV or CalDAV account in Settings.</p><p>Server ${origins.dav}</p><p>Username $username</p><p>Password</p><code>${setup_html(password)}</code>")
     }
     setup_page("Connect your phone",text,true)
 }
@@ -173,7 +174,7 @@ fn browser_route(mut setup:SetupBudget,dir:str,req:Request,body:str) -> Option<s
     let denied=error_reply("403 Forbidden")
     if req.method=="GET" && req.path=="/" {
         let content=r#"<p>Ask the account owner to approve this device. Never enter a Proton password here.</p><form method=post action="/begin"><button>Start setup</button></form>"#
-        if origins.agents {content.push(r#"<hr><p>Invited to VultiMail?</p><a href="/agents">Connect your agent</a>"#)}
+        if origins.agents {content.push(r#"<hr><p>Invited to ProtonSync?</p><a href="/agents">Connect your agent</a>"#)}
         return .Some(setup_page("Connect a phone",content,false))
     }
     if req.method=="POST" {
@@ -181,7 +182,7 @@ fn browser_route(mut setup:SetupBudget,dir:str,req:Request,body:str) -> Option<s
         if req.path=="/begin" {
             let bytes=std.sys.Random.bytes(32) ?? return .Some(move denied)
             let token=std.enc.base64_str(bytes.view_of(),.Standard).replace("+","-").replace("/","_").replace("=","")
-            return .Some(response("303 See Other","Location: /setup\r\nSet-Cookie: __Host-vultidav=$token; Path=/; Max-Age=900; Secure; HttpOnly; SameSite=Strict\r\n","",false))
+            return .Some(response("303 See Other","Location: /setup\r\nSet-Cookie: __Host-protonsync=$token; Path=/; Max-Age=900; Secure; HttpOnly; SameSite=Strict\r\n","",false))
         }
         if req.path!="/device" {return .Some(error_reply("404 Not Found"))}
     } else if req.method!="GET" || req.path!="/setup" {return .Some(error_reply("404 Not Found"))}
@@ -211,7 +212,7 @@ fn browser_route(mut setup:SetupBudget,dir:str,req:Request,body:str) -> Option<s
 test "browser approvals require one private cookie and one exact phone form" (seed:u64) {
     let token=std.text.repeat("a",43)
     let label="phone-${seed%1000}"
-    let cookie="__Host-vultidav=$token"
+    let cookie="__Host-protonsync=$token"
     assert setup_token("unrelated=x; $cookie")==token
     assert setup_token("$cookie; $cookie")==""
     assert setup_token("$cookie/")==""
@@ -241,7 +242,7 @@ test "setup budget excludes unrelated paths and renews after one minute" {
     let budget=SetupBudget {}
     for i in 0..60 {
         assert setup_available(mut budget,"/begin",1000+i)
-        assert setup_available(mut budget,"/vulti/",1000+i)
+        assert setup_available(mut budget,"/protonsync/",1000+i)
     }
     assert !setup_available(mut budget,"/device",60000000999)
     assert setup_available(mut budget,"/setup",60000001000)

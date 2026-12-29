@@ -1,4 +1,4 @@
-namespace vultimail
+namespace protonsync
 
 // The tool name has passed discovery and schema validation before routing.
 // Private adapter operations can only be constructed here.

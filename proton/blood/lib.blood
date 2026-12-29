@@ -1,7 +1,7 @@
 namespace proton
 
 // Length-delimited UTF-8 in caller-owned memory. No references survive an invocation.
-@export("vultimail_proton_call")
+@export("protonsync_proton_call")
 pub fn invoke(request: [u8], mut output: [u8]) -> u64 {
     if request.len == 0 || request.len > 8388608 { return 0 }
     let opts = std.json.ParseOptions { surrogates: .Reject }

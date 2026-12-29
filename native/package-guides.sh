@@ -9,8 +9,8 @@ install -m644 dav-blood/deploy/Caddyfile "$root/"
 for file in CONNECTOR.md mcp.example.json native/{README,COVERAGE,AUDIT,UPGRADE,RECOVERY,IMPORT,CONTAINER,REMOTE}.md \
     proton/{AUTHENTICATED,ENROLLMENT,README}.md proton/aliases/README.md \
     proton/transport/{README,CALENDAR,DRIVE,FAMILY,OUTGOING}.md \
-    dav-blood/README.md dav-blood/deploy/{Caddyfile,example.toml,vultimail-dav-blood.service} \
-    proton/deploy/vultimail-auth.service; do
+    dav-blood/README.md dav-blood/deploy/{Caddyfile,example.toml,protonsync-dav-blood.service} \
+    proton/deploy/protonsync-auth.service; do
     mkdir -p "$root/$(dirname "$file")"
     install -m644 "$file" "$root/$file"
 done

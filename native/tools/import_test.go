@@ -22,7 +22,7 @@ type obj = map[string]any
 // Independent UUIDv5 reference reproducing Android identifiers from 1952659.
 func importUID(properties string, ordinal int) string {
 	ns := []byte{0x6b, 0xa7, 0xb8, 0x11, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8}
-	id := sha1.Sum(append(ns, fmt.Sprintf("vultimail:android:%x:%d", sha256.Sum256([]byte(properties)), ordinal)...))
+	id := sha1.Sum(append(ns, fmt.Sprintf("protonsync:android:%x:%d", sha256.Sum256([]byte(properties)), ordinal)...))
 	id[6] = id[6]&15 | 80
 	id[8] = id[8]&63 | 128
 	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:16])
@@ -215,11 +215,11 @@ func fakeImportMCP(dir string) {
 }
 
 func TestImport(t *testing.T) {
-	bin := os.Getenv("VULTIMAIL_TOOLS_MOCK_BIN")
+	bin := os.Getenv("PROTONSYNC_TOOLS_MOCK_BIN")
 	if bin == "" {
 		t.Skip("separately linked fixture required")
 	}
-	if !filepath.IsAbs(bin) || filepath.Base(bin) != "vultimail-tools-mock" {
+	if !filepath.IsAbs(bin) || filepath.Base(bin) != "protonsync-tools-mock" {
 		t.Fatal("invalid fixture")
 	}
 	for _, mode := range []string{"android", "resume", "preview", "offline", "pilot", "collision", "duplicate", "mismatch", "denied", "acknowledged", "digest", "permissions", "locked", "revision"} {
@@ -293,7 +293,7 @@ func TestImport(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bin, args...)
-			cmd.Env = []string{"VULTIMAIL_TOOLS_RELAY=" + d + "/import-fixture-relay"}
+			cmd.Env = []string{"PROTONSYNC_TOOLS_RELAY=" + d + "/import-fixture-relay"}
 			out, err := cmd.CombinedOutput()
 			log, _ := os.ReadFile(d + "/calls")
 			calls := string(log)
@@ -330,11 +330,11 @@ func TestImport(t *testing.T) {
 // The relay here is a temporary wrapper around the test socket. Only the
 // mock-linked CLI and mock owner may participate. This is preview-only.
 func TestImportWorkerPreview(t *testing.T) {
-	bin, owner, worker := os.Getenv("VULTIMAIL_TOOLS_MOCK_BIN"), os.Getenv("VULTIMAIL_AUTH_MOCK_BIN"), os.Getenv("VULTIMAIL_BLOOD_BIN")
+	bin, owner, worker := os.Getenv("PROTONSYNC_TOOLS_MOCK_BIN"), os.Getenv("PROTONSYNC_AUTH_MOCK_BIN"), os.Getenv("PROTONSYNC_BLOOD_BIN")
 	if worker == "" || owner == "" || bin == "" {
 		t.Skip("requires all three synthetic binaries")
 	}
-	if !filepath.IsAbs(worker) || !filepath.IsAbs(bin) || !filepath.IsAbs(owner) || filepath.Base(bin) != "vultimail-tools-mock" || filepath.Base(owner) != "vultimail-auth-mock" {
+	if !filepath.IsAbs(worker) || !filepath.IsAbs(bin) || !filepath.IsAbs(owner) || filepath.Base(bin) != "protonsync-tools-mock" || filepath.Base(owner) != "protonsync-auth-mock" {
 		t.Fatal("invalid synthetic executable")
 	}
 	d, err := os.MkdirTemp("/tmp", "vm-import-stack-")
@@ -368,7 +368,7 @@ func TestImportWorkerPreview(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	server := exec.CommandContext(ctx, owner)
-	server.Env = []string{"VULTIMAIL_AUTH_DIR=" + d, "VULTIMAIL_MOCK_DIR=" + d, "VM_BULK=1"}
+	server.Env = []string{"PROTONSYNC_AUTH_DIR=" + d, "PROTONSYNC_MOCK_DIR=" + d, "VM_BULK=1"}
 	if err := server.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ func TestImportWorkerPreview(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	script := "#!/bin/sh\nexport CREDENTIALS_DIRECTORY=" + d + " VULTIMAIL_TEST_SOCKET=" + d + "/socket\nexec '" + strings.ReplaceAll(worker, "'", "'\\''") + "'\n"
+	script := "#!/bin/sh\nexport CREDENTIALS_DIRECTORY=" + d + " PROTONSYNC_TEST_SOCKET=" + d + "/socket\nexec '" + strings.ReplaceAll(worker, "'", "'\\''") + "'\n"
 	if err := os.WriteFile(d+"/relay", []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +391,7 @@ func TestImportWorkerPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	proc := exec.CommandContext(ctx, bin, "import", d+"/input", "--account", email, "--expected", "1", "--sha256", fmt.Sprintf("%x", sha256.Sum256(source)))
-	proc.Env = []string{"VULTIMAIL_TOOLS_RELAY=" + d + "/relay"}
+	proc.Env = []string{"PROTONSYNC_TOOLS_RELAY=" + d + "/relay"}
 	out, err := proc.CombinedOutput()
 	if err != nil || !bytes.Contains(out, []byte("Already verified 0, remaining 1.")) || bytes.Contains(out, []byte(email)) {
 		t.Fatal("native preview failed", err)
