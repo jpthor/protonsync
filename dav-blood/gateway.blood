@@ -115,8 +115,14 @@ priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store
         // Transport errors and failed snapshots must never trigger a retry.
         if raw=="null" && validation.sent!="" {return false}
         if raw != "null" {
+            if raw=="" {
+                health.error="timeout"
+                health.step=0
+                return false
+            }
             let doc=std.json.Doc.parse(raw) ?? {
                 health.error="inventory"
+                health.step=0
                 return false
             }
             if !doc.is_empty() && doc.root().get("unchanged").is_some() {
@@ -136,6 +142,7 @@ priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store
             return false
         }
         health.error="inventory"
+        health.step=0
     }
     if !pinned(conn, cfg, card) { return false }
     let handles: Vec<str> = []
@@ -345,6 +352,8 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     let query=report_key(req,raw,body)
     let validation=ReportValidation {}
     if report_matches(work.prior,query,started) {validation.sent=work.prior.lease.clone()}
+    work.health.error=""
+    work.health.step=0
     if !inventory(conn,cfg,card,mut snapshot,mut unavailable,mut validation,mut work.health) {return unavailable}
     // Fail closed if the owner revoked the device or replaced the
     // configuration during a multi-call inventory.

@@ -233,6 +233,7 @@ struct ContactCache {
     scan_generation:str="",
     scan_ids:Vec<str>=[],
     scan_exported:Map<str,str> = Map.new<str,str>(),
+    scan_revisions:Map<str,str> = Map.new<str,str>(),
     scan_page:u64=0,
     scan_total:u64=0,
     scan_bulk_size:u64=0,
@@ -263,8 +264,9 @@ fn cached_card(cache: ContactCache, key: str, now: u64) -> str {
 }
 
 fn contact_scan_budget(a:Account) -> u64 {
+    // Finish and report timeout progress before the gateway's 30s RPC cutoff.
     if a.scan_budget>0 && a.scan_budget<=30000000000 {return a.scan_budget}
-    30000000000
+    28000000000
 }
 
 priv fn contact_snapshot(mut a: Account, account: str) -> str needs { Vault, ProtonCurl, std.sys.Random } {
