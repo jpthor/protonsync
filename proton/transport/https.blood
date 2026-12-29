@@ -1,0 +1,393 @@
+namespace proton
+
+// Private service. Only the owner can supply both the capability and a session.
+// Keep authority, HTTP verbs and token header names out of the request surface.
+extern service ProtonIO {
+    fn drive(uid:[u8],token:[u8],method:[u8],target:[u8],body:[u8],mut out:[u8],mut meta:[u64],mut state:[u64])->i32 = "vm_proton_drive";
+    fn invite(origin:[u8],proof:[u8],mut out:[u8])->u64 = "vm_proton_invite";
+    fn upload_mail(uid:[u8],access:[u8],data:[u8],mut output:[u8])->u64 = "vm_auth_mail_upload";
+    fn finish(mut data:[u8],mut state:[u64])->u64 = "vm_proton_finish";
+    fn drop_session(mut state:[u64]) = "vm_proton_drop";
+    fn perform(uid:[u8],access:[u8],route:[u8],body:[u8],verification:[u8],mut data:[u8],mut meta:[u64],mut state:[u64])->u64 = "vm_proton_https";
+}
+
+service ProtonCurl {
+    fn drive(uid:str,token:str,method:str,target:str,body:[u8],mut out:std.bytes.Bytes)->u64;
+    fn post_invite(origin:str,proof:str)->str;
+    fn upload_mail(uid:[u8],access:[u8],data:[u8],mut output:[u8])->u64;
+    fn perform(uid:[u8],access:[u8],route:[u8],body:[u8],verification:[u8],mut data:std.bytes.Bytes,mut meta:[u64])->u64;
+}
+
+@derive(Copy)
+struct HttpState { words:[u64;8]=[0u64;8] }
+
+fn close_session(slot:std.sync.Shared<std.sync.Mutex<HttpState>>) needs {ProtonIO} {
+    slot.with_mutex({ s => ProtonIO.drop_session(mut s.words) })
+}
+
+// Each owner has its own bounded idle TLS socket. An overflow handoff and
+// its consuming read keep exclusive ownership, without a retry.
+layer HttpSession: ProtonCurl needs {ProtonIO,std.os.Libc,std.sys.Env} {
+    let slot:std.sync.Shared<std.sync.Mutex<HttpState>>=std.sync.Shared.new(std.sync.Mutex.new(HttpState {}))
+    defer close_session(slot)
+    fn drive(uid:str,token:str,method:str,target:str,body:[u8],mut out:std.bytes.Bytes)->u64 {
+        let local=slot.with_mutex({ s =>
+            let current=s.words
+            s.words=[0u64;8]
+            current
+        })
+        let code=drive_transport(uid,token,method,target,body,mut out,mut local)
+        slot.with_mutex({ s =>
+            ProtonIO.drop_session(mut s.words)
+            s.words=local
+        })
+        code
+    }
+    fn post_invite(origin:str,proof:str)->str {
+        let data=std.bytes.Bytes.zeroed(65)
+        let n=ProtonIO.invite(origin,proof,mut data.slice_mut(0,65))
+        if n==0 || n>64 {return ""}
+        data.to_str_range(0,n) ?? ""
+    }
+    fn upload_mail(uid:[u8],access:[u8],data:[u8],mut output:[u8])->u64 {
+        ProtonIO.upload_mail(uid,access,data,mut output)
+    }
+    fn perform(uid:[u8],access:[u8],route:[u8],body:[u8],verification:[u8],mut data:std.bytes.Bytes,mut meta:[u64])->u64 {
+        let local=slot.with_mutex({ s =>
+            let current=s.words
+            s.words=[0u64;8]
+            current
+        })
+        let n=ProtonIO.perform(uid,access,route,body,verification,mut data.slice_mut(0,data.len()),mut meta,mut local)
+        if n>data.len() && n<=8388608 {
+            data.resize(n,0)
+            if ProtonIO.finish(mut data.slice_mut(0,n),mut local)!=n {n=8388609}
+        }
+        slot.with_mutex({ s =>
+            ProtonIO.drop_session(mut s.words)
+            s.words=local
+        })
+        n
+    }
+}
+
+struct HttpReply {
+    status: u64 = 0,
+    body: str = "",
+    retry_after: u64 = std.u64.MAX,
+    timed_out: bool = false,
+}
+
+priv fn http_token(raw: str) -> bool {
+    if raw.is_empty() || raw.len() > 8192 { return false }
+    for c in std.bytes.of_str(raw) {
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' && c != '~'
+            && c != '+' && c != '/' && c != '=' { return false }
+    }
+    true
+}
+
+fn http_decimal(raw: str, max: u64) -> bool {
+    if raw.is_empty() || raw.len() > 12 { return false }
+    let n = 0u64
+    for c in std.bytes.of_str(raw) {
+        if !std.text.is_ascii_digit(c) { return false }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    n <= max
+}
+
+priv fn http_query(kind: str, query: str) -> bool {
+    let keys = Set.new<str>()
+    for part in query.split("&") {
+        let pair = part.split("=")
+        if pair.len() < 2 || !keys.insert(pair[0].clone()) { return false }
+        let value = part[pair[0].len() + 1..part.len()]
+        let valid = match pair[0] {
+            "Page" => http_decimal(value, 10000),
+            "PageSize" => (kind == "mail" && http_decimal(value,100) && !value.starts_with("0")) || value == "100" || (kind == "index" && value == "1000") || (kind == "contacts" && value == "500"),
+            "LabelID" => kind == "mail" && valid_handle(value),
+            "From" | "To" | "Subject" | "ConversationID" => kind=="mail" && canonical_search(value),
+            "Attachments" => kind=="mail" && value=="1",
+            "Sort" => kind == "mail" && value == "Time",
+            "Desc" | "Unread" => kind == "mail" && value == "1",
+            "Start" | "End" => kind == "events" && http_decimal(value, 253402300799),
+            "Type" => kind == "events" && http_decimal(value, 4),
+            "Timezone" => kind == "events" && value == "UTC",
+            _ => false,
+        }
+        if !valid { return false }
+    }
+    keys.contains("Page") && keys.contains("PageSize") &&
+        (kind != "mail" || keys.contains("LabelID")) &&
+        (kind != "events" || (keys.contains("Start") && keys.contains("End")))
+}
+
+fn http_read_route(route: str) -> bool {
+    if route.is_empty() || route.len() > 2048 { return false }
+    let prefix="/core/v4/addresses/canonical?Emails%5B%5D="
+    if route.starts_with(prefix) {
+        let email=route[prefix.len()..route.len()]
+        return canonical_search(email) && email.contains("%40")
+    }
+    if route == "/mail/v4/filters" || outgoing_route(route) { return true }
+    if route == "/core/v4/labels?Type=2" {return true}
+    if route == "/core/v4/labels?Type=1" || route == "/core/v4/labels?Type=3" { return true }
+    let fields = route.split("?")
+    if fields.len() > 2 { return false }
+    let plain = fields.len() == 1
+    let path = fields[0]
+    if path=="/calendar/v1/user-settings" || path=="/calendar/v1/invitations" {return plain}
+    if path == "/mail/v4/messages/count" || path == "/core/v4/keys/salts" || path == "/core/v4/users" || path == "/core/v4/addresses" || path == "/calendar/v1" {
+        return plain
+    }
+    if path == "/mail/v4/messages" { return !plain && http_query("mail", fields[1]) }
+    if path=="/contacts/v4/contacts/export" && !plain {
+        let query=fields[1].split("&")
+        return query.len()==2 && query[0].starts_with("Page=") && http_decimal(query[0][5..query[0].len()],10000) && query[1]=="PageSize=50"
+    }
+    if path == "/contacts/v4/contacts/emails" { return !plain && (fields[1]=="PageSize=1&Page=0" || http_query("index", fields[1])) }
+    if path == "/contacts/v4/contacts" { return !plain && http_query("contacts", fields[1]) }
+    let parts = path.split("/")
+    if parts.len() < 5 || parts[0] != "" { return false }
+    if parts[1] == "mail" {
+        return plain && parts.len() == 5 && parts[2] == "v4" && parts[3] == "messages"
+            && valid_message_id(parts[4])
+    }
+    if parts[1] == "contacts" {
+        return plain && parts.len() == 5 && parts[2] == "v4" && parts[3] == "contacts"
+            && valid_handle(parts[4]) && parts[4] != "export" && parts[4] != "emails"
+    }
+    if parts.len()==5 && parts[1]=="calendar" && parts[2]=="v1" && parts[4]=="busy-schedule" {
+        return !plain && canonical_search(parts[3]) && parts[3].contains("%40") && http_query("events",fields[1])
+    }
+    if parts[1] != "calendar" || parts[2] != "v1" || !valid_handle(parts[3]) { return false }
+    if plain && parts[4]=="members" {return parts.len()==6 && parts[5]=="all"}
+    if plain && parts[4]=="invitations" {return parts.len()==5}
+    if parts[4] == "bootstrap" { return plain && parts.len() == 5 }
+    if parts[4] != "events" { return false }
+    if plain { return parts.len() == 6 && valid_handle(parts[5]) }
+    parts.len() == 5 && http_query("events", fields[1])
+}
+
+priv fn http_execute(uid: str, access: str, route: str, body: str) -> HttpReply needs { ProtonCurl } {
+    http_exchange(uid,access,route,body,0)
+}
+
+fn http_write(uid: str, access: str, method: str, route: str, body: str) -> HttpReply needs { ProtonCurl } {
+    if !valid_handle(uid) || !http_token(access) || body.len()>8388608 { return HttpReply {} }
+    let parts = route.split("/")
+    if parts.len()<4 || parts[0]!="" { return HttpReply {} }
+    let allowed = false
+    if route=="/core/v4/labels" || route=="/contacts/v4/contacts" {
+        allowed=method=="POST"
+    } else if route.starts_with("/core/v4/labels/") {
+        allowed=(method=="PUT" || (method=="DELETE" && body.is_empty())) && parts.len()==5 && custom_label_id(parts[4])
+    } else if route=="/contacts/v4/contacts/emails/label" || route=="/contacts/v4/contacts/emails/unlabel" {
+        allowed=method=="PUT"
+    } else if method=="POST" && parts[1]=="mail" && parts[2]=="v4" && parts[3]=="messages" {
+        allowed = method=="POST" && (parts.len()==4 || (parts.len()==5 && valid_message_id(parts[4])))
+    } else if (route=="/mail/v4/messages/label" || route=="/mail/v4/messages/delete") && method=="PUT" {
+        allowed = true
+    } else if parts[1]=="calendar" && parts[2]=="v1" {
+        allowed = calendar_write_route(method,parts,body)
+    } else if parts[1]=="mail" && parts[2]=="v4" && parts[3]=="filters" {
+        allowed = (method=="POST" && parts.len()==4) ||
+            (method=="PUT" && parts.len()==5 && (parts[4]=="check" || parts[4]=="order" || rule_id(parts[4]))) ||
+            (method=="PUT" && parts.len()==6 && rule_id(parts[4]) && (parts[5]=="enable" || parts[5]=="disable")) ||
+            (method=="DELETE" && parts.len()==5 && rule_id(parts[4]) && body.is_empty())
+    }
+    if !allowed { return HttpReply {} }
+    let verb = if method=="POST" { 1u64 } else if method=="PUT" { 2u64 } else { 3u64 }
+    http_exchange(uid,access,route,body,verb)
+}
+
+fn calendar_write_route(method:str,p:Vec<str>,body:str) -> bool {
+    if p.len()==4 {return method=="PUT" && p[3]=="user-settings"}
+    if !valid_handle(p[3]) {return false}
+    if p[4]=="events" {
+        return method=="PUT" && ((p.len()==6 && p[5]=="sync") ||
+            (p.len()==8 && valid_handle(p[5]) && p[6]=="attendees" && valid_handle(p[7])))
+    }
+    if p[4]!="members" && p[4]!="invitations" {return false}
+    if p.len()==5 {return method=="POST" && p[4]=="members"}
+    if !valid_handle(p[5]) {return false}
+    if p.len()==6 {return method=="PUT" || (method=="DELETE" && body=="")}
+    p.len()==7 && method=="PUT" && ((p[4]=="members" && p[6]=="permission") ||
+        (p[4]=="invitations" && (p[6]=="accept" || p[6]=="reject")))
+}
+
+fn rule_id(id: str) -> bool {
+    let key = std.text.ascii_lower_str(id)
+    valid_handle(id) && key!="check" && key!="order" && key!="apply"
+}
+
+priv fn http_exchange(uid: str, access: str, route: str, body: str, verb: u64) -> HttpReply needs { ProtonCurl } {
+    exchange_with_verification(uid,access,route,body,verb,"")
+}
+
+fn verification_token(value:str) -> bool {
+    if value.is_empty() || value.len()>8192 {return false}
+    for c in std.bytes.of_str(value) { if c<33 || c>126 {return false} }
+    true
+}
+
+fn exchange_with_verification(uid:str,access:str,route:str,body:str,verb:u64,verification:str) -> HttpReply needs { ProtonCurl } {
+    if verification!="" {
+        if verb!=0 || !verification_token(verification) {return HttpReply {}}
+        if route=="/auth/v4" {
+            if uid!="" || access!="" || body=="" {return HttpReply {}}
+        } else if (route!="/core/v4/users" && route!="/core/v4/keys/salts") ||
+                  body!="" || !valid_handle(uid) || !http_token(access) {return HttpReply {}}
+    }
+    let data = std.bytes.Bytes.zeroed(16384)
+    let meta: [u64; 2] = [verb, std.u64.MAX]
+    let n = ProtonCurl.perform(uid, access, route, body, verification, mut data, mut meta)
+    if n > 8388608 { return HttpReply {} }
+    if meta[0] < 100 || meta[0] > 599 || (meta[0] >= 300 && meta[0] < 400) {
+        return HttpReply {timed_out:meta[1]==std.u64.MAX-2}
+    }
+    if meta[0]==200 && meta[1]==std.u64.MAX-1 && route.starts_with("/mail/v4/attachments/") {
+        let payload = std.enc.base64_str(data.view_range(0,n),.Standard)
+        return HttpReply { status: 200, body: "{\"Code\":1000,\"Data\":\"$payload\"}" }
+    }
+    let text = data.to_str_range(0, n) ?? { return HttpReply {} }
+    HttpReply { status: meta[0], body: move text, retry_after: meta[1] }
+}
+
+fn proton_get(uid: str, access: str, route: str) -> HttpReply needs { ProtonCurl } {
+    if !valid_handle(uid) || !http_token(access) || !http_read_route(route) { return HttpReply {} }
+    http_execute(uid, access, route, "")
+}
+
+fn proton_refresh(uid: str, refresh: str, state: str) -> HttpReply needs { ProtonCurl } {
+    if !valid_handle(uid) || !http_token(refresh) || state.len() != 32 { return HttpReply {} }
+    for c in std.bytes.of_str(state) {
+        if !std.text.is_ascii_digit(c) && (c < 'a' || c > 'f') { return HttpReply {} }
+    }
+    let body = "{\"UID\":\"$uid\",\"RefreshToken\":\"$refresh\",\"ResponseType\":\"token\",\"GrantType\":\"refresh_token\",\"RedirectURI\":\"https://protonmail.ch\",\"State\":\"$state\"}"
+    http_execute(uid, "", "/auth/v4/refresh", body)
+}
+
+fn proton_login(step: str, uid: str, access: str, body: str) -> HttpReply needs { ProtonCurl } {
+    if body.is_empty() || body.len() > 65536 { return HttpReply {} }
+    let doc = std.json.Doc.parse(body) ?? std.json.Doc.new()
+    if doc.is_empty() || !doc.root().is_object() { return HttpReply {} }
+    if step == "totp" {
+        if !valid_handle(uid) || !http_token(access) { return HttpReply {} }
+        return http_execute(uid, access, "/auth/v4/2fa", body)
+    }
+    if !uid.is_empty() || !access.is_empty() { return HttpReply {} }
+    if step == "info" { return http_execute("", "", "/auth/v4/info", body) }
+    if step == "login" { return http_execute("", "", "/auth/v4", body) }
+    HttpReply {}
+}
+
+// Only revoke the incomplete session just returned by a verified login.
+// No request body and no parameters supplied by the initiating client.
+fn revoke_partial(uid: str, access: str) needs { ProtonCurl } {
+    if valid_handle(uid) && http_token(access) {
+        let _ = http_execute(uid, access, "/auth/v4", "")
+    }
+}
+
+test "Proton HTTPS accepts only bounded reads at the intended origin" {
+    for path in ["/core/v4/users", "/core/v4/addresses", "/core/v4/keys/salts",
+        "/calendar/v1", "/calendar/v1/cal_1/bootstrap", "/calendar/v1/cal_1/events/evt==",
+        "/calendar/v1/cal_1/events?Start=1&End=2000&Timezone=UTC&PageSize=100&Type=4&Page=0",
+        "/contacts/v4/contacts/emails?PageSize=1&Page=0",
+        "/contacts/v4/contacts?Page=0&PageSize=500", "/contacts/v4/contacts/opaque",
+        "/mail/v4/messages?LabelID=0&Page=0&PageSize=100"] {
+        assert http_read_route(path)
+    }
+    for path in ["/auth/v4", "", "//example.invalid", "https://mail.proton.me/api/core/v4/users",
+        "/core/v4/users?", "/core/v4/users#fragment", "/mail/v4/messages",
+        "/mail/v4/messages?LabelID=0&Page=0&Page=1&PageSize=100",
+        "/contacts/v4/contacts/export", "/calendar/v1/../events/e1",
+        "/calendar/v1/a/events?Start=1&End=2&Page=0&PageSize=100&Type=7",
+        "/mail/v4/messages/%2f", "/mail/v4/messages/hello\n", "/mail/v4/messages/.."] {
+        assert !http_read_route(path)
+    }
+}
+
+@tag("generated")
+test "transport query delimiters cannot enter a handle or header" (seed: u64, mut tape: std.Tape) {
+    let chars: Vec<str> = ["?", "#", "%", "&", "\\", "\n", "\r", "\x00", ":", " "]
+    let c = chars[tape.pick(chars.len())]
+    let id = std.text.repeat("x", 1 + tape.pick(512))
+    assert http_read_route("/mail/v4/messages/$id")
+    assert !http_read_route("/mail/v4/messages/$id${c}tail")
+    assert !http_token("$id${c}tail")
+    let page = tape.pick(10002)
+    assert http_read_route("/mail/v4/messages?LabelID=$id&Page=$page&PageSize=100&Unread=1") == (page <= 10000)
+}
+
+fn valid_message_id(id: str) -> bool {
+    valid_handle(id) && id != "count" && id != "read" && id != "unread" && id != "label" &&
+        id != "unlabel" && id != "delete" && id != "send" && id != "drafts"
+}
+
+// Exactly one message per PUT. Never send a caller-supplied verb, route,
+// list of IDs, permanent-delete command, or raw JSON through this binding.
+fn proton_organize(uid: str, access: str, id: str, action: str, label: str) -> HttpReply needs { ProtonCurl } {
+    if !valid_handle(uid) || !http_token(access) || !valid_message_id(id) { return HttpReply {} }
+    let payload = "{\"IDs\":[\"$id\"]}"
+    match action {
+        "read" | "unread" => if label != "" { return HttpReply {} },
+        "label" | "unlabel" => {
+            if label != "10" && (action == "unlabel" || (label != "0" && label != "6" && label != "4" && label != "3" && !custom_label_id(label))) { return HttpReply {} }
+            payload = "{\"LabelID\":\"$label\",\"IDs\":[\"$id\"]}"
+        }
+        _ => return HttpReply {},
+    }
+    http_execute(uid, access, "/mail/v4/messages/$action", payload)
+}
+
+fn custom_label_id(id: str) -> bool {
+    if !valid_handle(id) { return false }
+    for byte in std.bytes.of_str(id) {
+        if !std.text.is_ascii_digit(byte) { return true }
+    }
+    false
+}
+
+fn contact_write_id(id: str) -> bool {
+    valid_handle(id) && id != "delete" && id != "emails" && id != "export" && id != "import" && id != "merge"
+}
+
+fn valid_sealed_cards(cards: str) -> bool {
+    if cards.is_empty() || cards.len() > 1048000 { return false }
+    let doc = obj(cards)
+    if doc.is_empty() || !doc.root().is_array() || doc.root().len() < 1 || doc.root().len() > 2 { return false }
+    for n in 0..doc.root().len() {
+        let .Some(card) = doc.root().at(n) else { return false }
+        if !owner_fields(card,["Type","Data","Signature"]) || unsigned_arg(card,"Type",0) != n + 2 { return false }
+        let signature = provider_string(card,"Signature")
+        if !signature.starts_with("-----BEGIN PGP SIGNATURE-----") { return false }
+        let data = provider_string(card,"Data")
+        if n == 0 && seal_uid(data,true) == "" { return false }
+        if n == 1 && !data.starts_with("-----BEGIN PGP MESSAGE-----") { return false }
+    }
+    true
+}
+
+// Caller owns the review, precondition and authorization checks. Never
+// replay an uncertain write or permit a caller-selected method or path.
+fn proton_write_contact(uid: str, access: str, id: str, cards: str) -> HttpReply needs { ProtonCurl } {
+    if !valid_handle(uid) || !http_token(access) || (id != "" && !contact_write_id(id)) { return HttpReply {} }
+    if cards == "" {
+        if id == "" { return HttpReply {} }
+        return http_execute(uid,access,"/contacts/v4/contacts/delete","{\"IDs\":[\"$id\"]}")
+    }
+    if !valid_sealed_cards(cards) { return HttpReply {} }
+    if id == "" {
+        return http_execute(uid,access,"/contacts/v4/contacts","{\"Contacts\":[{\"Cards\":$cards}],\"Overwrite\":0,\"Labels\":0}")
+    }
+    http_execute(uid,access,"/contacts/v4/contacts/$id","{\"Cards\":$cards}")
+}
+
+test "contact writes reject reserved routes and unsigned input" {
+    for id in ["delete","export","emails","a?id","../x","a/b",""] { assert !contact_write_id(id) }
+    assert contact_write_id("fixture-id")
+    for data in ["[]","{}","[{}]",r#"[{"Type":2,"Data":"BEGIN:VCARD","Signature":"invalid"}]"#] { assert !valid_sealed_cards(data) }
+}

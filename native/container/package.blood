@@ -1,0 +1,9 @@
+Package {
+    name: "vmcontainer"
+    version: "0.1.0"
+    entry: "vmcontainer.main"
+    ffi: .Some { value: Ffi {
+        symbols: ["getuid","geteuid","getgid","getegid","umask","setrlimit","prctl","signal","sigprocmask","sigpending","getpwnam","getgrnam","memfd_create","lseek","fchown","lchown","chmod","fork","getpid","getppid","dup2","chdir","setgroups","setresgid","setresuid","syscall","alarm","execve","_exit","waitpid","kill","malloc","free"]
+    } }
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

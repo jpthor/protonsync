@@ -1,0 +1,523 @@
+namespace davpilot
+
+// YYYYMMDDThhmmssZ timestamps sort chronologically once validated. Check
+// the ASCII shape before slicing so invalid UTF-8 boundaries cannot trap.
+fn utc_stamp(value: str) -> bool {
+    if value.len() != 16 || value.byte(8) != 'T' || value.byte(15) != 'Z' { return false }
+    for i in 0u64..16 {
+        if i == 8 || i == 15 { continue }
+        if value.byte(i) < '0' || value.byte(i) > '9' { return false }
+    }
+    let date = "${value[0..4]}-${value[4..6]}-${value[6..8]}"
+    let _ = std.time.parse_date(date) ?? return false
+    value[9..11] < "24" && value[11..13] < "60" && value[13..15] < "60"
+}
+
+fn seconds(stamp: str) -> Option<i64> {
+    if !utc_stamp(stamp) { return .None }
+    let text = "${stamp[0..4]}-${stamp[4..6]}-${stamp[6..11]}:${stamp[11..13]}:${stamp[13..16]}"
+    let ts = std.time.parse_rfc3339(text) ?? return .None
+    .Some(ts.ns / 1000000000)
+}
+
+struct Window {
+    // For a TZID, start/end are local civil coordinates with a synthetic Z
+    // used only for date arithmetic. Resolve each occurrence separately.
+    zone: Option<ZoneRules> = .None,
+    start: str = "",
+    end: str = "",
+    step: i64 = 0,
+    months: i64 = 0,
+    pattern: MonthPattern = MonthPattern {},
+    offsets: Vec<i64> = [],
+    count: u64 = 0,
+    until: i64 = std.i64.MAX,
+    all_day: bool = false,
+    except: Vec<i64> = [],
+    replacements: Vec<Detached> = [],
+}
+
+fn compatible_day(previous:Window,current:Window) -> bool {
+    previous.all_day==current.all_day &&
+        (!previous.all_day || (previous.start==current.start && previous.end==current.end))
+}
+
+fn overlaps(range: Window, event: Window) -> bool {
+    for child in event.replacements {
+        if (range.end=="" || child.start<range.end) && (range.start=="" || child.end>range.start) {return true}
+    }
+    if event.step > 0 || event.months > 0 || event.all_day || event.zone.is_some() { return periodic(range,event) }
+    if range.end != "" && event.start >= range.end { return false }
+    if range.start == "" { return true }
+    if event.end == "" { return event.start >= range.start }
+    event.end > range.start
+}
+
+test "calendar filters use half-open UTC windows" {
+    assert utc_stamp("20240229T120000Z")
+    for bad in ["20250229T120000Z", "20240229T240000Z", "20240229T120060Z", "20240229T126000Z", "20240229T12000é"] {
+        assert !utc_stamp(bad)
+    }
+    let start = "20240229T100000Z"
+    let end = "20240229T110000Z"
+    let span = Window { start: start.clone(), end: end.clone() }
+    assert overlaps(span, span)
+    assert overlaps(span, Window { start: move start })
+    assert !overlaps(span, Window { start: move end })
+    assert !overlaps(Window { start: span.end.clone() }, span)
+}
+
+// Constant interval recurrence can be searched directly, without expanding
+// years of instances. A bounded exception list limits work per resource.
+fn event_stamp(raw: str, date_only: bool) -> str {
+    let value = if date_only && raw.len() == 8 { "${raw}T000000Z" }
+        else if !date_only { raw.clone() } else { "" }
+    if !utc_stamp(value) { return "" }
+    value
+}
+
+fn recurrence(mut event: Window, rule: str, date_only: bool) -> bool {
+    if rule.is_empty() || rule.len()>1024 { return false }
+    let interval = 1u64
+    let months = 0i64
+    let weekdays = Set.new<str>()
+    let names: Vec<str> = ["MO","TU","WE","TH","FR","SA","SU"]
+    let week_start=0u64
+    let byday=""
+    let days = 0u64
+    let seen = Set.new<str>()
+    for part in rule.split(";") {
+        let pair = part.split("=")
+        if pair.len() != 2 || !seen.insert(pair[0].clone()) { return false }
+        let value = pair[1]
+        match pair[0] {
+            "FREQ" => {
+                days = if value == "DAILY" { 1 } else if value == "WEEKLY" { 7 } else { 0 }
+                months = if value == "MONTHLY" { 1 } else if value == "YEARLY" { 12 } else { 0 }
+            }
+            "BYDAY" => {
+                byday=value.clone()
+                if byday=="" {return false}
+            }
+            "WKST" => {
+                if !names.contains(value) {return false}
+                for d in 0..names.len() {if names[d]==value {week_start=d}}
+            }
+            "BYMONTHDAY" | "BYSETPOS" | "BYMONTH" => {
+                let choices:Vec<i64> = []
+                for token in value.split(",") {
+                    let n=signed_rank(token,31) ?? return false
+                    if choices.contains(n) || (pair[0]=="BYMONTH" && (n<1 || n>12)) {return false}
+                    choices.push(n)
+                }
+                if choices.is_empty() {return false}
+                if pair[0]=="BYMONTHDAY" {event.pattern.dates=move choices}
+                else if pair[0]=="BYSETPOS" {event.pattern.positions=move choices}
+                else {event.pattern.months=move choices}
+            }
+            "INTERVAL" | "COUNT" => {
+                for byte in std.bytes.of_str(value) { if !std.text.is_ascii_digit(byte) { return false } }
+                let n = std.num.parse_u64(value) ?? return false
+                if n == 0 || n > 2147483647 { return false }
+                if pair[0] == "INTERVAL" { interval = n } else { event.count = n }
+            }
+            "UNTIL" => {
+                let bound = event_stamp(value,date_only)
+                if bound.is_empty() || (event.zone.is_none() && bound < event.start) { return false }
+                event.until = seconds(bound) ?? return false
+            }
+            _ => return false,
+        }
+    }
+    if (days == 0 && months == 0) || (seen.contains("UNTIL") && seen.contains("COUNT")) { return false }
+    event.step = (days * interval * 86400).to_i64()
+    event.months = months * interval.to_i64()
+    let filters=seen.contains("BYMONTHDAY") || seen.contains("BYSETPOS") || seen.contains("BYMONTH")
+    if months!=0 && (filters || byday!="") {
+        return month_pattern(mut event,byday,months==12)
+    }
+    if filters {return false}
+    if !seen.contains("BYDAY") { event.offsets.push(0); return true }
+    for weekday in byday.split(",") {
+        if !names.contains(weekday) || !weekdays.insert(weekday.clone()) {return false}
+    }
+    // Earlier weekdays in the first week occur in the next interval.
+    let first = seconds(event.start) ?? return false
+    let date = std.time.utc(std.time.Timestamp { ns:first*1000000000 }).date
+    let day = ((std.time.days_from_civil(date) % 7 + 10) % 7).to_u64()
+    if !weekdays.contains(names[day]) { return false }
+    if days==1 {
+        for i in 0u64..7 {
+            if weekdays.contains(names[(day+i*interval)%7]) {event.offsets.push(i.to_i64()*event.step)}
+        }
+        event.step*=7
+        return true
+    }
+    if days!=7 {return false}
+    let relative=(day+7-week_start)%7
+    for i in 0u64..7 {
+        if weekdays.contains(names[(day+i)%7]) {
+            let delta = i.to_i64()*86400
+            event.offsets.push(if relative+i<7 { delta } else { event.step-604800+delta })
+        }
+    }
+    event.offsets.len()==weekdays.len()
+}
+
+priv fn periodic(range: Window, event: Window) -> bool {
+    let first = seconds(event.start) ?? return false
+    let finish = if event.end != "" { seconds(event.end) ?? return false }
+        else if event.all_day { first + 86400 } else { first + 1 }
+    let lo = if range.start == "" { first-86400 } else { seconds(range.start) ?? return false }
+    let hi = if range.end == "" { std.i64.MAX } else { seconds(range.end) ?? return false }
+    series_between(event,first,finish,lo,hi)
+}
+
+priv fn occurs(event:Window, start:i64, end:i64, lo:i64, hi:i64) -> bool {
+    let a=start
+    let b=end
+    if event.zone is .Some(zone) {
+        a=zone_instant(zone,start) ?? return false
+        b=zone_instant(zone,end) ?? return false
+    }
+    a<=event.until && a<hi && b>lo && b>a && !event.except.contains(start)
+}
+
+fn series_between(event: Window, first: i64, finish: i64, lo: i64, hi: i64) -> bool {
+    !collect_occurrences(event,first,finish,lo,hi,1).is_empty()
+}
+
+// Local civil starts, with EXDATEs and replaced starts omitted. Detached
+// instances have their own time windows and are included separately.
+fn occurrences(event:Window,lo:i64,hi:i64,limit:u64) -> Option<Vec<i64>> {
+    if hi<=lo || limit>4096 || lo < -9223372036 || hi>9223372036 {return .None}
+    let first=seconds(event.start) ?? return .None
+    let finish=if event.end!="" {seconds(event.end) ?? return .None}
+        else if event.all_day {first+86400} else {first+1}
+    let starts=collect_occurrences(event,first,finish,lo,hi,limit+1)
+    if starts.len()>limit {return .None}
+    .Some(move starts)
+}
+
+priv fn collect_occurrences(event:Window,first:i64,finish:i64,lo:i64,hi:i64,limit:u64) -> Vec<i64> {
+    let starts:Vec<i64> = []
+    if event.pattern.enabled {return month_occurrences(event,first,finish,lo,hi,limit)}
+    let margin=if event.zone.is_some() {86400i64} else {0i64}
+    if event.months > 0 {
+        // An invalid day (31 February or a non-leap 29 February) must
+        // neither clamp to month end nor consume an occurrence count.
+        let anchor = std.time.utc(std.time.Timestamp { ns:first*1000000000 }).date
+        let base = std.time.days_from_civil(anchor)
+        let ordinal = 0u64
+        // All i64 nanosecond timestamps fit in fewer than 7100 months.
+        for i in 0i64..7100 {
+            let .Some(date) = std.time.add_months_checked(anchor,i*event.months) else { break }
+            if date.year > 2262 { break }
+            if date.day != anchor.day { continue }
+            let delta = (std.time.days_from_civil(date)-base)*86400
+            if (event.count>0 && ordinal>=event.count) || first+delta-margin>=hi || first+delta-margin>event.until { break }
+            if finish+delta+margin>lo && occurs(event,first+delta,finish+delta,lo,hi) {
+                starts.push(first+delta)
+                if starts.len()>=limit {break}
+            }
+            ordinal += 1
+        }
+        return move starts
+    }
+    if event.step == 0 {
+        if occurs(event,first,finish,lo,hi) {starts.push(first)}
+        return move starts
+    }
+    let cycle = if finish+margin > lo { 0i64 } else { (lo - finish - margin) / event.step }
+    let size = event.offsets.len()
+    // Jump to the query, allowing for exclusions and clock changes.
+    for _ in 0..(event.except.len() + limit*2 + 4) {
+        for i in 0..size {
+            if event.count > 0 && cycle.to_u64()*size+i >= event.count { return move starts }
+            let delta = cycle * event.step + event.offsets[i]
+            let instant = first + delta
+            if instant-margin >= hi || instant-margin > event.until { return move starts }
+            if occurs(event,instant,finish+delta,lo,hi) {
+                starts.push(instant)
+                if starts.len()>=limit {return move starts}
+            }
+        }
+        cycle += 1
+    }
+    move starts
+}
+
+test "month end and leap day gaps do not consume COUNT" {
+    let month = Window { start:"20240131T100000Z" }
+    assert recurrence(mut month,"FREQ=MONTHLY;COUNT=2",false)
+    assert !overlaps(Window {start:"20240201T000000Z",end:"20240331T100000Z"},month)
+    assert overlaps(Window {start:"20240331T100000Z"},month)
+    assert !overlaps(Window {start:"20240331T100001Z"},month)
+    let leap = Window { start:"20240229T100000Z" }
+    assert recurrence(mut leap,"FREQ=YEARLY;COUNT=2",false)
+    assert !overlaps(Window {start:"20250228T000000Z",end:"20280229T100000Z"},leap)
+    assert overlaps(Window {start:"20280229T100000Z"},leap)
+    assert !overlaps(Window {start:"20280229T100001Z"},leap)
+}
+
+@tag("generated")
+test "weekly BYDAY and exclusion search agrees with individual weekdays" (seed: u64) {
+    let tape = std.tape.fresh(seed)
+    let interval = tape.pick(4)+1
+    let count = tape.pick(12)+1
+    let day = tape.pick(100)
+    let skip = tape.pick(100)
+    // 29 February 2024 is Thursday. The first week has only Thu/Fri.
+    let event = Window { start:"20240229T100000Z" }
+    assert recurrence(mut event,"FREQ=WEEKLY;BYDAY=MO,TH,FR;COUNT=$count;INTERVAL=$interval",false)
+    let first = seconds(event.start) ?? { assert false; return }
+    let at = first+day.to_i64()*86400
+    event.except.push(first+skip.to_i64()*86400)
+    let n = 0u64
+    let found = false
+    for i in 0..(day+1) {
+        let weekday = (3+i)%7
+        if ((3+i)/7)%interval==0 && (weekday==0 || weekday==3 || weekday==4) {
+            n += 1
+            if i==day && day!=skip && n<=count { found=true }
+        }
+    }
+    assert series_between(event,first,first+1,at,at+1)==found
+}
+
+// A resource has one master followed by detached UTC instances. The
+// RECURRENCE-ID identifies the original start even after the instance moves.
+struct Detached {
+    at: str,
+    start: str,
+    end: str,
+    card: str,
+}
+
+fn split_calendar(text: str) -> Option<Vec<str>> {
+    if text.len()>65536 || text.contains("\x00") { return .None }
+    let flat = text.replace("\r\n","\n").replace("\n ","").replace("\n\t","")
+    if flat.contains("\r") { return .None }
+    let parts = flat.split("\nEND:VEVENT\nBEGIN:VEVENT\n")
+    if parts.len()>17 { return .None }
+    let out:Vec<str> = []
+    for i in 0..parts.len() {
+        let prefix = if i==0 { "" } else { "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\n" }
+        let suffix = if i+1==parts.len() { "" } else { "\nEND:VEVENT\nEND:VCALENDAR\n" }
+        out.push("$prefix${parts[i]}$suffix")
+    }
+    .Some(move out)
+}
+
+fn detached(card: str, uid: str) -> Option<Detached> {
+    let at = ""
+    let start = ""
+    let end = ""
+    let identity = ""
+    let seen=Set.new<str>()
+    for line in card.split("\n") {
+        if line=="" {continue}
+        let pair=std.text.splitn(line,":",2)
+        if pair.len()!=2 || !seen.insert(line.clone()) {return .None}
+        let key=pair[0]
+        if key=="BEGIN" || key=="END" || key=="VERSION" {continue}
+        if !seen.insert(key.clone()) {return .None}
+        match key {
+            "UID"=> {identity=pair[1].clone()},
+            "RECURRENCE-ID"=> {at=pair[1].clone()},
+            "DTSTART"=> {start=pair[1].clone()},
+            "DTEND"=> {end=pair[1].clone()},
+            "SUMMARY" | "DTSTAMP" | "ORGANIZER" | "SEQUENCE" | "DESCRIPTION" | "LOCATION"=> {},
+            _=> {return .None},
+        }
+    }
+    if identity!=uid || !utc_stamp(at) || !utc_stamp(start) || !utc_stamp(end) || end<=start ||
+       !card.starts_with("BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\n") ||
+       !card.trim().ends_with("\nEND:VEVENT\nEND:VCALENDAR") {return .None}
+    .Some(Detached {at:move at,start:move start,end:move end,card:card.clone()})
+}
+
+fn add_override(mut master:Window, child:Detached) -> bool {
+    if master.all_day || (master.step==0 && master.months==0) || master.replacements.len()>=16 {return false}
+    let first=seconds(master.start) ?? return false
+    let at=seconds(child.at) ?? return false
+    if !series_between(master,first,first+1,at,at+1) {return false}
+    master.except.push(at)
+    master.replacements.push(child.clone())
+    true
+}
+
+@tag("generated")
+test "a moved instance replaces exactly one original interval" (seed:u64) {
+    let tape=std.tape.fresh(seed)
+    let n=tape.pick(8)+1
+    let day="2026120$n"
+    let master=Window { start:"20261201T100000Z", end:"20261201T103000Z" }
+    assert recurrence(mut master,"FREQ=DAILY;COUNT=8",false)
+    let old=Window { start:"${day}T100000Z", end:"${day}T103000Z" }
+    let moved=Window { start:"${day}T110000Z", end:"${day}T120000Z" }
+    let item=Detached {at:old.start.clone(),start:moved.start.clone(),end:moved.end.clone(),card:""}
+    assert overlaps(old,master) && !overlaps(moved,master)
+    assert add_override(mut master,item) && !add_override(mut master,item)
+    assert !overlaps(old,master) && overlaps(moved,master)
+    assert !overlaps(Window {start:moved.end.clone(),end:"${day}T120001Z"},master)
+}
+
+@tag("generated")
+test "bounded expansion agrees with UTC interval membership" (seed:u64) {
+    let tape=std.tape.fresh(seed)
+    let n=tape.pick(40)+1
+    let gap=tape.pick(n)
+    let event=Window {start:"20261201T100000Z",end:"20261201T110000Z"}
+    assert recurrence(mut event,"FREQ=DAILY;COUNT=$n",false)
+    let start=seconds(event.start) ?? {assert false;return}
+    let end=start+n.to_i64()*86400
+    event.except.push(start+gap.to_i64()*86400)
+    let list=occurrences(event,start,end,n) ?? {assert false;return}
+    assert list.len()==n-1
+    for at in list {
+        assert series_between(event,start,start+3600,at,at+1)
+    }
+    if n>1 {assert occurrences(event,start,end,n-2).is_none()}
+}
+
+// Calendar rules select wall-clock dates within each period. Exclusions
+// consume COUNT, while impossible month days do not.
+struct MonthPattern {
+    enabled:bool = false,
+    yearly:bool = false,
+    dates:Vec<i64> = [],
+    months:Vec<i64> = [],
+    positions:Vec<i64> = [],
+    weekdays:Vec<i64> = [],
+}
+
+priv fn signed_rank(text:str,max:i64) -> Option<i64> {
+    if text.is_empty() || text.len()>3 {return .None}
+    let pos=if text.starts_with("-") || text.starts_with("+") {1u64} else {0u64}
+    let n=std.num.parse_u64(text[pos..text.len()]) ?? return .None
+    if n==0 || n>max.to_u64() {return .None}
+    .Some(if text.starts_with("-") {-n.to_i64()} else {n.to_i64()})
+}
+
+priv fn month_pattern(mut event:Window,byday:str,yearly:bool) -> bool {
+    let names:Vec<str>=["MO","TU","WE","TH","FR","SA","SU"]
+    event.pattern.enabled=true
+    event.pattern.yearly=yearly
+    if byday!="" {
+        for field in byday.split(",") {
+            if field.len()<2 || field.len()>4 || !field.is_char_boundary(field.len()-2) {return false}
+            let label=field[field.len()-2..field.len()]
+            if !names.contains(label) {return false}
+            let rank=if field.len()==2 {0i64} else {signed_rank(field[0..field.len()-2],5) ?? return false}
+            if yearly && rank!=0 && event.pattern.months.is_empty() {return false}
+            for i in 0..names.len() {
+                if names[i]!=label {continue}
+                let key=rank*7+i.to_i64()
+                if event.pattern.weekdays.contains(key) {return false}
+                event.pattern.weekdays.push(key)
+            }
+        }
+    }
+    if !event.pattern.positions.is_empty() && ((byday=="" && event.pattern.dates.is_empty()) ||
+        (yearly && event.pattern.months.len()!=1)) {return false}
+    let first=seconds(event.start) ?? return false
+    let date=std.time.utc(std.time.Timestamp {ns:first*1000000000}).date
+    let day=date.day.to_i64()
+    let base=std.time.days_from_civil(date)+1-day
+    selected_dates(event.pattern,date.year.to_i64(),date.month.to_i64(),base,day).contains(day)
+}
+
+priv fn selected_dates(p:MonthPattern,year:i64,month:i64,base:i64,anchor:i64) -> Vec<i64> {
+    let choices:Vec<i64> = []
+    if !p.months.is_empty() && !p.months.contains(month) {return move choices}
+    let leap=year%4==0 && (year%100!=0 || year%400==0)
+    let last=if month==2 {if leap {29i64} else {28i64}}
+        else if month==4 || month==6 || month==9 || month==11 {30i64} else {31i64}
+    if p.dates.is_empty() && p.weekdays.is_empty() {
+        if anchor<=last {choices.push(anchor)}
+        return move choices
+    }
+    for d in 1i64..last+1 {
+        if !p.dates.is_empty() && !p.dates.contains(d) && !p.dates.contains(d-last-1) {continue}
+        let wd=((base+d+2)%7+7)%7
+        if !p.weekdays.is_empty() && !p.weekdays.contains(wd) &&
+            !p.weekdays.contains(wd+7*((d-1)/7+1)) && !p.weekdays.contains(wd-7*((last-d)/7+1)) {continue}
+        choices.push(d)
+    }
+    if p.positions.is_empty() {return move choices}
+    let result:Vec<i64> = []
+    for i in 0..choices.len() {
+        if p.positions.contains(i.to_i64()+1) || p.positions.contains(i.to_i64()-choices.len().to_i64()) {
+            result.push(choices[i])
+        }
+    }
+    move result
+}
+
+priv fn month_occurrences(event:Window,first:i64,finish:i64,lo:i64,hi:i64,limit:u64) -> Vec<i64> {
+    let starts:Vec<i64> = []
+    let anchor=std.time.utc(std.time.Timestamp {ns:first*1000000000}).date
+    let base=std.time.days_from_civil(anchor)
+    let ordinal=0u64
+    let margin=if event.zone.is_some() {86400i64} else {0i64}
+    let by_year=event.pattern.yearly
+    for i in 0i64..7100 {
+        let delta=if by_year {i} else {i*event.months}
+        if delta>7100 {break}
+        let .Some(date)=std.time.add_months_checked(anchor,delta) else {break}
+        if date.year>2262 {break}
+        let start=std.time.days_from_civil(date)-date.day.to_i64()+1
+        let at=first+(start-base)*86400
+        if at-margin>=hi || at-margin>event.until {break}
+        if by_year && (date.year.to_i64()-anchor.year.to_i64())%(event.months/12)!=0 {continue}
+        if event.count==0 && at+31*86400+finish-first+margin<=lo {continue}
+        let dates=selected_dates(event.pattern,date.year.to_i64(),date.month.to_i64(),start,anchor.day.to_i64())
+        for day in dates {
+            let instant=at+(day-1)*86400
+            if instant<first {continue}
+            if instant-margin>=hi || instant-margin>event.until || (event.count>0 && ordinal>=event.count) {return move starts}
+            ordinal+=1
+            let end=finish+(instant-first)
+            if end+margin>lo && occurs(event,instant,end,lo,hi) {
+                starts.push(instant)
+                if starts.len()>=limit {return move starts}
+            }
+        }
+    }
+    move starts
+}
+
+test "month selectors count only actual dates and apply set positions last" {
+    let first=seconds("20240101T000000Z") ?? {assert false;return}
+    let finish=seconds("20250101T000000Z") ?? {assert false;return}
+    for rule in ["FREQ=MONTHLY;BYDAY=-1WE;COUNT=2","FREQ=MONTHLY;BYDAY=WE;BYSETPOS=-1;COUNT=2",
+        "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=2","FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=2"] {
+        let event=Window {start:"20240131T100000Z"}
+        assert recurrence(mut event,rule,false)
+        let list=occurrences(event,first,finish,3) ?? {assert false;return}
+        let expected=if rule.contains("-1WE") || rule.contains("BYDAY=WE;") {"20240228T100000Z"} else {"20240229T100000Z"}
+        assert list.len()==2 && utc_text(list[0])==event.start && utc_text(list[1])==expected
+    }
+    let yearly=Window {start:"20240131T100000Z"}
+    assert recurrence(mut yearly,"FREQ=YEARLY;BYMONTH=1,2,3;BYMONTHDAY=31;COUNT=2",false)
+    let values=occurrences(yearly,first,finish,2) ?? {assert false;return}
+    assert values.len()==2 && utc_text(values[1])=="20240331T100000Z"
+    for bad in ["BYDAY=0MO","BYDAY=-6FR","BYDAY=😀","BYMONTHDAY=0","BYMONTHDAY=32","BYMONTH=13","BYSETPOS=1","BYDAY=MO;BYSETPOS=-1"] {
+        let event=Window {start:"20240131T100000Z"}
+        assert !recurrence(mut event,"FREQ=MONTHLY;$bad",false)
+    }
+}
+
+test "Sunday week starts and weekday-only daily series preserve interval and count" {
+    let first=seconds("20240101T000000Z") ?? {assert false;return}
+    let finish=seconds("20250101T000000Z") ?? {assert false;return}
+    let weekly=Window {start:"20240107T100000Z"}
+    assert recurrence(mut weekly,"FREQ=WEEKLY;BYDAY=SU,MO;INTERVAL=2;WKST=SU;COUNT=3",false)
+    let days=occurrences(weekly,first,finish,3) ?? {assert false;return}
+    assert days.len()==3 && utc_text(days[1])=="20240108T100000Z" && utc_text(days[2])=="20240121T100000Z"
+    let daily=Window {start:"20240105T100000Z"}
+    assert recurrence(mut daily,"FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR;COUNT=2",false)
+    let list=occurrences(daily,first,finish,2) ?? {assert false;return}
+    assert list.len()==2 && utc_text(list[1])=="20240108T100000Z"
+}

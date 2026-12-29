@@ -1,0 +1,48 @@
+namespace proton
+
+// Only member_origin-validated hosts and generated member labels enter this
+// plist. It carries no credentials, trust certificates or device management.
+priv fn iphone_payload(id:str,kind:str,title:str) -> Option<str> needs {std.sys.Random} {
+    let uuid=creation_uuid() ?? return .None
+    .Some("<dict><key>PayloadType</key><string>$kind</string><key>PayloadIdentifier</key><string>$id</string><key>PayloadUUID</key><string>$uuid</string><key>PayloadVersion</key><integer>1</integer><key>PayloadDisplayName</key><string>VultiMail $title</string>")
+}
+
+priv fn iphone_account(site:JoinSite,id:str,service:str,title:str) -> Option<str> needs {std.sys.Random} {
+    let name=std.text.ascii_lower_str(service)
+    let xml=iphone_payload("$id.$name","com.apple.$name.account",title) ?? return .None
+    let parts=site.dav.split(":")
+    let host=parts[0]
+    let port=if parts.len()==2 {parts[1].clone()} else {"443"}
+    xml.push("<key>${service}AccountDescription</key><string>VultiMail $title</string>")
+    xml.push("<key>${service}HostName</key><string>$host</string><key>${service}Port</key><integer>$port</integer>")
+    xml.push("<key>${service}UseSSL</key><true/><key>${service}PrincipalURL</key><string>https://$host:$port/vulti/</string>")
+    xml.push("<key>${service}Username</key><string>${site.label}</string></dict>")
+    .Some(move xml)
+}
+
+// The approving browser can download only its own password-free settings.
+// Socket activation starts a fresh process after the enrollment commits.
+fn iphone_profile(site:JoinSite,token:str) -> str needs {std.sys.Random,std.sys.Clock,std.os.Libc,PrivateOwner} {
+    if !join_hex(token) {return ""}
+    let grant=private_profile("${site.home}/iphone-profile").split("|")
+    if grant.len()!=3 || !std.crypto.ct_eq(grant[0],fixture_digest(token)) {return ""}
+    let until=std.num.parse_u64(grant[1]) ?? return ""
+    let now=join_now()
+    if now==0 || now>=until || until-now>900 {return ""}
+    // Previous deployments stored only the calendar flag.
+    if grant[2]=="true" || grant[2]=="false" {return iphone_xml(site,grant[2]=="true")}
+    if !grant[2].starts_with("<?xml ") {return ""}
+    grant[2].clone()
+}
+
+fn iphone_xml(site:JoinSite,calendars:bool) -> str needs {std.sys.Random} {
+    let id="org.vultimail.${site.dav.replace(":", "-")}.${site.label}"
+    let title=if calendars {"Contacts &amp; Calendars"} else {"Contacts"}
+    let xml="<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\">"
+    xml.push(iphone_payload(id,"Configuration",title) ?? return "")
+    xml.push("<key>PayloadContent</key><array>")
+    xml.push(iphone_account(site,id,"CardDAV","Contacts") ?? return "")
+    if calendars {xml.push(iphone_account(site,id,"CalDAV","Calendars") ?? return "")}
+    xml.push("</array></dict></plist>")
+    move xml
+}

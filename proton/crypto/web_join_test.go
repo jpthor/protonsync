@@ -1,0 +1,481 @@
+//go:build vmfixture
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	srp "github.com/ProtonMail/go-srp"
+	pgp "github.com/ProtonMail/gopenpgp/v2/crypto"
+)
+
+// Only the native mock owner accepts this public synthetic identity.
+func TestWebJoin(t *testing.T) {
+	t.Run("separate devices", func(t *testing.T) { webJoin(t, false, "both") })
+	t.Run("select all", func(t *testing.T) { webJoin(t, true, "both") })
+	t.Run("agent only", func(t *testing.T) { webJoin(t, true, "agent") })
+	t.Run("contacts only", func(t *testing.T) { webJoin(t, true, "contacts") })
+	t.Run("profile cannot go outside Proton", func(t *testing.T) { webJoin(t, true, "external") })
+	t.Run("old browser no email consent", func(t *testing.T) { webJoin(t, true, "legacy") })
+	t.Run("Android only", func(t *testing.T) { webJoin(t, false, "android") })
+}
+func webJoin(t *testing.T, all bool, mode string) {
+	bin := os.Getenv("VULTIMAIL_AUTH_MOCK_BIN")
+	if bin == "" || os.Getuid() == 0 {
+		t.Skip("requires nonroot mock owner")
+	}
+	root := fixture[string](t)(os.MkdirTemp("/tmp", "join-"))
+	defer os.RemoveAll(root)
+	home := root + "/auth"
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	label := "family-" + digest(enrollmentUser)[:16]
+	ticket := strings.Repeat("c", 64)
+	if err := os.MkdirAll(root+"/test/access", 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(root+"/"+name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("test/permit", fmt.Sprintf("%s|%d", digest(ticket), time.Now().Unix()+3600))
+	write("calendars.json", `{"Code":1000,"Calendars":[{"ID":"original","Members":[{"Email":"fixture@example.invalid","Name":"Mine","Color":"#273eb2"}]},{"ID":"shared","Members":[{"Name":"Someone else","AddressID":"other"},{"Name":"Shared","AddressID":"fixture-address","Color":"#8080FF"}]}]}`)
+	ring, _, pub := mailFixture(t)
+	write("keys.json", string(driveJSON(record{"Code": 1000, "RecipientType": 1, "Keys": []record{{"PublicKey": pub}}})))
+	if mode == "external" {
+		write("keys.json", `{"Code":1000,"RecipientType":2,"Keys":[]}`)
+	}
+	write("draft.json", `{"Code":1000,"Message":{"ID":"profile-draft"}}`)
+	write("upload.json", `{"Code":1000,"Attachment":{"ID":"profile-file"}}`)
+	write("send.json", `{"Code":1000,"Sent":{"ID":"profile-sent"}}`)
+	socket := root + "/socket"
+	listener := fixture[*net.UnixListener](t)(net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"}))
+	defer listener.Close()
+	serve := func() *exec.Cmd {
+		file := fixture[*os.File](t)(listener.File())
+		defer file.Close()
+		cmd := exec.Command(bin, "--web-join")
+		cmd.ExtraFiles = []*os.File{file}
+		cmd.Env = []string{"VULTIMAIL_AUTH_DIR=" + home, "VULTIMAIL_MOCK_DIR=" + root, "VM_ENROLL_FIXTURE=1", "VM_MAIL_CAPTURE=1",
+			"VULTIMAIL_JOIN_FP=" + strings.Repeat("F", 40), "VULTIMAIL_REMOTE_LABEL=" + label,
+			fmt.Sprintf("VULTIMAIL_JOIN_WORKER=%d", os.Getuid()+1), "VULTIMAIL_AUTH_HOST=auth.example.invalid",
+			"VULTIMAIL_MCP_HOST=mcp.example.invalid", "VULTIMAIL_DAV_HOST=dav.example.invalid"}
+		if all {
+			cmd.Env = append(cmd.Env, "VM_ENROLL_SEND=1")
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+		return cmd
+	}
+	cmd := serve()
+	nonce := ""
+	var cookies []*http.Cookie
+	call := func(action string, fields record, status int) record {
+		t.Helper()
+		c := fixture[net.Conn](t)(net.Dial("unix", socket))
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(10 * time.Second))
+		fields["action"] = action
+		if action != "pair" && fields["ticket"] == nil {
+			fields["ticket"] = ticket
+		}
+		if action != "pair" && nonce != "" {
+			fields["nonce"] = nonce
+		}
+		data := driveJSON(fields)
+		fmt.Fprintf(c, "POST /join/%s HTTP/1.1\r\nHost: auth.example.invalid\r\nOrigin: https://auth.example.invalid\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", label, len(data), data)
+		resp := fixture[*http.Response](t)(http.ReadResponse(bufio.NewReader(c), nil))
+		defer resp.Body.Close()
+		if resp.StatusCode != status || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected %s response %d", action, resp.StatusCode)
+		}
+		if action == "approve" {
+			cookies = resp.Cookies()
+		}
+		if status != 200 {
+			return nil
+		}
+		out := fixture[[]byte](t)(io.ReadAll(resp.Body))
+		if bytes.Contains(out, []byte("fixture-access")) || bytes.Contains(out, []byte("fixture-refresh")) || bytes.Contains(out, []byte("PrivateKey")) {
+			t.Fatal("owner data in response")
+		}
+		var result record
+		if err := json.Unmarshal(out, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	bearer := "vm1_" + strings.Repeat("a", 64)
+	binding := digest("vultimail-agent-v1|" + label + "|auth.example.invalid|mcp.example.invalid|" + bearer)
+	call("pair", record{"digest": binding}, 403)
+	call("begin", record{"address": "wrong@example.invalid"}, 403)
+	call("begin", record{"address": enrollmentUser, "ticket": strings.Repeat("1", 64)}, 403)
+	call("begin", record{"address": enrollmentUser, "password": "unexpected"}, 403)
+	begin := call("begin", record{"address": enrollmentUser}, 200)
+	nonce = begin["nonce"].(string)
+	info := begin["info"].(map[string]any)
+	auth := fixture[*srp.Auth](t)(srp.NewAuth(4, enrollmentUser, []byte(enrollmentPassword), info["Salt"].(string), info["Modulus"].(string), info["ServerEphemeral"].(string)))
+	proofs := fixture[*srp.Proofs](t)(auth.GenerateProofs(2048))
+	call("approve", record{"consent": true}, 403)
+	challenge := call("proof", record{"client": proofs.ClientEphemeral, "proof": proofs.ClientProof}, 200)
+	if challenge["proof"] != base64.StdEncoding.EncodeToString(proofs.ExpectedServerProof) || challenge["second"] != true {
+		t.Fatal("server proof or factor missing")
+	}
+	unlock := call("confirm", record{"factor": "123456"}, 200)
+	salt := fixture[[]byte](t)(base64.StdEncoding.DecodeString(unlock["salt"].(string)))
+	derived := fixture[[]byte](t)(srp.MailboxPassword([]byte(enrollmentPassword), salt))
+	if choice := call("unlock", record{"derived": string(derived[len(derived)-31:])}, 200); choice["step"] != "approve" || choice["send"] != all || !strings.Contains(fmt.Sprint(choice["calendars"]), "Shared") || strings.Contains(fmt.Sprint(choice["calendars"]), "Someone else") {
+		t.Fatal("no consent prompt")
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatal("persisted before consent")
+	}
+	call("pair", record{"digest": binding}, 403)
+	old := call("offer", record{}, 200)["link"].(string)
+	link := call("offer", record{}, 200)["link"].(string)
+	if len(link) != 64 || link == old || link == ticket || link == nonce {
+		t.Fatal("offer not independent")
+	}
+	call("pair", record{"digest": binding, "link": old}, 403)
+	call("pair", record{"digest": binding, "link": ticket}, 403)
+	call("pair", record{"digest": bearer, "link": link}, 403)
+	if call("status", record{}, 200)["step"] != "waiting" {
+		t.Fatal("unexpected match")
+	}
+	pair := call("pair", record{"digest": binding, "link": link}, 200)
+	if pair["receipt"] != nil || pair["code"] != nil || pair["expires"].(float64) > float64(time.Now().Unix()+300) {
+		t.Fatal("unexpected pairing response")
+	}
+	call("pair", record{"digest": digest("other"), "link": link}, 403)
+	receipt := call("status", record{}, 200)["receipt"].(string)
+	if len(receipt) != 64 || receipt == link || receipt == ticket {
+		t.Fatal("approval not bound to browser")
+	}
+	call("status", record{"ticket": link}, 403)
+	if call("approve", record{"consent": true, "receipt": link, "permissions": record{"agent": true}, "calendars": []string{}}, 200)["step"] != "expired" {
+		t.Fatal("incorrect confirmation")
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatal("published before browser approval")
+	}
+	permissions := record{"agent": true, "iphone": true, "android": true, "phone_calendar": true}
+	if all {
+		for _, k := range []string{"content", "send", "contacts", "edit_contacts", "calendar", "edit_events", "drive"} {
+			permissions[k] = true
+		}
+	}
+	calendars := []string{"original", "shared"}
+	if mode != "both" {
+		permissions = record{"iphone": mode != "android", "android": mode == "android"}
+		calendars = []string{}
+	}
+	if all && mode != "legacy" {
+		permissions["email_setup"] = true
+		if mode == "agent" {
+			permissions = record{"agent": true, "email_setup": true}
+		}
+		if mode == "both" || mode == "agent" {
+			permissions["setup_link"] = true
+		}
+	}
+	noMailMutation(t, root, "draft", "upload", "send")
+	confirm := record{"consent": true, "permissions": permissions, "calendars": calendars}
+	if mode == "both" && !all {
+		confirm["receipt"] = receipt
+	}
+	done := call("approve", confirm, 200)
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	var mailed string
+	if all && mode != "external" && mode != "legacy" {
+		secrets := []string{ticket, nonce, bearer, link, receipt}
+		if mode != "agent" {
+			secrets = append(secrets, done["iphone"].(string), cookies[0].Value)
+		}
+		mailed = checkSetupMail(t, root, ring, label, mode, done, secrets)
+	} else {
+		noMailMutation(t, root, "draft", "upload", "send")
+	}
+	if permissions["setup_link"] == true {
+		prefix := "https://auth.example.invalid/connect.txt#" + label + "."
+		bot, ok := done["bot_link"].(string)
+		until := int64(done["claim_until"].(float64))
+		if !ok || !strings.HasPrefix(bot, prefix) || len(bot) != len(prefix)+64 || done["paired"] != nil || until < time.Now().Unix()+259180 || until > time.Now().Unix()+259200 {
+			t.Fatal("missing pending link")
+		}
+		secret := strings.TrimPrefix(bot, prefix)
+		pending := string(fixture[[]byte](t)(os.ReadFile(home + "/pending-agent")))
+		if strings.Contains(pending, secret) {
+			t.Fatal("unhashed link")
+		}
+		for _, name := range []string{"worker.json", "current"} {
+			if _, err := os.Stat(root + "/test/access/" + name); !os.IsNotExist(err) {
+				t.Fatal("access before redemption")
+			}
+		}
+		// An expired invitation cannot start a login but must not shorten the independently authorized link.
+		write("test/permit", digest(ticket)+"|1")
+		claim := serve()
+		call("begin", record{"address": enrollmentUser}, 403)
+		call("pair", record{"digest": binding, "link": ticket}, 403)
+		call("pair", record{"digest": binding, "link": secret, "extra": true}, 403)
+		write("auth/pending-agent", strings.Replace(pending, fmt.Sprint(until), "1", 1))
+		call("pair", record{"digest": binding, "link": secret}, 403)
+		write("auth/pending-agent", pending)
+		claimed := call("pair", record{"digest": binding, "link": secret}, 200)
+		if err := claim.Wait(); err != nil || claimed["active"] != true || claimed["step"] != "pair" {
+			t.Fatal("claim failed")
+		}
+		write("test/permit", fmt.Sprintf("%s|%d", digest(ticket), time.Now().Unix()+3600))
+		reject := serve()
+		call("pair", record{"digest": digest("another bot"), "link": secret}, 403)
+		if !strings.Contains(string(fixture[[]byte](t)(os.ReadFile(root+"/test/access/current"))), binding) {
+			t.Fatal("claim replaced")
+		}
+		if err := reject.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		reject.Wait()
+		if mode == "agent" {
+			if done["iphone"] != nil || done["android"] != nil || len(cookies) > 0 {
+				t.Fatal("phone granted")
+			}
+			return
+		}
+	} else if done["bot_link"] != nil {
+		t.Fatal("extra agent link")
+	}
+	if mode == "android" {
+		if done["android"] == nil || done["iphone_profile"] != nil || len(cookies) != 0 {
+			t.Fatal("unexpected Android handoff")
+		}
+		if _, err := os.Stat(home + "/iphone-profile"); !os.IsNotExist(err) {
+			t.Fatal("unexpected profile")
+		}
+		return
+	}
+	if done["iphone_profile"] != true || len(cookies) != 1 {
+		t.Fatal("missing profile handoff")
+	}
+	cookie := cookies[0]
+	if cookie.Name != "__Host-vm-"+label || cookie.Path != "/" || cookie.Domain != "" || !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != 900 || len(cookie.Value) != 64 || cookie.Value == ticket || cookie.Value == nonce {
+		t.Fatal("invalid profile cookie")
+	}
+	download := func(value string, status int) string {
+		t.Helper()
+		c := fixture[net.Conn](t)(net.Dial("unix", socket))
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		fmt.Fprintf(c, "GET /join/%s?iphone.mobileconfig HTTP/1.1\r\nHost: auth.example.invalid\r\nCookie: unrelated=1; %s=%s\r\n\r\n", label, cookie.Name, value)
+		resp := fixture[*http.Response](t)(http.ReadResponse(bufio.NewReader(c), nil))
+		defer resp.Body.Close()
+		xml := string(fixture[[]byte](t)(io.ReadAll(resp.Body)))
+		if resp.StatusCode != status || resp.Header.Get("Cache-Control") != "no-store" || status == 403 && xml != "" {
+			t.Fatalf("profile response %d, expected %d", resp.StatusCode, status)
+		}
+		if status == 200 && (resp.Header.Get("Content-Type") != "application/x-apple-aspen-config" || !strings.Contains(resp.Header.Get("Content-Disposition"), "VultiMail.mobileconfig")) {
+			t.Fatal("incorrect profile headers")
+		}
+		return xml
+	}
+	getter := serve()
+	download("", 403)
+	download(ticket, 403)
+	xml := download(cookie.Value, 200)
+	if mailed != "" && xml != mailed {
+		t.Fatal("emailed and downloaded profiles differ")
+	}
+	if err := getter.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{cookie.Value, nonce, ticket, bearer, done["iphone"].(string), "Password", enrollmentUser} {
+		if strings.Contains(xml, secret) {
+			t.Fatal("secret in profile")
+		}
+	}
+	if strings.Contains(xml, "com.apple.caldav.account") != (mode == "both") {
+		t.Fatal("wrong calendar scope")
+	}
+	for _, kind := range []string{"CardDAV", "CalDAV"} {
+		if kind == "CalDAV" && mode != "both" {
+			continue
+		}
+		for _, field := range []string{"Username</key><string>" + label + "</string>", "UseSSL</key><true/>", "PrincipalURL</key><string>https://dav.example.invalid:443/vulti/</string>", "Port</key><integer>443</integer>", "HostName</key><string>dav.example.invalid</string>"} {
+			if !strings.Contains(xml, "<key>"+kind+field) {
+				t.Fatal("profile missing", kind, field)
+			}
+		}
+	}
+	if mode != "both" {
+		if strings.Contains(string(fixture[[]byte](t)(os.ReadFile(home+"/policy.json"))), `"send"`) {
+			t.Fatal("persistent send grant")
+		}
+		write("auth/iphone-profile", digest(cookie.Value)+"|1|false")
+		serve()
+		download(cookie.Value, 403)
+		return
+	}
+	if !all && done["paired"] != true || done["bearer"] != nil || done["step"] != "done" || done["iphone"] == done["android"] || done["username"] != label {
+		t.Fatal("incomplete handoff")
+	}
+	worker := string(fixture[[]byte](t)(os.ReadFile(root + "/test/access/worker.json")))
+	if strings.Contains(worker, "original") || strings.Contains(worker, `"services":[]`) == all {
+		t.Fatal("phone grants leaked into agent")
+	}
+	if all {
+		for _, g := range []string{"send", "draft", "content", "drive", "download", "event_edit", "event_create", "contact_create", "contact_edit"} {
+			if !strings.Contains(worker, `"`+g+`"`) {
+				t.Fatal("missing permission", g)
+			}
+		}
+	}
+	grant := string(fixture[[]byte](t)(os.ReadFile(root + "/test/access/current")))
+	if !strings.Contains(grant, binding) {
+		t.Fatal("invalid bearer binding")
+	}
+	config := string(fixture[[]byte](t)(os.ReadFile(filepath.Join(home, "config.json"))))
+	for _, want := range []string{"Mine", "Shared", "273EB2", "8080FF", "calendar-2"} {
+		if !strings.Contains(config, want) {
+			t.Fatal("missing calendar metadata", want)
+		}
+	}
+	for _, device := range []string{"iphone", "android"} {
+		password := done[device].(string)
+		header := "Basic " + base64.StdEncoding.EncodeToString([]byte(label+":"+password))
+		if !strings.Contains(config, digest(header)) || strings.Contains(config, password) {
+			t.Fatal("DAV pairing")
+		}
+	}
+	// An upgrade must repair a pre-existing pair without replacing its devices,
+	// changing its sync binding, or transferring a grant to another calendar.
+	legacy := strings.NewReplacer(`"title":"Mine"`, `"title":"(unnamed)"`, `"title":"Shared"`, `"title":"(unnamed)"`).Replace(config)
+	write("auth/config.json", legacy)
+	if err := os.Mkdir(home+"/mock-adapter", 0711); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(home+"/mock-adapter", 0711); err != nil {
+		t.Fatal(err)
+	}
+	owner := exec.Command(bin, "--serve-agent")
+	write("users.json", `{"Code":1000,"User":{"ID":"fixture-owner"}}`)
+	write("addresses.json", `{"Code":1000,"Addresses":[{"ID":"fixture-address","Email":"fixture@example.invalid","Status":1,"Send":1,"Keys":[{"ID":"fixture-key","Primary":1,"PrivateKey":"fixture"}]}]}`)
+	owner.Env = []string{"VULTIMAIL_AUTH_DIR=" + home, "VULTIMAIL_MOCK_DIR=" + root}
+	if err := owner.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { owner.Process.Kill(); owner.Wait() }()
+	var labels []byte
+	for i := 0; i < 100; i++ {
+		labels, _ = os.ReadFile(home + "/calendar-labels.json")
+		if len(labels) > 0 {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	var resolved map[string]map[string]string
+	if json.Unmarshal(labels, &resolved) != nil || len(resolved) != 2 {
+		t.Fatal("missing legacy metadata")
+	}
+	for id, want := range map[string]string{"original": "Mine", "shared": "Shared"} {
+		pin := digest(`["calendar","fixture-owner","` + id + `"]`)
+		if resolved[pin]["title"] != want {
+			t.Fatal("wrong legacy metadata")
+		}
+	}
+	if got := string(fixture[[]byte](t)(os.ReadFile(home + "/config.json"))); got != legacy {
+		t.Fatal("device or sync binding changed")
+	}
+	serve()
+	call("pair", record{"digest": binding}, 403)
+	if call("begin", record{"address": enrollmentUser}, 200)["step"] != "used" {
+		t.Fatal("replay accepted")
+	}
+}
+
+func checkSetupMail(t *testing.T, root string, ring *pgp.KeyRing, label, mode string, done record, secrets []string) string {
+	t.Helper()
+	draft := mailRecord(t, root, "draft.request")["Message"].(record)
+	to := draft["ToList"].([]any)
+	if len(to) != 1 || to[0].(record)["Address"] != enrollmentUser || draft["Sender"].(record)["Address"] != enrollmentUser || len(draft["CCList"].([]any)) != 0 || len(draft["BCCList"].([]any)) != 0 || draft["Subject"] != "Your VultiMail setup" {
+		t.Fatal("unexpected profile message")
+	}
+	packages := mailRecord(t, root, "send.request")["Packages"].([]any)
+	pack := packages[0].(record)
+	targets := pack["Addresses"].(record)
+	if len(packages) != 1 || len(targets) != 1 || pack["Type"] != float64(1) || targets[enrollmentUser] == nil {
+		t.Fatal("not an internal self-send")
+	}
+	target := targets[enrollmentUser].(record)
+	decode := func(v any) []byte { return fixture[[]byte](t)(base64.StdEncoding.DecodeString(v.(string))) }
+	open := func(packet any, data []byte) string {
+		encrypted := pgp.NewPGPSplitMessage(decode(packet), data).GetPGPMessage()
+		return string(fixture[*pgp.PlainMessage](t)(ring.Decrypt(encrypted, nil, pgp.GetUnixTime())).GetBinary())
+	}
+
+	body := strings.ReplaceAll(open(target["BodyKeyPacket"], decode(pack["Body"])), "\r\n", "\n")
+	if link, ok := done["bot_link"].(string); ok {
+		if !strings.Contains(body, "Connect me to VultiMail\n"+link) || !strings.Contains(body, "72 hours") {
+			t.Fatal("email and browser links differ")
+		}
+	} else if strings.Contains(body, "connect.txt") {
+		t.Fatal("agent link without consent")
+	}
+	for _, secret := range secrets {
+		if strings.Contains(body, secret) {
+			t.Fatal("unexpected credential in email")
+		}
+	}
+	if mode == "agent" {
+		noMailMutation(t, root, "upload")
+		if strings.Contains(body, "mobileconfig") {
+			t.Fatal("unexpected profile")
+		}
+		return ""
+	}
+	calendars := mode == "both"
+	raw := fixture[[]byte](t)(os.ReadFile(root + "/upload.request"))
+	reader := multipart.NewReader(bytes.NewReader(raw), string(raw[2:62]))
+	fields := map[string][]byte{}
+	for {
+		part, err := reader.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields[part.FormName()] = fixture[[]byte](t)(io.ReadAll(part))
+	}
+	if string(fields["Filename"]) != "VultiMail.mobileconfig" || string(fields["MIMEType"]) != "application/x-apple-aspen-config" || string(fields["MessageID"]) != "profile-draft" {
+		t.Fatal("wrong profile metadata")
+	}
+	xml := open(target["AttachmentKeyPackets"].(record)["profile-file"], fields["DataPacket"])
+	if !strings.Contains(xml, "com.apple.carddav.account") || strings.Contains(xml, "com.apple.caldav.account") != calendars || !strings.Contains(xml, label) || !strings.Contains(body, "VultiMail.mobileconfig") || !strings.Contains(body, "dav.example.invalid") {
+		t.Fatal("wrong profile or instructions")
+	}
+	for _, secret := range secrets {
+		if strings.Contains(xml+body, secret) {
+			t.Fatal("secret in profile email")
+		}
+	}
+	return xml
+}

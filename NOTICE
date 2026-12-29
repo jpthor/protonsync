@@ -1,0 +1,18 @@
+VultiMail
+Copyright 2026 The VultiMail contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE), except for
+the material below, which keeps its own licence.
+
+- proton/: MIT License, Copyright (c) 2026 William Wilamo
+  (proton/LICENSE). Ported from ProtonLite, whose protocol work comes from
+  Proton's MIT-licensed libraries. See deploy/PROTONLITE-NOTICES.md and
+  proton/crypto/GO-SRP-LICENSE.txt.
+- proton/vmdb: includes code from Blood, Copyright (c) 2026 Anomaly.
+  MIT License (proton/vmdb/Blood-LICENSE).
+- native/portal/: the web enrollment client and Grok helper. GPL-3.0-only.
+  The client uses @protontech/crypto from Proton AG. See native/portal/LICENSE
+  and native/portal/NOTICE.
+
+Bundled third-party dependencies retain their own licences. The Linux
+suite supplies licence texts and attributions in the licenses directory.

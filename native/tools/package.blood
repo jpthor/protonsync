@@ -1,0 +1,9 @@
+Package {
+    name: "vmtools"
+    version: "0.1.0"
+    entry: "vmtools.main"
+    ffi: .Some { value: Ffi {
+        symbols: ["getuid", "geteuid", "setrlimit", "umask"]
+    } }
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

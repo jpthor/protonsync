@@ -1,0 +1,331 @@
+# Invite a member to VultiMail
+
+Ask your agent to “invite alex@example.invalid to my VultiMail server”.
+After approval, the issuer registers that address with the server and
+sends an invitation with a private sign-in link. The member opens it, signs
+in and chooses permissions. No reply, SSH, Linux login, GnuPG setup or
+terminal approval is required from the member. The inviting agent does
+not receive the sign-in link or the credentials in its tool result.
+
+This is an opt-in, trusted family deployment. The VPS administrator and HTTPS
+proxy must be trusted. Each account has its own owner, worker, adapter socket,
+policy and one active 90-day bearer. The link cannot be reused to replace an existing enrollment.
+This supports [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+POST with a bearer and a known Content-Length. The member's bot uses
+the supplied stdio client with a private home and Node 20+. OAuth-only clients,
+SSE subscriptions, chunked requests and SimpleLogin are unsupported.
+Existing local stdio and phone credentials stay separate. An agent does
+not inherit shared calendars, phone grants or access to another mailbox.
+
+## Private startup YAML
+
+After verifying the package, work in its extracted directory. Keep the
+deployment file outside the package and the source checkout. The repository
+contains only remote.example.yaml with reserved example names. Replace all
+three hosts and the sender before use. The issuer public key can stay
+"pending" while preparing the issuer. No Proton or agent secrets belong here.
+
+```sh
+install -m600 remote.example.yaml "$HOME/remote.yaml"
+# Edit the private copy, then preview the matching service settings.
+./remote.sh render issuer "$HOME/remote.yaml"
+./remote.sh render browser "$HOME/remote.yaml"
+./remote.sh render caddy "$HOME/remote.yaml"
+```
+
+Use the flat YAML mapping shown in the example. All fields are required.
+Use lowercase DNS names without scheme, path or port. Use plain scalar
+values or simple double quotes. Blank lines and comments are accepted.
+Nested mappings, duplicate or unknown fields, escapes, tags, document
+streams and environment expansion are rejected. The installer uses jq
+to validate this restricted format. All names below are examples.
+
+## Prepare the issuer once
+
+1. Use the same verified native suite build for the issuer and droplet.
+   Follow [upgrade](UPGRADE.md) for an installed native connector. If it
+   is a legacy system, follow [migration](README.md) or [tini](CONTAINER.md)
+   with the owner. Preserve existing approvals, sessions and DAV state.
+2. The **issuer's human login owner** follows [invitation configuration](../proton/transport/FAMILY.md).
+   Verify the Proton account, active sender, send grant and INBOX. Preserve the
+   default sender. In the private owner directory set the mode-0600
+   `dav-invitations.json` to the issuer output after reviewing existing settings.
+   This switches this issuer's **new** invitations to agent enrollment.
+   Finish pending phone invitations before switching. Existing phone
+   pairings and the separate DAV receipt endpoint are unaffected.
+
+   ```json
+   {"origin":"https://auth.example.invalid","sender":"bot@example.invalid","agents":true}
+   ```
+
+3. Grok uses the authorized local stdio connector and calls
+   `dav_invitation_info` with `{"sender":"bot@example.invalid"}`. Require
+   `enabled=true`, `agents=true`, the exact origin and sender, and the expected
+   subject and text. Stop if any check fails. Pin the returned **public_key**
+   in issuer_public_key using a trusted channel. Never export the issuer's private
+   files or signing database. This check sends no email.
+
+## Upgrade a managed droplet
+
+Pause invitations until both hosts have the same build. For the original
+managed remote release (`4a73a12`) or a web portal installation, back up the
+Caddyfile and remote configuration privately. From the verified new suite
+directory run the following commands.
+
+```sh
+sha256sum -c SHA256SUMS
+sudo /opt/vultimail-remote/remote.sh status
+sudo ./remote.sh upgrade
+```
+
+Keep the existing YAML, issuer key and phone gateway. The upgrade prints
+the location of a root-only snapshot of the previous executables and auth
+routes. Merge the DAV import in the example below before the site's fallback
+handler. Validate and reload Caddy, then check that /agents loads /join.js
+and existing phones still sync. Upgrade the issuer following [UPGRADE.md](UPGRADE.md).
+Old reply-based invitations need a new invitation after the upgrade. Preserve
+existing enrolled users. Only an unused locked slot can be converted to
+browser enrollment automatically.
+
+## Droplet installation
+
+The supplied script targets a fresh remote installation alongside the existing
+phone service. Use Ubuntu 24.04 with systemd, Caddy running as caddy, jq, GnuPG,
+loginctl, util-linux, CA certificates and tzdata. Point auth.example.invalid and
+mcp.example.invalid at the droplet and verify both IPv4 and any IPv6 records.
+Expose HTTPS and keep receiver_port local. Preserve dav.example.invalid and all existing
+phone routes. Back up Caddy configuration and check for conflicts in the
+vmr- and vmo- unit and account names before installation.
+
+Restrict Caddy administration to the service
+user. Use a [private Unix admin socket](https://caddyserver.com/docs/caddyfile/options#admin)
+in the global Caddy block, e.g. `admin unix//run/caddy-admin/admin.sock`.
+For the standard /usr/bin/caddy service, merge this systemd drop-in, adjusting
+the binary path if necessary.
+
+```ini
+[Service]
+RuntimeDirectory=caddy-admin
+RuntimeDirectoryMode=0700
+ExecReload=
+ExecReload=/usr/bin/caddy reload --config /etc/caddy/Caddyfile --address unix//run/caddy-admin/admin.sock
+```
+
+From a verified, root-controlled extracted **vultimail-native** directory,
+check the completed YAML. This installer refuses
+an existing remote installation. Never clear its directories to retry.
+
+```sh
+sha256sum -c SHA256SUMS
+./remote.sh check "$HOME/remote.yaml"
+sudo ./remote.sh install "$HOME/remote.yaml"
+sudo /opt/vultimail-remote/remote.sh status
+```
+
+Merge the rendered caddy settings into /etc/caddy/Caddyfile. Keep existing phone handlers
+in the same auth site, using a final handle for any catch-all. Leave access
+logs, header tracing, request dumps and retries disabled. The generated
+[reverse proxies](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)
+use one HTTP/1.1 request per Unix connection. Never forward pairing cookies to
+unrelated applications. Both the phone page and agent page share a trusted host.
+
+```caddyfile
+auth.example.invalid {
+    import /etc/vultimail-remote/auth/*.caddy
+    # Retain existing phone handlers and any original /family/join here.
+}
+dav.example.invalid {
+    import /etc/vultimail-remote/dav/*.caddy
+    # Keep the existing DAV upstream in a final fallback handle.
+}
+mcp.example.invalid {
+    import /etc/vultimail-remote/mcp/*.caddy
+    handle {
+        respond 404
+    }
+}
+```
+
+Validate before changing the running configuration. Switching admin listeners
+requires a one-time Caddy restart during a maintenance window.
+
+```sh
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl daemon-reload
+sudo systemctl restart caddy
+sudo systemctl reload caddy
+curl -fsS https://auth.example.invalid/agents | grep -q 'Join VultiMail'
+curl -sS -o /dev/null -w '%{http_code}\n' https://mcp.example.invalid/mcp/unknown
+sudo systemctl start vmr-sync.service
+```
+
+Expect 404 on the unknown endpoint. Verify existing phone setup and DAV
+discovery still respond as before. After upgrading the native DAV gateway,
+the phone setup owner can merge the browser output into its existing private
+`browser.json` to show the agent link at /. Preserve both original origins.
+The direct invitation link works without this optional homepage change.
+
+## Grok's workflow
+
+1. Resolve a single exact recipient. Confirm the approved sender and the
+   template returned by `dav_invitation_info`. The private link marker
+   is replaced inside the issuer at send time. Get approval for the
+   recipient and message. Call `invite_dav_member` once with
+   `{"sender":"bot@example.invalid","address":"alex@example.invalid"}`.
+2. The issuer reserves the address, posts a signed v2 registration to
+   /family/agents and requires acknowledgment of that exact account
+   before submitting mail. Failure or timeout leaves a 24-hour reservation.
+   Check uncertain sends before retrying. A `link_sent` result confirms
+   submission, not completed enrollment. Do not poll for replies or call
+   `verify_dav_reply` in agent mode. Legacy phone invitations keep their
+   existing reply-based flow.
+3. The systemd timer prepares the account with a locked, non-login
+   service identity, encryption key, isolated sockets and Caddy routes.
+   Allow one timer interval. Check the redacted status if provisioning
+   stalls. An inactive owner is normal until approval. Never open the
+   invitation link or request an authentication value from the member.
+
+## In the member's browser
+
+The sign-in page is a VultiMail client hosted by the family administrator.
+Only proceed on the expected HTTPS hostname and if you trust the server
+operator. The operator controls both the delivered browser code and the
+server. Use a modern JavaScript-enabled browser. Disable link rewriting
+and third-party page scripts on this origin. Do not add analytics or
+service workers. The fragment in the private link is removed from the
+address bar. It is sent only inside same-origin POST requests.
+
+1. Open the invitation within 24 hours and enter the invited address.
+   It must be an active Proton address usable for sign-in. Use the link
+   again if the server is still provisioning. Browser setup has a
+   15-minute window and is limited to four starts per service lifetime.
+2. Sign in with VultiMail. The bundled Proton SRP library verifies the
+   signed parameters and computes proofs locally. Neither account nor
+   separate mailbox passwords are sent to the server. The owner service
+   submits an authenticator code to Proton when required. It checks the
+   invited address and validates the derived mailbox key. Supported flows
+   include SRP versions 3 and 4, optional authenticator codes, separate
+   mailbox passwords and supported Proton verification challenges.
+   Security-key-only accounts are unsupported.
+3. Review access and approve. All available Grok permissions and calendars
+   start selected (choose up to 32 manually for larger inventories). On iPhone, iPhone sync starts selected.
+   Consent always starts unchecked. Selecting a phone enables calendar sync by
+   default when calendars exist. You can turn it off for contacts only.
+   Only after approval is the session, including its
+   derived mailbox secret, encrypted with the service identity's GnuPG
+   key. That key unlocks unattended on this VPS. Encryption alone does
+   not protect against a compromised server. The host is trusted with
+   the full account session. The agent and devices each have separate
+   permissions and credentials.
+4. If you selected Grok, choose **Copy Grok message** on the final page
+   or copy the two lines from **Your VultiMail setup** in Proton Mail.
+   Paste them only into your own private bot chat. The link works once
+   for 72 hours. Anyone with the link can claim the access you approved.
+   No second browser confirmation is needed. Never share the original
+   invitation or the phone password. The bot needs permission to install
+   a local stdio MCP connector. Its access expires 90 days after pairing.
+5. Save each phone password before closing the page. For [iPhone](#iphone-discovery),
+   use the attachment or **Install on iPhone**. On Android use DAVx⁵ with the
+   displayed URL, username and Android password.
+
+   When the verified Proton address supports sending, VultiMail attempts
+   one encrypted email from that address to itself after approval. The
+   message contains only the selected setup items. The server sends it
+   independently of the inviting agent and the member’s Grok send grant.
+   The final page has the same setup items even if email delivery fails.
+   Keep the page open until you have saved them. The sign-in link cannot
+   reveal them again.
+   This release covers initial setup. If an existing account needs
+   recovery or renewal, contact the server operator. Never reset a
+   running account merely to issue another invitation. For emergency
+   disablement stop its vmr-, vmjoin- and vmdav- sockets and services
+   and the vmo- path and service. Revoke the Proton session in the
+   account's security settings when disconnecting the server.
+
+## iPhone discovery
+
+1. Sign in, choose **iPhone** and approve. On an iPhone the box starts checked.
+2. Save the iPhone password on the setup screen.
+3. Open **VultiMail.mobileconfig** from Proton Mail on the iPhone. In Settings,
+   choose **Profile Downloaded → Install** within eight minutes of downloading.
+   Check the unsigned profile lists the configured DAV host. Use the saved
+   password for each account when prompted.
+
+The attachment configures CardDAV and optionally CalDAV. It contains no
+password, bearer or invitation link. The attachment does not expire.
+The same file is available on the final page via **Install on iPhone**
+for 15 minutes using a secure HttpOnly cookie.
+A used invitation cannot show the password again. For manual setup, add
+CardDAV and, if enabled, CalDAV separately. Use the DAV hostname, the
+generated family username and the password for that iPhone. Leave SSL
+enabled on port 443. The account URL is `https://dav.example.invalid:443/vulti/`
+with the configured DAV host. The unauthenticated discovery response is
+401. Authenticated PROPFIND on the discovery URL redirects to /vulti/
+with 307. The principal and calendar home should return 207.
+
+When upgrading the gateway, drain sessions and restart active web-enrolled
+owner and DAV services to load the new executables. On startup the owner
+can supply missing legacy display names and colours from its own Proton
+memberships. The DAV service applies these only to authorized calendars
+with placeholder names and matching identity pins. Pairings, grants and
+sync bindings stay intact.
+
+## Member bot
+
+
+An existing verified connector for this account can keep working without
+a new enrollment. An approved email address alone does not identify a bot.
+For a new connection use the signed-in member's private, unprivileged bot
+account with its own home. The public /connect.txt instructions use the
+configured hosts and include the SHA-256 of the packaged client. Verify
+the client against the trusted suite before use. Register it as a local
+stdio MCP command using absolute paths, preserving other servers. It uses
+only Node built-ins. No Node runtime is needed on the gateway.
+
+```sh
+# Supply only the complete one-use /connect.txt# URL over private stdin
+node vultimail-grok.mjs pair auth.example.invalid mcp.example.invalid
+# After the client confirms pairing
+node vultimail-grok.mjs check
+# Command for the host's MCP registry
+node /absolute/path/to/vultimail-grok.mjs stdio
+```
+
+The helper stores a locally generated random credential in a user-only
+~/.vultimail-grok/connection.json and submits its account and host-bound
+digest for pairing. Approval stores the pending worker policy and a digest
+of the random link, scoped to the member and configured hosts. The original
+invitation and this 72-hour link have independent deadlines. Opening the
+public guide does not pair a bot. Only the first valid pairing POST can
+activate the approved policy. The helper refuses to replace a different
+account. Older open sessions may still require browser confirmation.
+Never request the connection file or expose it to a shared bot.
+
+## Operations
+
+
+The installer saves /etc/vultimail-remote/remote.yaml as root with mode 0600.
+At boot vmr-config.service validates it and prepares worker hosts and receiver
+settings before activation. Missing or invalid settings prevent startup.
+For changes, back up the YAML, drain requests and validate the edited file
+with `sudo /opt/vultimail-remote/remote.sh check /etc/vultimail-remote/remote.yaml`.
+Use `sudo /opt/vultimail-remote/remote.sh apply` in a maintenance window to
+refresh generated units, socket concurrency, timer and proxy settings.
+Review any changes to the separate issuer, browser and Caddy site blocks
+before applying. Do not change the auth origin on an enrolled installation.
+Signed receipts and the receiver ledger are bound to it. A change of MCP
+hostname invalidates previous bearer approvals and requires new pairing.
+
+Up to 16 labels can be provisioned. By default each has two simultaneous HTTP workers
+at most. The shared slice defaults to one CPU, a 640 MiB soft memory limit
+and an 896 MiB hard limit. These are ceilings, not capacity guarantees.
+Check memory pressure before adding accounts. Adjust cpu_percent, memory_high_mib and
+memory_max_mib only if the host has headroom. A busy or terminated
+request may have taken effect. Inspect state before repeating any write.
+
+If a reload fails, correct the configuration and run
+`sudo /opt/vultimail-remote/remote.sh reconcile`. The reload marker stays
+until success. For rollback stop the timer, remove the three imports and
+validate and reload Caddy. Stop remote MCP, browser and DAV sockets, owner paths and services,
+and vmr-family.service. Keep the registry, private account directories and
+existing phone services intact. No remote data is removed automatically.

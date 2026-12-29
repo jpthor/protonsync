@@ -1,0 +1,269 @@
+namespace proton
+
+struct JoinGrant {
+    agent:bool=false,content:bool=false,send:bool=false,contacts:bool=false,edit_contacts:bool=false,
+    calendar:bool=false,edit_events:bool=false,drive:bool=false,iphone:bool=false,android:bool=false,
+    email_setup:bool=false,setup_link:bool=false,phone_calendar:bool=false,selected:Vec<str>=[],
+}
+
+priv fn join_grant(req:std.json.DocNode,inventory:OwnerInventory) -> Option<JoinGrant> {
+    let keys:Vec<str>=["agent","content","send","contacts","edit_contacts","calendar","edit_events","drive","iphone","android","phone_calendar","email_setup","setup_link"]
+    let permissions=req.get("permissions") ?? return .None
+    if !owner_fields(permissions,keys) {return .None}
+    for key in keys {
+        if permissions.get(key) is .Some(v) && !v.is_bool() {return .None}
+    }
+    let plan=JoinGrant {agent:provider_bool(permissions,"agent"),send:provider_bool(permissions,"send"),
+        content:provider_bool(permissions,"content"),contacts:provider_bool(permissions,"contacts"),
+        edit_contacts:provider_bool(permissions,"edit_contacts"),calendar:provider_bool(permissions,"calendar"),
+        edit_events:provider_bool(permissions,"edit_events"),drive:provider_bool(permissions,"drive"),
+        iphone:provider_bool(permissions,"iphone"),android:provider_bool(permissions,"android"),
+        setup_link:provider_bool(permissions,"setup_link"),email_setup:provider_bool(permissions,"email_setup"),phone_calendar:provider_bool(permissions,"phone_calendar")}
+    if plan.setup_link && !plan.agent || plan.email_setup && !plan.iphone && !plan.setup_link {return .None}
+    let phones=plan.iphone || plan.android
+    if !plan.agent && (!phones || plan.content || plan.send || plan.contacts || plan.edit_contacts ||
+        plan.calendar || plan.edit_events || plan.drive) || plan.edit_contacts && !plan.contacts ||
+        plan.edit_events && !plan.calendar || plan.phone_calendar && !phones {return .None}
+    let list=req.get("calendars") ?? return .None
+    if !list.is_array() || list.len()>32 || (plan.phone_calendar || plan.calendar)!=(list.len()>0) {return .None}
+    let it=list.elems()
+    while it.next(list) is .Some(row) {
+        let id=row.as_str() ?? return .None
+        if !inventory.ids.contains(id) || plan.selected.contains(id) {return .None}
+        plan.selected.push(id.clone())
+    }
+    .Some(move plan)
+}
+
+priv fn join_profile(site:JoinSite,s:JoinState,g:JoinGrant) -> str {
+    let phones=g.iphone || g.android
+    let grants:Vec<str>=[]
+    if g.content {grants.push("content")}
+    if g.send {grants.push("send");grants.push("draft")}
+    let senders=if g.send {"[${quoted(s.a.address)}]"} else {"[]"}
+    let contacts=phones || g.contacts
+    let contact_grants:Vec<str>=[]
+    if g.contacts {contact_grants.push("contact_details")}
+    if g.edit_contacts {contact_grants.push("contact_create");contact_grants.push("contact_edit")}
+    let result="{\"fingerprint\":${quoted(site.fp)},\"user_id\":${quoted(s.a.expected)},\"address\":${quoted(s.a.address)},\"worker_uid\":${site.worker},\"mail\":true,\"blocked_senders\":[],\"folders\":[\"INBOX\"],\"grants\":${std.json.encode(grants)},\"senders\":$senders"
+    result.push(",\"contacts\":$contacts,\"contact_write\":$phones,\"contact_delete\":$phones,\"worker_contacts\":${g.contacts},\"contact_grants\":${std.json.encode(contact_grants)}")
+    if g.drive {result.push(",\"drive_root\":\"/\",\"drive_grants\":[\"tree\",\"download\"]")}
+    if !g.selected.is_empty() {
+        let aliases:Vec<str>=[]
+        for i in 1..g.selected.len() {aliases.push("\"calendar-${i+1}\":${quoted(g.selected[i])}")}
+        result.push(",\"calendar_id\":${quoted(g.selected[0])},\"calendars\":{${std.text.join(aliases,",")}},\"worker_calendar\":${g.calendar},\"calendar_write\":${g.phone_calendar},\"calendar_delete\":${g.phone_calendar},\"worker_event_create\":${g.edit_events},\"worker_event_edit\":${g.edit_events}")
+    }
+    result.push("}")
+    move result
+}
+
+priv fn join_stamp(at:i64) -> str {
+    std.time.format_rfc3339(std.time.Timestamp {ns:at*1000000000}).replace("-","").replace(":","")
+}
+
+priv fn join_dav(site:JoinSite,s:JoinState,a:Account,g:JoinGrant,now:i64) -> Option<(str,str)> needs {std.sys.Random} {
+    let devices:Vec<str>=[]
+    let credentials:Vec<str>=[]
+    let calendars:Vec<str>=[]
+    let ids:Vec<str>=[]
+    let scope=if g.phone_calendar {"sync"} else {"contacts-delete"}
+    if g.phone_calendar {
+        for i in 0..g.selected.len() {
+            let id=g.selected[i]
+            let title=""
+            let colour="5468B2"
+            for j in 0..s.inventory.ids.len() {
+                if s.inventory.ids[j]==id {
+                    let row=obj(s.inventory.rows[j])
+                    title=provider_string(row.root(),"name")
+                    let value=caladmin_colour(provider_string(row.root(),"color"))
+                    if value!="" {colour=value[1..7].clone()}
+                }
+            }
+            if title.trim()=="" || title.len()>256 {return .None}
+            let alias=a.calendar_names[i]
+            let pin=calendar_pin(a,id)
+            ids.push(pin.clone())
+            calendars.push("{\"alias\":${quoted(alias)},\"identity\":\"$pin\",\"title\":${quoted(title)},\"color\":\"$colour\"}")
+        }
+    }
+    let extra=if g.phone_calendar {",\"calendar_identities\":${std.json.encode(ids)}"} else {""}
+    for device in ["iphone","android"] {
+        if device=="iphone" && !g.iphone || device=="android" && !g.android {continue}
+        let secret=owner_nonce() ?? return .None
+        let header="Basic ${std.enc.base64_str(std.bytes.of_str("${site.label}:$secret"),.Standard)}"
+        let hash=fixture_digest(header)
+        devices.push("{\"label\":\"$device\",\"authorization_sha256\":\"$hash\",\"scope\":\"$scope\"$extra}")
+        credentials.push("\"$device\":\"$secret\"")
+    }
+    let socket="${site.base}/adapter/adapter.sock"
+    let start=join_stamp(now-604800)
+    let end=join_stamp(now+1987200)
+    let cfg="{\"socket\":${quoted(socket)},\"uid\":${site.uid},\"token\":${quoted(a.token)},\"address\":${quoted(a.address)},\"account_identity\":${quoted(binding(a,false))},\"calendar_identity\":${quoted(binding(a,true))},\"start\":\"$start\",\"end\":\"$end\",\"calendars\":[${std.text.join(calendars,",")}],\"devices\":[${std.text.join(devices,",")}]}"
+    .Some((move cfg,std.text.join(credentials,",")))
+}
+
+priv fn join_write(path:str,data:str,group:bool) -> bool needs {std.os.Libc} fails {std.os.Errno} {
+    let tmp="$path.join"
+    std.os.unlink_quiet(tmp)
+    let fd=std.os.open(tmp,std.os.O_CREAT|std.os.O_EXCL|std.os.O_CLOEXEC|std.os.O_WRONLY,0o600)?
+    defer std.os.unlink_quiet(tmp)
+    defer std.os.close(move fd)?
+    if group {std.os.fchmod(fd.borrow().raw_fd(),0o640)?}
+    std.os.write_all(fd,std.bytes.of_str(data))?
+    std.os.sync(fd)?
+    std.os.rename(tmp,path)?
+    true
+}
+
+fn join_approve(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
+    needs {std.os.Libc,std.sys.Random,std.sys.Clock,PrivateOwner,Vault,ProtonCurl} fails {std.os.Errno} {
+    if !owner_fields(req,["action","nonce","ticket","permissions","calendars","consent","receipt"]) || !provider_bool(req,"consent") {return ""}
+    let g=join_grant(req,s.inventory) ?? return ""
+    if g.email_setup {
+        let meta=owner_metadata(s.a,false,false) ?? return ""
+        if !meta.senders.contains(s.a.address) {return ""}
+    }
+    let now=join_now()
+    let digest=""
+    if g.agent && !g.setup_link {
+        let receipt=provider_string(req,"receipt")
+        if s.commitment=="" || now>=s.deadline || !std.crypto.ct_eq(s.receipt,receipt) {
+            return r#"{"step":"expired"}"#
+        }
+        digest=s.commitment.clone()
+    } else if req.get("receipt").is_some() {return ""}
+    let files=enrollment_files(join_profile(site,s,g),"",site.uid,owner_nonce()?) ?? return ""
+    let a=account_config(files.policy) ?? return ""
+    a.uid=s.a.uid.clone()
+    a.username=s.a.username.clone()
+    a.refresh=s.a.refresh.clone()
+    a.access=s.a.access.clone()
+    a.pass=s.a.pass.clone()
+    a.users=s.a.users.clone()
+    a.addresses=s.a.addresses.clone()
+    if !approved_inventory(a) {return ""}
+    let expiry=now+7776000
+    let out="{\"step\":\"done\",\"username\":${quoted(site.label)},\"dav\":\"https://${site.dav}\",\"mcp\":\"https://${site.mcp}/mcp/${site.label}\""
+    let stage=std.os.temp_dir(std.path.normalize("${site.home}/.."),"join")?
+    let dir=owner_directory(stage) ?? return ""
+    defer dir.close_quiet()
+    a.store=SessionStore {dir:dir.raw_fd(),fingerprint:site.fp.clone()}
+    let access="${site.base}/access"
+    if std.os.exists("${site.home}/policy.json")? || std.os.exists("$access/current")? {return ""}
+    if !publish_profile(stage,files) || !session_save(a,"enroll") {return ""}
+    if g.iphone || g.android {
+        let (config,credentials)=join_dav(site,s,a,g,now.to_i64()) ?? return ""
+        if !join_write("$stage/config.json",config,false)? {return ""}
+        if g.iphone {
+            s.profile=owner_nonce()?
+            // Render once so both copies have identical account UUIDs.
+            let xml=iphone_xml(site,g.phone_calendar)
+            if xml=="" {return ""}
+            let grant="${fixture_digest(s.profile)}|${now+900}|$xml"
+            if !join_write("$stage/iphone-profile",grant,false)? {return ""}
+            out.push(",\"iphone_profile\":true")
+        }
+        out.push(",$credentials")
+    }
+    if g.setup_link {
+        let link=owner_nonce()?
+        let deadline=now+259200
+        let pending="v1|$deadline|${join_link_hash(site,link)}|${fixture_digest(files.worker)}"
+        if !join_write("$stage/pending-worker",files.worker,false)? ||
+           !join_write("$stage/pending-agent",pending,false)? {return ""}
+        s.bot_link="https://${site.auth}/connect.txt#${site.label}.$link"
+        out.push(",\"bot_link\":${quoted(s.bot_link)},\"claim_until\":$deadline")
+    } else if g.agent {
+        let grant="v1|$expiry|${fixture_digest(files.worker)}|$digest\n"
+        if !join_write("$access/worker.json",files.worker,true)? || !join_write("$access/current",grant,true)? {return ""}
+        out.push(",\"paired\":true,\"expires\":$expiry")
+    }
+    std.os.sync_dir(access)?
+    std.os.sync_dir(stage)?
+    std.os.rename(stage,site.home)?
+    s.email_setup=g.email_setup
+    if g.email_setup {out.push(",\"email_setup\":true")}
+    s.step="done"
+    out.push("}")
+    move out
+}
+
+// Repair only the presentation of old web enrollments. The sidecar is
+// indexed by the existing account-bound calendar pins. No policy or device
+// file is rewritten, so paired devices and sync journals keep their identity.
+fn legacy_calendar_labels(a:Account,dir:str) needs {std.os.Libc,PrivateOwner,ProtonCurl} {
+    if a.calendar=="" || !private_profile("$dir/config.json").contains("\"(unnamed)\"") {return}
+    let inventory=owner_metadata(a,true,true) ?? return
+    let labels:Vec<str>=[]
+    for i in 0..inventory.ids.len() {
+        let id=inventory.ids[i]
+        if !a.calendar_ids.contains(id) {continue}
+        let row=obj(inventory.rows[i])
+        let title=provider_string(row.root(),"name")
+        let color=provider_string(row.root(),"color")
+        let pin=calendar_pin(a,id)
+        labels.push("\"$pin\":{\"title\":${quoted(title)},\"color\":${quoted(color)}}")
+    }
+    if !labels.is_empty() {
+        let _=join_write("$dir/calendar-labels.json","{${std.text.join(labels,",")}}",false) ?? false
+    }
+}
+
+// Scope the handoff to this account and the configured deployment hosts.
+priv fn join_link_hash(site:JoinSite,link:str) -> str {
+    fixture_digest("vm-join-v1|${site.label}|${site.auth}|${site.mcp}|$link")
+}
+
+// Socket activation serializes requests for this account. Consume the
+// pending approval before publishing either part of the worker grant.
+fn join_claim(site:JoinSite,req:std.json.DocNode,now:u64) -> str
+    needs {std.os.Libc,PrivateOwner} fails {std.os.Errno} {
+    if !owner_fields(req,["action","link","digest"]) || now==0 {return ""}
+    let link=provider_string(req,"link")
+    let digest=provider_string(req,"digest")
+    if !join_hex(link) || !join_hex(digest) {return ""}
+    let pending="${site.home}/pending-agent"
+    let fields=private_profile(pending).split("|")
+    if fields.len()!=4 || fields[0]!="v1" || !std.crypto.ct_eq(fields[2],join_link_hash(site,link)) {return ""}
+    let until=std.num.parse_u64(fields[1]) ?? return ""
+    if until<=now || until-now>259200 {return ""}
+    let access="${site.base}/access"
+    let path="${site.home}/pending-worker"
+    let worker=private_profile(path)
+    if worker=="" || fixture_digest(worker)!=fields[3] || std.os.exists("$access/current")? ||
+       std.os.exists("$access/worker.json")? {return ""}
+    let expiry=now+7776000
+    let grant="v1|$expiry|${fields[3]}|$digest\n"
+    std.os.rename(pending,"$pending.used")?
+    defer std.os.unlink_quiet("$pending.used")
+    std.os.sync_dir(site.home)?
+    if !join_write("$access/worker.json",worker,true)? || !join_write("$access/current",grant,true)? {return ""}
+    std.os.sync_dir(access)?
+    std.os.unlink_quiet(path)
+    "{\"step\":\"pair\",\"active\":true,\"expires\":$expiry}"
+}
+
+// One self-addressed message, explicitly selected at approval. The signing
+// identity is scoped to this terminating web process, never to the worker.
+fn join_setup_email(site:JoinSite,mut s:JoinState)
+    needs {std.sys.Random,std.sys.Clock,std.os.Libc,PrivateOwner,Vault,ProtonCurl} {
+    let address=s.a.address.clone()
+    if !family_agent_address(address) || site.label!="family-${fixture_digest(address)[0..16]}" {return}
+    let xml=""
+    let body=""
+    if s.profile!="" {
+        xml=iphone_profile(site,s.profile)
+        if xml!="" {
+            body.push("Open VultiMail.mobileconfig on your iPhone. In Settings, tap Profile Downloaded → Install. Check the profile lists ${site.dav}. Use the iPhone password from your VultiMail setup screen when asked.\n\n")
+        }
+    }
+    if s.bot_link!="" {
+        body.push("Copy the two lines below to your own Grok in a private chat. Anyone with the link can claim your approved access once within 72 hours.\n\nConnect me to VultiMail\n${s.bot_link}")
+    }
+    if body=="" {return}
+    let email=quoted(address)
+    let message=obj("{\"sender\":$email,\"recipients\":[$email],\"subject\":\"Your VultiMail setup\",\"body\":${quoted(body)}}")
+    s.a.senders=[address.clone()]
+    let _=deliver_mail(mut s.a,message.root(),true,Delivery {setup:true,profile:move xml})
+}
