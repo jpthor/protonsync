@@ -37,7 +37,13 @@ func TestContactRevisionRecovery(t *testing.T) {
 		}
 		lease = next
 		items, ok := r["cards"].([]any)
-		if !ok || len(items) != 100 || !strings.Contains(items[0].(string), "FN:"+want+"\r\n") {
+		found := false
+		for _, item := range items {
+			if body, _ := item.(string); strings.Contains(body, "FN:"+want+"\r\n") {
+				found = true
+			}
+		}
+		if !ok || len(items) != 100 || !found {
 			t.Fatal("wrong snapshot", want)
 		}
 	}

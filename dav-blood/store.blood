@@ -35,6 +35,7 @@ struct CollectionCache {
     epoch:u64=0,
     items:Vec<Item>=[],
     journal:Vec<Change>=[],
+    cursor:u64=0,
 }
 
 fn permitted(access: str, path: str) -> bool {
