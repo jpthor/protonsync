@@ -23,9 +23,15 @@ priv fn join_snapshot(s:JoinState) -> str {
     ""
 }
 
+priv fn join_transient(res:HttpReply) -> bool {
+    res.timed_out || res.status==0 || res.status==429 || res.status>=500
+}
+
 priv fn verify_page(mut s:JoinState,res:HttpReply,stage:str) -> str {
     if login_code(res)!=9001 {
-        if s.url!="" && (s.step=="verify" || stage==s.retry) {return join_retry_verify(s)}
+        // Stay on verify only while Proton still requires the check, or the
+        // attempt failed for a transient network/timeout/5xx reason.
+        if s.url!="" && join_transient(res) && (s.step=="verify" || stage==s.retry) {return join_retry_verify(s)}
         return ""
     }
     let doc=obj(res.body)
@@ -49,11 +55,13 @@ priv fn verify_page(mut s:JoinState,res:HttpReply,stage:str) -> str {
     }
     // A premature retry can return the same challenge. Keep the current
     // verification page instead of consuming another attempt or dropping RAM.
-    if s.challenge!="" && s.url!="" && (token==s.challenge || s.answers>=2) {
+    if s.challenge!="" && s.url!="" && token==s.challenge && url==s.url {
         s.step="verify"
         return join_retry_verify(s)
     }
-    if s.answers>=2 {
+    // Proton rotated the challenge. Keep the fresh URL/token so the browser
+    // is not left with a dead verify.proton.me link. Cap replacements.
+    if s.answers>=8 {
         if s.url!="" {return join_retry_verify(s)}
         return ""
     }
@@ -69,10 +77,6 @@ priv fn join_proof(mut s:JoinState,res:HttpReply) -> str {
     if !successful(res) {
         let page=verify_page(mut s,res,"proof")
         if page!="" {return page}
-        if s.url!="" {
-            s.step="verify"
-            return join_retry_verify(s)
-        }
         return ""
     }
     let doc=obj(res.body)
@@ -99,11 +103,6 @@ priv fn join_salts(mut s:JoinState,salts:HttpReply) -> str needs {ProtonCurl} {
     if !successful(salts) {
         let page=verify_page(mut s,salts,"salts")
         if page!="" {return page}
-        if s.url!="" {
-            s.step="verify"
-            s.retry="salts"
-            return join_retry_verify(s)
-        }
         return ""
     }
     let list=obj(salts.body)
@@ -127,10 +126,6 @@ priv fn join_identity(mut s:JoinState,res:HttpReply) -> str needs {ProtonCurl} {
     if !successful(res) {
         let page=verify_page(mut s,res,"identity")
         if page!="" {return page}
-        if s.url!="" {
-            s.step="verify"
-            return join_retry_verify(s)
-        }
         return ""
     }
     let doc=obj(res.body)
@@ -164,21 +159,18 @@ fn join_step(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
             let res=exchange_with_verification(s.a.uid,s.a.access,"/auth/v4",s.pending,0,s.challenge)
             let page=join_proof(mut s,res)
             if page!="" {return page}
-            s.step="verify"
-            return join_retry_verify(s)
+            return ""
         }
         if s.retry=="salts" {
             let res=exchange_with_verification(s.a.uid,s.a.access,"/core/v4/keys/salts","",0,s.challenge)
             let page=join_salts(mut s,res)
             if page!="" {return page}
-            s.step="verify"
-            return join_retry_verify(s)
+            return ""
         }
         let res=exchange_with_verification(s.a.uid,s.a.access,"/core/v4/users","",0,s.challenge)
         let page=join_identity(mut s,res)
         if page!="" {return page}
-        s.step="verify"
-        return join_retry_verify(s)
+        return ""
     }
     if s.step=="confirm" && owner_fields(req,["action","ticket","nonce","factor"]) {
         if s.second {

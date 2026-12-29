@@ -1,0 +1,142 @@
+// Behavioral checks for enrollment begin payloads, invite restore, and errors.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {
+    JOIN_MESSAGES, STORE_KEY, createJoinSession, liveNonce, loadJoinState,
+    noticeForBegin, persistPayload, requestBody
+} from './join-flow.js';
+
+const root = join(dirname(fileURLToPath(import.meta.url)));
+const js = readFileSync(join(root, 'join.js'), 'utf8');
+const flow = readFileSync(join(root, 'join-flow.js'), 'utf8');
+
+const LABEL = 'family-0123456789abcdef';
+const TICKET = 'a'.repeat(64);
+const NONCE = 'b'.repeat(64);
+const ADDRESS = 'member@example.invalid';
+
+function memoryStorage(initial) {
+    const data = new Map();
+    if (initial !== undefined) data.set(STORE_KEY, typeof initial === 'string' ? initial : JSON.stringify(initial));
+    return {
+        getItem(key) { return data.has(key) ? data.get(key) : null; },
+        setItem(key, value) { data.set(key, String(value)); },
+        removeItem(key) { data.delete(key); },
+        snapshot() { return data.has(STORE_KEY) ? data.get(STORE_KEY) : null; }
+    };
+}
+
+function assertNoNonce(body, label) {
+    assert.equal(Object.prototype.hasOwnProperty.call(body, 'nonce'), false, label);
+    assert.equal(JSON.stringify(body).includes('"nonce"'), false, label);
+}
+
+let passed = 0;
+function test(name, fn) {
+    fn();
+    passed++;
+    console.log('ok', name);
+}
+
+test('begin never includes a nonce key', () => {
+    assertNoNonce(requestBody('begin', TICKET, undefined, {address: ADDRESS}), 'fresh begin');
+    assertNoNonce(requestBody('begin', TICKET, null, {address: ADDRESS}), 'null nonce');
+    assertNoNonce(requestBody('begin', TICKET, NONCE, {address: ADDRESS}), 'live nonce still omitted on begin');
+    assertNoNonce(requestBody('begin', TICKET, NONCE, {address: ADDRESS, nonce: null}), 'fields cannot reintroduce nonce');
+    const resume = requestBody('resume', TICKET, NONCE);
+    assert.equal(resume.nonce, NONCE);
+    assertNoNonce(requestBody('resume', TICKET, null), 'resume omits empty nonce');
+});
+
+test('recover, expired, retry, close, and restored null nonce omit begin nonce', () => {
+    const session = createJoinSession({ticket: TICKET, nonce: NONCE});
+    session.recover();
+    assert.equal(session.nonce, undefined);
+    assertNoNonce(session.send('begin', {address: ADDRESS}), 'after recover');
+
+    session.advance({step: 'proof', nonce: NONCE});
+    assert.equal(session.nonce, NONCE);
+    const expired = session.advance({step: 'expired'});
+    assert.equal(expired.notice, JOIN_MESSAGES.expired);
+    assert.equal(session.nonce, undefined);
+    assertNoNonce(session.send('begin', {address: ADDRESS}), 'after advance expired');
+
+    session.advance({step: 'proof', nonce: NONCE});
+    const retry = session.advance({step: 'begin', retry: true});
+    assert.equal(retry.notice, JOIN_MESSAGES.proof);
+    assert.equal(session.nonce, undefined);
+    assertNoNonce(session.send('begin', {address: ADDRESS}), 'after advance begin retry');
+
+    session.advance({step: 'proof', nonce: NONCE});
+    session.close();
+    assert.equal(session.nonce, undefined);
+    assertNoNonce(requestBody('begin', TICKET, session.nonce, {address: ADDRESS}), 'after close');
+
+    const restored = createJoinSession({ticket: TICKET, nonce: null});
+    assert.equal(restored.nonce, undefined);
+    assert.equal(liveNonce(null), undefined);
+    assertNoNonce(restored.send('begin', {address: ADDRESS}), 'restored nonce null');
+    const stored = persistPayload({label: LABEL, ticket: TICKET, nonce: null, address: ADDRESS, step: 'welcome'});
+    assert.equal(Object.prototype.hasOwnProperty.call(stored, 'nonce'), false);
+    assert.equal(JSON.stringify(stored).includes('"nonce":null'), false);
+});
+
+test('opening a fresh invite hash clears stale sessionStorage', () => {
+    const storage = memoryStorage({
+        label: 'family-ffffffffffffffff',
+        ticket: 'c'.repeat(64),
+        nonce: null,
+        address: 'old@example.invalid',
+        step: 'sign',
+        verifyOpened: true
+    });
+    const loaded = loadJoinState(`#${LABEL}.${TICKET}.${ADDRESS}`, storage);
+    assert.equal(storage.snapshot(), null);
+    assert.equal(loaded.fromHash, true);
+    assert.equal(loaded.label, LABEL);
+    assert.equal(loaded.ticket, TICKET);
+    assert.equal(loaded.address, ADDRESS);
+    assert.equal(loaded.nonce, undefined);
+    assert.equal(loaded.step, 'welcome');
+    assert.equal(loaded.verifyOpened, false);
+
+    const poisoned = memoryStorage({label: LABEL, ticket: TICKET, nonce: null, step: 'welcome'});
+    const restored = loadJoinState('', poisoned);
+    assert.equal(restored.fromHash, false);
+    assert.equal(restored.nonce, undefined);
+    const session = createJoinSession(restored);
+    assertNoNonce(session.send('begin', {address: ADDRESS}), 'poisoned store restore');
+});
+
+test('distinct begin failures render specific messages', () => {
+    assert.equal(noticeForBegin({step: 'invalid_link'}), JOIN_MESSAGES.invalid_link);
+    assert.equal(noticeForBegin({step: 'address'}), JOIN_MESSAGES.address);
+    assert.equal(noticeForBegin({step: 'attempts'}), JOIN_MESSAGES.attempts);
+    assert.match(JOIN_MESSAGES.invalid_link, /expired or been replaced by a newer email/);
+    assert.match(JOIN_MESSAGES.invalid_link, /Open your latest invitation/);
+    assert.match(JOIN_MESSAGES.address, /doesn't match this invitation/);
+    assert.match(JOIN_MESSAGES.attempts, /Too many sign-in attempts/);
+
+    const session = createJoinSession({ticket: TICKET, nonce: NONCE});
+    assert.equal(session.advance({step: 'invalid_link'}).notice, JOIN_MESSAGES.invalid_link);
+    assert.equal(session.advance({step: 'address'}).notice, JOIN_MESSAGES.address);
+    assert.equal(session.advance({step: 'attempts'}).notice, JOIN_MESSAGES.attempts);
+    assert.equal(noticeForBegin({step: 'proof'}), null);
+});
+
+test('join.js wires the recovery helpers and never persists a null nonce', () => {
+    assert.match(js, /from '\.\/join-flow\.js'/);
+    assert.match(js, /requestBody\(action, ticket, nonce, fields\)/);
+    assert.match(js, /loadJoinState\(location\.hash, sessionStorage\)/);
+    assert.match(js, /noticeForBegin\(r\)/);
+    assert.match(js, /nonce = undefined/);
+    assert.equal(js.includes('nonce = null'), false);
+    assert.equal(js.includes('ticket = nonce = null'), false);
+    assert.equal(js.includes('JSON.stringify({action, ticket, nonce'), false);
+    assert.equal(flow.includes('nonce: null'), false);
+    assert.match(js, /JOIN_MESSAGES|noticeForBegin/);
+});
+
+console.log(passed + ' enrollment join checks passed.');
