@@ -80,7 +80,7 @@ fn contact_change(mut a: Account, args: std.json.DocNode) -> str needs { Vault, 
         if a.fetch_error!="" {return a.fetch_error.clone()}
         return LOST_CARD
     }
-    if create && state.ids.len()>=4096 {return LOST_CARD}
+    if create && state.ids.len()>=16384 {return LOST_CARD}
     let id=""
     let prior=""
     for i in 0..state.ids.len() {

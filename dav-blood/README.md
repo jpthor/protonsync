@@ -108,8 +108,9 @@ owner accepts an expected account pin and address and returns the contact
 snapshot with its pin in one socket round trip. Calendar scans and older
 fixture owners use separate pin checks before and after the scan.
 The gateway bounds a complete scan to 30 seconds. The native owner supports
-up to 4,096 contacts and 4 MiB of card bodies within the 8 MiB encoded
-response limit. Each calendar is limited to 128 events and 1 MiB of bodies.
+up to 16,384 contacts and 64 MiB of card bodies. Snapshot replies hand off
+bounded batches of newly fetched cards so each IPC payload stays small.
+Each calendar is limited to 128 events and 1 MiB of bodies.
 A complete contact index defines membership. Bulk exports provide the cards,
 and individual reads recover omitted records such as phone-only contacts.
 A duplicate UID is read-only until resolved. The gateway prefers the
@@ -129,7 +130,7 @@ invalidate reuse. The gateway never writes response bodies to disk.
 An expired response can remain allocated while the gateway is idle.
 
 The configuration directory must be writable. Only one gateway can hold
-`sync.lock`. Private, atomically replaced `sync-*.json` files (up to 4 MiB
+`sync.lock`. Private, atomically replaced `sync-*.json` files (up to 16 MiB
 each) keep resource paths, UID hashes, ETags and 32 recent collection
 revisions across restarts. A journal exceeding 8,192 changes resets the
 sync token to force a full sync. Private `health.json` records the current

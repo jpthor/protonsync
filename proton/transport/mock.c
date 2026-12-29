@@ -114,7 +114,7 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
             if(len>=sizeof url) return 0;
             memcpy(url,route,len);
             url[len]=0;
-            if(sscanf(url,"/contacts/v4/contacts/export?Page=%u&PageSize=50",&page)!=1 || page>100) return 0;
+            if(sscanf(url,"/contacts/v4/contacts/export?Page=%u&PageSize=50",&page)!=1 || page>400) return 0;
             snprintf(batch,sizeof batch,"bulk%u",page);
             file=batch;
             const char *pause=getenv("VM_EXPORT_DELAY_MS");
@@ -137,7 +137,7 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
             if(len>=sizeof url) return 0;
             memcpy(url,route,len);
             url[len]=0;
-            if(sscanf(url,"/contacts/v4/contacts?Page=%u&PageSize=500",&page)!=1 || page>8) return 0;
+            if(sscanf(url,"/contacts/v4/contacts?Page=%u&PageSize=500",&page)!=1 || page>32) return 0;
             snprintf(index_name,sizeof index_name,"index%u",page);
             file=index_name;
         }

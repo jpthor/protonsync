@@ -128,3 +128,9 @@ test "retrying health reports timeout and export page progress" {
     assert text.contains("\"phase\":\"retrying\"") && text.contains("\"error\":\"timeout\"") && text.contains("\"step\":9") && text.contains("\"pages\":0")
     assert !text.contains("\"error\":\"inventory\"")
 }
+
+test "retrying health reports the exact inventory fault" {
+    let h=CollectionHealth {name:"contacts",phase:"retrying",error:"size_limit",step:0}
+    let text=health_record([h],"instance")
+    assert text.contains("\"error\":\"size_limit\"") && !text.contains("\"error\":\"inventory\"")
+}
