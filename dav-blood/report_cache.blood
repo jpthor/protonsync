@@ -8,7 +8,7 @@ struct ReportCache {
 }
 
 struct ReportValidation {
-    sent:str="",issued:str="",hit:bool=false,
+    sent:str="",issued:str="",hit:bool=false,complete:bool=true,page:u64=0,pages:u64=0,
 }
 
 // The request has already passed paired_device and mount authorization.
@@ -37,6 +37,7 @@ fn confirmed_report(doc:std.json.Doc,identity:str,lease:str) -> bool {
 // Every non-query contact scan, failed scan or write retires the old entry.
 fn complete_scan(mut index:Store,work:ScanWork) needs {std.os.Libc} {
     if work.card {index.report=work.next.clone()}
+    if work.published is .Some(cache) {publish_cache(mut index,cache)}
     publish_health(mut index,work.health)
 }
 

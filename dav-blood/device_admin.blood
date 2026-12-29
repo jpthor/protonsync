@@ -54,7 +54,7 @@ fn local_health(raw:str) -> str {
         let key=row.key_str()
         if key!="contacts" && !calendar_alias(key) {return ""}
         let phase=field(row.value,"phase")
-        if phase!="loading" && phase!="ready" && phase!="retrying" && phase!="quarantine" {return ""}
+        if phase!="loading" && phase!="ready" && phase!="retrying" && phase!="quarantine" && phase!="syncing" {return ""}
         let fields:Vec<str>=["\"phase\":\"$phase\""]
         for name in ["records","scan","report","write","retry","blocked","groups","failed"] {
             let .Some(value)=row.value.get(name) else {return ""}

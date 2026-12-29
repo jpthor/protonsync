@@ -30,7 +30,7 @@ func TestContactRevisionRecovery(t *testing.T) {
 	var lease string
 	check := func(want string) {
 		t.Helper()
-		r := call("contact_snapshot", args)
+		r := completeSnapshot(t, call, args)
 		next, ok := r["report_lease"].(string)
 		if !ok || len(next) != 64 || next == lease || r["unchanged"] != nil {
 			t.Fatal("snapshot did not issue a fresh lease")
@@ -84,13 +84,13 @@ func TestContactRevisionRecovery(t *testing.T) {
 	delete(args, "report_lease")
 	index[1]["ID"] = index[0]["ID"]
 	list()
-	if call("contact_snapshot", args)["cards"] != nil {
+	if r := call("contact_snapshot", args); snapshotReady(r) {
 		t.Fatal("duplicate index accepted")
 	}
 	index[1]["ID"] = "entry1"
 	list()
 	write("bulk0.json", record{"Code": 1000, "Contacts": []record{card("unknown", "Unknown")}})
-	if call("contact_snapshot", args)["cards"] != nil {
+	if r := call("contact_snapshot", args); snapshotReady(r) {
 		t.Fatal("reused stale records after incomplete scan")
 	}
 }

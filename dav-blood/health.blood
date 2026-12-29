@@ -16,6 +16,7 @@ struct CollectionHealth {
     overflow:bool=false,
     error:str="",
     step:u64=0,
+    pages:u64=0,
 }
 
 fn scanned(mut state:CollectionHealth,snapshot:Store,parent:str,now:i64) {
@@ -77,7 +78,7 @@ fn health_record(data:Vec<CollectionHealth>,marker:str) -> str {
         }
         let err=if s.phase=="retrying" {if s.error=="" {"inventory"} else {s.error.clone()}} else {""}
         let body="\"phase\":\"${s.phase}\",\"records\":${s.records},\"scan\":${s.scan},\"report\":${s.report},\"write\":${s.write}"
-        body.push(",\"step\":${s.step},\"error\":\"$err\",\"retry\":${s.retry},\"blocked\":${s.blocked},\"groups\":${s.groups},\"conflicts\":${std.json.encode(s.conflicts)}")
+        body.push(",\"step\":${s.step},\"pages\":${s.pages},\"error\":\"$err\",\"retry\":${s.retry},\"blocked\":${s.blocked},\"groups\":${s.groups},\"conflicts\":${std.json.encode(s.conflicts)}")
         body.push(",\"failed\":${s.faults.len()},\"overflow\":${s.overflow},\"recent\":[${std.text.join(recent,",")}]")
         rows.push("${std.json.encode(s.name)}:{$body}")
     }
@@ -124,6 +125,6 @@ test "health records deduplicate failed writes and never store resource paths" {
 test "retrying health reports timeout and export page progress" {
     let h=CollectionHealth {name:"contacts",phase:"retrying",error:"timeout",step:9}
     let text=health_record([h],"instance")
-    assert text.contains("\"phase\":\"retrying\"") && text.contains("\"error\":\"timeout\"") && text.contains("\"step\":9")
+    assert text.contains("\"phase\":\"retrying\"") && text.contains("\"error\":\"timeout\"") && text.contains("\"step\":9") && text.contains("\"pages\":0")
     assert !text.contains("\"error\":\"inventory\"")
 }

@@ -494,9 +494,11 @@ limit when `max_parallel` is below three. An overlapping scan for the same
 account and collection or reaching the scan limit returns 503 with `Retry-After`.
 Collection OPTIONS requests never require an owner scan. During a scan,
 depth-zero PROPFIND requests for authorized collections on the same account
-can still discover static properties without waiting for the owner. The
-multistatus response marks the unverified sync token and change tags as
-temporarily unavailable. Retry the collection report when the scan completes.
+can still discover static properties without waiting for the owner. Calendar
+collections scan independently of a large contact export. After the first
+contact batch is cached, CardDAV publishes those records with an advancing
+sync token and withholds deletions until the full scan completes. A contact
+chunk that made forward progress resumes immediately.
 The HTTP read and write deadlines are five seconds each. Headers are
 limited to 16 KiB and request bodies to 64 KiB. The synthetic store accepts up to
 128 resources across both collections and 1 MiB per collection. The
