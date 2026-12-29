@@ -1,7 +1,7 @@
 #!/bin/bash
 # Offline only. Run in a new disposable container using the companion Dockerfile.
 # docker run --init --rm --network=none -v "$PWD/protonsync-native:/suite:ro" \
-#   -v "$PWD/tests:/tests:ro" vm-tini bash /tests/native_container_linux.sh --disposable-container /suite
+#   -v "$PWD/tests:/tests:ro" ps-tini bash /tests/native_container_linux.sh --disposable-container /suite
 set -euo pipefail
 [[ ${1:-} == --disposable-container && $EUID == 0 && ! -e /run/systemd/system ]] || exit 2
 [[ $(ls /sys/class/net) == lo && -e /.dockerenv ]] || exit 2

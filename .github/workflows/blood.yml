@@ -69,10 +69,10 @@ jobs:
       - name: Exercise the package under tini with networking disabled
         run: |
           cd "$RUNNER_TEMP/protonsync-source"
-          docker build -t vm-tini - < tests/native_container.Dockerfile
+          docker build -t ps-tini - < tests/native_container.Dockerfile
           docker run --rm --init --network=none \
             -v "$PWD/protonsync-native:/suite:ro" -v "$PWD/tests:/tests:ro" \
-            vm-tini bash /tests/native_container_linux.sh --disposable-container /suite
+            ps-tini bash /tests/native_container_linux.sh --disposable-container /suite
       - name: Collect verified suite
         run: |
           mkdir -p "$RUNNER_TEMP/verified"
