@@ -411,6 +411,123 @@ func webJoin(t *testing.T, all bool, mode string) {
 	}
 }
 
+func TestWebJoinRecovery(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN")
+	if bin == "" || os.Getuid() == 0 {
+		t.Skip("requires nonroot mock owner")
+	}
+	root := fixture[string](t)(os.MkdirTemp("/tmp", "join-recovery-"))
+	defer os.RemoveAll(root)
+	home := root + "/auth"
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	label := "family-" + digest(enrollmentUser)[:16]
+	ticket := strings.Repeat("c", 64)
+	if err := os.MkdirAll(root+"/test/access", 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(root+"/"+name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("test/permit", fmt.Sprintf("%s|%d", digest(ticket), time.Now().Unix()+3600))
+	write("calendars.json", `{"Code":1000,"Calendars":[{"ID":"original","Members":[{"Email":"fixture@example.invalid","Name":"Mine","Color":"#273eb2"}]}]}`)
+	socket := root + "/socket"
+	listener := fixture[*net.UnixListener](t)(net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"}))
+	defer listener.Close()
+	file := fixture[*os.File](t)(listener.File())
+	defer file.Close()
+	cmd := exec.Command(bin, "--web-join")
+	cmd.ExtraFiles = []*os.File{file}
+	cmd.Env = []string{"PROTONSYNC_AUTH_DIR=" + home, "PROTONSYNC_MOCK_DIR=" + root, "VM_ENROLL_FIXTURE=1", "VM_MOCK_HV=pending",
+		"PROTONSYNC_JOIN_FP=" + strings.Repeat("F", 40), "PROTONSYNC_REMOTE_LABEL=" + label,
+		fmt.Sprintf("PROTONSYNC_JOIN_WORKER=%d", os.Getuid()+1), "PROTONSYNC_AUTH_HOST=auth.example.invalid",
+		"PROTONSYNC_MCP_HOST=mcp.example.invalid", "PROTONSYNC_DAV_HOST=dav.example.invalid"}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	nonce := ""
+	call := func(action string, fields record, status int) record {
+		t.Helper()
+		c := fixture[net.Conn](t)(net.Dial("unix", socket))
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(10 * time.Second))
+		fields["action"] = action
+		if fields["ticket"] == nil {
+			fields["ticket"] = ticket
+		}
+		if nonce != "" {
+			fields["nonce"] = nonce
+		}
+		data := driveJSON(fields)
+		fmt.Fprintf(c, "POST /join/%s HTTP/1.1\r\nHost: auth.example.invalid\r\nOrigin: https://auth.example.invalid\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", label, len(data), data)
+		resp := fixture[*http.Response](t)(http.ReadResponse(bufio.NewReader(c), nil))
+		defer resp.Body.Close()
+		if resp.StatusCode != status || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected %s response %d", action, resp.StatusCode)
+		}
+		if status != 200 {
+			return nil
+		}
+		var result record
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	begin := call("begin", record{"address": enrollmentUser}, 200)
+	nonce = begin["nonce"].(string)
+	info := begin["info"].(map[string]any)
+	auth := fixture[*srp.Auth](t)(srp.NewAuth(4, enrollmentUser, []byte(enrollmentPassword), info["Salt"].(string), info["Modulus"].(string), info["ServerEphemeral"].(string)))
+	proofs := fixture[*srp.Proofs](t)(auth.GenerateProofs(2048))
+	challenge := call("proof", record{"client": proofs.ClientEphemeral, "proof": proofs.ClientProof}, 200)
+	if challenge["step"] != "verify" || challenge["url"] == nil {
+		t.Fatal("expected verification challenge")
+	}
+	early := call("verify", record{}, 200)
+	if early["step"] != "verify" || early["retry"] != true || early["url"] != challenge["url"] {
+		t.Fatal("premature verification dropped the session", early)
+	}
+	resume := call("resume", record{}, 200)
+	if resume["step"] != "verify" || resume["url"] != challenge["url"] {
+		t.Fatal("refresh could not resume verification", resume)
+	}
+	write("hv.ready", "1")
+	confirm := call("verify", record{}, 200)
+	if confirm["step"] != "confirm" || confirm["second"] != true {
+		t.Fatal("verification did not continue", confirm)
+	}
+	wrong := call("confirm", record{"factor": "000000"}, 200)
+	if wrong["step"] != "confirm" || wrong["retry"] != true {
+		t.Fatal("wrong authenticator code reset enrollment", wrong)
+	}
+	again := call("resume", record{}, 200)
+	if again["step"] != "confirm" {
+		t.Fatal("confirm step lost after retry", again)
+	}
+	unlock := call("confirm", record{"factor": "123456"}, 200)
+	if unlock["step"] != "unlock" {
+		t.Fatal("correct code rejected after retry", unlock)
+	}
+	salt := fixture[[]byte](t)(base64.StdEncoding.DecodeString(unlock["salt"].(string)))
+	derived := fixture[[]byte](t)(srp.MailboxPassword([]byte(enrollmentPassword), salt))
+	bad := call("unlock", record{"derived": strings.Repeat("x", 31)}, 200)
+	if bad["step"] != "unlock" || bad["retry"] != true {
+		t.Fatal("wrong mailbox password reset enrollment", bad)
+	}
+	if choice := call("unlock", record{"derived": string(derived[len(derived)-31:])}, 200); choice["step"] != "approve" {
+		t.Fatal("mailbox unlock failed after retry")
+	}
+	if call("cancel", record{}, 200)["step"] != "cancelled" {
+		t.Fatal("cancel failed")
+	}
+	if call("resume", record{}, 403) != nil {
+		t.Fatal("cancelled session still resumed")
+	}
+}
+
 func checkSetupMail(t *testing.T, root string, ring *pgp.KeyRing, label, mode string, done record, secrets []string) string {
 	t.Helper()
 	draft := mailRecord(t, root, "draft.request")["Message"].(record)

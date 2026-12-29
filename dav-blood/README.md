@@ -276,7 +276,7 @@ Example values are placeholders.
 ```
 
 Route both sites through a trusted TLS proxy to the same gateway. Preserve
-Host and Origin. On the setup site publish only GET `/`, GET `/setup`,
+Host and Origin. On the setup site publish only GET `/`, GET `/setup`, GET `/setup.css`,
 POST `/begin` and POST `/device`. If using [family invitations](../proton/transport/FAMILY.md),
 route POST `/family/join` separately to the registration receiver. Keep
 headers, body data, query strings and ticket paths out of logs. Apply rate

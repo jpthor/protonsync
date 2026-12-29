@@ -12,6 +12,7 @@ struct JoinState {
     a:Account=Account {token:"",expected:"",calendar:"",address:"",contact_access:false,mail:true,blocked:[]},
     challenge:str="",pending:str="",retry:str="",answers:u64=0,inventory:OwnerInventory=OwnerInventory {},
     key:str="",mode:u64=0,second:bool=false,
+    info:str="",url:str="",proof:str="",salt:str="",key_id:str="",view:str="",
 }
 
 // Only the signed-in member can create or inspect an offer. The bot receives
@@ -231,27 +232,56 @@ priv fn join_dispatch(site:JoinSite,mut s:JoinState,body:str) -> str
         s.a.address=address.clone()
         s.a.username=address.clone()
         let res=proton_login("info","","","{\"Username\":${quoted(address)}}")
-        if !successful(res) {return ""}
+        if !successful(res) {
+            join_reset(mut s)
+            return r#"{"step":"begin","retry":true}"#
+        }
         let info=obj(res.body)
         let version=unsigned_arg(info.root(),"Version",0)
         s.handle=provider_string(info.root(),"SRPSession")
-        if s.handle=="" || (version!=3 && version!=4) {return ""}
+        if s.handle=="" || (version!=3 && version!=4) {
+            join_reset(mut s)
+            return r#"{"step":"begin","retry":true}"#
+        }
         let parameters=""
         for key in ["Modulus","Salt","ServerEphemeral"] {
             let value=provider_string(info.root(),key)
-            if value=="" {return ""}
+            if value=="" {
+                join_reset(mut s)
+                return r#"{"step":"begin","retry":true}"#
+            }
             parameters.push(",${quoted(key)}:${quoted(value)}")
         }
         s.step="proof"
-        return "{\"step\":\"proof\",\"nonce\":${quoted(s.nonce)},\"info\":{\"Version\":$version$parameters}}"
+        s.info="{\"Version\":$version$parameters}"
+        s.view="{\"step\":\"proof\",\"nonce\":${quoted(s.nonce)},\"info\":${s.info}}"
+        return s.view.clone()
     }
-    if s.nonce=="" || !std.crypto.ct_eq(s.nonce,provider_string(req,"nonce")) || now<s.started || now-s.started>900 {return ""}
+    if s.nonce=="" || !std.crypto.ct_eq(s.nonce,provider_string(req,"nonce")) {return ""}
+    if now<s.started || now-s.started>900 {
+        join_reset(mut s)
+        return r#"{"step":"expired"}"#
+    }
     if action=="cancel" {join_reset(mut s);return r#"{"step":"cancelled"}"#}
+    if action=="resume" && owner_fields(req,["action","ticket","nonce"]) {
+        let snap=join_snapshot(s)
+        if snap=="" {return ""}
+        return move snap
+    }
     if s.step=="approve" && (action=="offer" || action=="status") && owner_fields(req,["action","ticket","nonce"]) {
         return join_offer(site,mut s,action,now)
     }
     if action!=s.step {return ""}
     let result=join_step(site,mut s,req)
-    if result=="" {join_reset(mut s)}
-    move result
+    if result!="" {
+        s.view=result.clone()
+        return move result
+    }
+    // Keep the join process alive. A consumed SRP proof or identity failure
+    // returns the browser to a fresh start instead of wedging psjoin.
+    if s.step=="proof" || s.step=="confirm" || s.step=="unlock" {
+        join_reset(mut s)
+        return r#"{"step":"begin","retry":true}"#
+    }
+    ""
 }

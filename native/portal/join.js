@@ -5,15 +5,38 @@ import { Api } from '@protontech/crypto/proxy/endpoint/api.ts';
 import { getSrp, computeKeyPassword } from '@protontech/crypto/srp';
 
 const el = id => document.getElementById(id);
-const link = /^#(family-[a-f0-9]{16})\.([a-f0-9]{64})$/.exec(location.hash);
-history.replaceState(null, '', location.pathname);
-let label = link?.[1], ticket = link?.[2], nonce, expected, password, info, salt;
-let busy = false, canSend = false, setupLink = false, setupMail = false;
+const storeKey = 'protonsync-join';
+const parseInvite = hash => {
+    const match = /^#(family-[a-f0-9]{16})\.([a-f0-9]{64})(?:\.([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+))?$/.exec(hash || '');
+    if (!match) return null;
+    let address = '';
+    if (match[3]) {
+        try { address = decodeURIComponent(match[3]); } catch { address = match[3]; }
+    }
+    return {label: match[1], ticket: match[2], address};
+};
+const readStore = () => {
+    try { return JSON.parse(sessionStorage.getItem(storeKey) || 'null'); } catch { return null; }
+};
+const writeStore = data => {
+    try { sessionStorage.setItem(storeKey, JSON.stringify(data)); } catch { /* private mode */ }
+};
+const dropStore = () => { try { sessionStorage.removeItem(storeKey); } catch { /* ignore */ } };
+
+const fromHash = parseInvite(location.hash);
+if (fromHash) history.replaceState(null, '', location.pathname);
+const saved = fromHash || readStore() || {};
+let label = saved.label, ticket = saved.ticket, nonce = saved.nonce, expected, password, info, salt;
+let busy = false, canSend = false, setupLink = false, setupMail = false, step = saved.step || 'welcome';
+if (saved.address) el('address').value = saved.address;
+const persist = () => writeStore({label, ticket, nonce, address: el('address').value.trim(), step});
 const notice = text => { el('message').textContent = text; };
-const show = (id, step) => {
+const show = (id, progress) => {
     document.querySelectorAll('section').forEach(section => section.hidden = section.id !== id);
-    el('progress').textContent = step;
+    el('progress').textContent = progress;
     el('cancel').hidden = ['welcome', 'finish', 'closed', 'pairing'].includes(id);
+    step = id;
+    persist();
     window.scrollTo(0, 0);
 };
 let round=0, timer, receipt;
@@ -23,39 +46,55 @@ function forgetPair() {
     receipt=undefined;
     el('ask').textContent='';
 }
-const clear = () => {
+const clearSecrets = () => {
     forgetPair();
-    password = expected = nonce = info = salt = null;
+    password = expected = info = salt = null;
     for (const id of ['otp', 'password', 'mailpass']) el(id).value = '';
     el('check').removeAttribute('href');
     el('calendars').replaceChildren();
     el('details').replaceChildren();
 };
 const close = () => {
-    clear();
-    ticket = null;
+    clearSecrets();
+    ticket = nonce = null;
+    dropStore();
     notice('');
     show('closed', 'Finished');
 };
-window.addEventListener('pagehide',close);
+const friendly = {
+    verify: 'Verification is not finished yet. Open the Proton page, complete the check, then tap again.',
+    confirm: 'That authenticator code did not work. Wait for a new 6-digit code and try again.',
+    unlock: 'That mailbox password did not work. Check it and try again.',
+    proof: 'Sign-in did not finish. Check the password and try again.',
+    begin: 'Could not start sign-in. Confirm the invited address and try again.',
+    expired: 'This sign-in timed out. Confirm the invited address to start again.',
+    network: 'The connection dropped. Stay on this page and try again.',
+    busy: 'Still working. Wait a moment, then try again.'
+};
+window.addEventListener('pagehide', persist);
+window.addEventListener('pageshow', () => { if (ticket && nonce) resumeSession(); });
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && ticket && nonce && !busy) resumeSession();
+});
+const setBusy = (btn, on) => {
+    busy = on;
+    if (btn) btn.disabled = on;
+};
 const run = (id, fn) => {
     const target = el(id);
     target.addEventListener(target.tagName === 'FORM' ? 'submit' : 'click', async event => {
         event.preventDefault();
         if (busy) return;
-        busy = true;
         const btn = id==='approve' ? el('proceed') : target.querySelector('button') || target;
-        btn.disabled = true;
+        setBusy(btn, true);
         notice('Working…');
         try {
             const next = await fn();
             notice('');
             if (next) await advance(next);
-        } catch {
-            clear();
-            show('welcome', 'Try again');
-            notice('Setup could not continue. If you just received the email, allow a minute for provisioning. Check the invited address and link expiry. If approval was already submitted, check the connection before retrying.');
-        } finally { busy = false; btn.disabled = false; }
+        } catch (err) {
+            await recover(err);
+        } finally { setBusy(btn, false); }
     });
 };
 async function send(action, fields = {}) {
@@ -64,15 +103,57 @@ async function send(action, fields = {}) {
         headers:{'Content-Type':'application/json'},
         body:JSON.stringify({action, ticket, nonce, ...fields})
     });
-    let response = await request();
+    let response;
+    for (let i=0; i<3; i++) {
+        try { response = await request(); break; }
+        catch {
+            if (i===2) throw Error('network');
+            notice(friendly.network);
+            await new Promise(resolve=>setTimeout(resolve, 800 * (i+1)));
+        }
+    }
     // Only the missing route is retried, before any sign-in attempt.
     for (let i=0; action==='begin' && response.status===404 && i<15; i++) {
         notice('Your invitation is being prepared. Keep this page open…');
         await new Promise(resolve=>setTimeout(resolve,5000));
-        response = await request();
+        try { response = await request(); }
+        catch { throw Error('network'); }
     }
-    if (!response.ok) throw Error();
+    if (!response.ok) {
+        if (nonce && action !== 'resume' && action !== 'begin') {
+            try { return await send('resume'); } catch { /* fall through */ }
+        }
+        throw Error(action);
+    }
     return response.json();
+}
+async function recover(err) {
+    const reason = err && err.message;
+    if (ticket && nonce) {
+        try {
+            const current = await send('resume');
+            await advance(current);
+            notice(friendly[current.step] || friendly[reason] || 'Please try that step again.');
+            return;
+        } catch { /* keep the invite and let the user retry */ }
+    }
+    if (ticket) {
+        nonce = null;
+        persist();
+        el('intro').hidden = true;
+        el('begin').hidden = false;
+        show('welcome', 'Try again');
+        notice(friendly[reason] || 'Setup paused. Confirm the invited address to continue. You do not need a new invitation.');
+        return;
+    }
+    notice('Open your private invitation link to continue.');
+}
+async function resumeSession() {
+    if (!ticket || !nonce || busy) return;
+    try {
+        const current = await send('resume');
+        if (current && current.step && current.step !== 'begin') await advance(current);
+    } catch { /* keep the current screen */ }
 }
 const enabled = id => !el(id).disabled && el(id).checked;
 const options = ['agent','content','send','contacts','edit_contacts','calendar','edit_events','drive','iphone','android','phone_calendar'];
@@ -130,34 +211,60 @@ function detail(title, value, container=el('details')) {
     container.append(name,code,copy);
 }
 async function advance(r) {
+    if (!r || !r.step) throw Error('begin');
+    if (r.step==='expired' && !r.link) {
+        nonce = null;
+        persist();
+        el('begin').hidden = false;
+        show('welcome', 'Try again');
+        notice(friendly.expired);
+        return;
+    }
+    if (r.step==='begin' && r.retry) {
+        nonce = null;
+        persist();
+        el('begin').hidden = false;
+        show('welcome', 'Try again');
+        notice(friendly.proof);
+        return;
+    }
     switch(r.step) {
         case 'proof':
             nonce=r.nonce;
             info=r.info;
+            persist();
             el('identity').textContent=el('address').value;
             show('sign','1 / 3 · Sign in');
             break;
         case 'verify': {
             const url = new URL(r.url);
-            if (url.origin !== 'https://verify.proton.me' || url.pathname !== '/' || url.username || url.password) throw Error();
+            if (url.origin !== 'https://verify.proton.me' || url.pathname !== '/' || url.username || url.password) throw Error('verify');
             el('check').href=url.href;
             show('human','1 / 3 · Verify');
+            if (r.retry) notice(friendly.verify);
             break;
         }
         case 'confirm':
-            if (!expected || r.proof !== expected) {
+            if (r.retry) {
+                show('factor','1 / 3 · Verify');
+                notice(friendly.confirm);
+                break;
+            }
+            if (expected && r.proof !== expected) {
                 await send('cancel');
-                throw Error();
+                throw Error('proof');
             }
             expected=null;
             if (!r.second) return advance(await send('confirm'));
             show('factor','1 / 3 · Verify');
+            if (r.retry) notice(friendly.confirm);
             break;
         case 'unlock':
             salt=r.salt;
-            if (r.mode===1) return advance(await unlock(password));
+            if (r.mode===1 && password && !r.retry) return advance(await unlock(password));
             password=null;
             show('mailbox','1 / 3 · Unlock');
+            if (r.retry) notice(friendly.unlock);
             break;
         case 'approve':
             canSend=r.send===true;
@@ -174,7 +281,6 @@ async function advance(r) {
                 option.type='checkbox';
                 option.value=row.id;
                 option.checked=r.calendars.length<=32;
-                if (/^#[0-9a-f]{6}$/i.test(row.color)) option.style.accentColor=row.color;
                 line.append(option,document.createTextNode(row.name));
                 el('calendars').append(line);
             }
@@ -202,8 +308,9 @@ async function advance(r) {
             el('renew').hidden=false;
             break;
         case 'done':
-            clear();
+            clearSecrets();
             ticket=null;
+            dropStore();
             show('finish','3 / 3 · Done');
             el('result').textContent='Setup ready';
             el('save').textContent=[
@@ -221,7 +328,7 @@ async function advance(r) {
                     catch {
                         const code=document.createElement('code');
                         code.textContent=message;
-                        code.style.whiteSpace='pre-wrap';
+                        code.className='wrap';
                         copy.replaceWith(code);
                     }
                 };
@@ -281,6 +388,9 @@ async function advance(r) {
             close();
             notice('This account has already been connected. This link cannot reveal or replace its credentials.');
             break;
+        case 'cancelled':
+            close();
+            break;
         default: throw Error();
     }
 }
@@ -327,7 +437,7 @@ function watch(id) {
                 return;
             }
         } catch { if(id!==round) return; }
-        await advance({step:'expired'});
+        await advance({step:'expired', link:true});
     },2500);
 }
 run('approve',()=>enabled('agent') && !setupLink?send('offer'):approve());
@@ -361,9 +471,11 @@ el('approve').addEventListener('submit',event=>{
 },true);
 run('cancel',async()=>{ try {await send('cancel');} finally {close();} });
 el('erase').onclick=close;
-if (link && isSecureContext && crypto.subtle) {
+if (label && ticket && isSecureContext && crypto.subtle) {
     Api.init({});
     CryptoProxy.setEndpoint(new Api());
+    persist();
     el('intro').hidden=true;
     el('begin').hidden=false;
+    if (nonce) resumeSession();
 }

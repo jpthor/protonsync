@@ -111,7 +111,7 @@ fn dav_invite(mut a:Account,op:str,args:std.json.DocNode) -> str needs {std.sys.
     let agents=provider_bool(cfg.root(),"agents")
     if agents {
         subject="Join the family ProtonSync server"
-        body="You are invited to ProtonSync. Open your private link within 24 hours and sign in using the invited email address. No reply is needed.\n$origin/agents#PRIVATE-LINK\n\nProtonSync can sync your phone contacts and calendars and connect your own assistant. You choose the access. This independent service runs on the family server and will store an encrypted Proton session there. Use it only if you trust the operator. Never forward this link or email passwords or codes."
+        body="You are invited to ProtonSync. Open your private link within 24 hours. The invited email is filled in for you. Confirm it and sign in. No reply is needed.\n$origin/agents#PRIVATE-LINK\n\nProtonSync can sync your phone contacts and calendars and connect your own assistant. You choose the access. This independent service runs on the family server and will store an encrypted Proton session there. Use it only if you trust the operator. Never forward this link or email passwords or codes."
     }
     let draft="\"sender\":${quoted(sender)},\"subject\":${quoted(subject)},\"body\":${quoted(body)}"
     if op=="dav_invitation_info" && owner_fields(args,["sender"]) {
@@ -141,7 +141,7 @@ fn dav_invite(mut a:Account,op:str,args:std.json.DocNode) -> str needs {std.sys.
         let ticket=provider_string(state.root(),"ticket")
         if ticket.len()!=64 {return "null"}
         let hash=fixture_digest(filter_fold(address))
-        draft=draft.replace("#PRIVATE-LINK","#family-${hash[0..16]}.$ticket")
+        draft=draft.replace("#PRIVATE-LINK","#family-${hash[0..16]}.$ticket.${filter_fold(address)}")
     }
     let message=obj("{$draft,\"recipients\":[${quoted(address)}]}")
     let sent=submit_mail(mut a,message.root(),true,Delivery {},true)
@@ -160,6 +160,7 @@ test "family receipts require a timely direct non-automated reply" (seed:u64,mut
     assert !invite_direct(doc.root(),ref,stamp+1,stamp+1)
     assert invite_reference("<$ref> <$ref>")==""
     assert invite_reference("<$ref")==""
+    assert filter_fold("Member+Invite@Example.Invalid")=="member+invite@example.invalid"
     for header in ["List-Id","X-AutoReply","Auto-Submitted","Resent-From","in-reply-to","X-Auto-Response-Suppress"] {
         let bad=obj("{\"Time\":$stamp,\"ParsedHeaders\":{\"In-Reply-To\":\"<$ref>\",\"$header\":\"yes\"}}")
         assert !invite_direct(bad.root(),ref,stamp,stamp)

@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 proton/transport/build.sh --mock --check
+tests/check_portal.sh
 export PROTONSYNC_AUTH_MOCK_BIN="$PWD/proton/build/protonsync-auth-mock"
 export PROTONSYNC_BLOOD_BIN="${PROTONSYNC_BLOOD_BIN:-$PWD/blood/protonsync}"
 tests/check_enrollment.sh

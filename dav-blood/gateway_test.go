@@ -745,7 +745,14 @@ func TestBrowserApproval(t *testing.T) {
 		}
 		return string(data)
 	}
-	invoke("GET", "/", origin, "", 200)
+	page := invoke("GET", "/", origin, "", 200)
+	if !strings.Contains(page, `href=/setup.css`) || strings.Contains(page, "<style") || strings.Contains(page, "style=") {
+		t.Fatal("phone setup page must use external CSS")
+	}
+	css := invoke("GET", "/setup.css", origin, "", 200)
+	if !strings.Contains(css, "#6D4AFF") || strings.Contains(css, "<") {
+		t.Fatal("missing Proton setup stylesheet")
+	}
 	invoke("POST", "/begin", dav, "", 403)
 	invoke("GET", "/setup", origin, "", 403)
 	invoke("GET", "/protonsync/", origin, "", 404)
