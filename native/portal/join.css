@@ -49,10 +49,11 @@ button.copy,button.back{background:none;border:0;font-size:.9rem;color:var(--pro
 button.copy{width:auto}
 button.copy:before{content:"";display:inline-block;width:.63rem;height:.72rem;border:1.5px solid;border-radius:3px;box-shadow:-3px -3px var(--proton-soft),-4.5px -4.5px currentColor;vertical-align:-2px;margin:0 8px 0 4px}
 button.select{position:absolute;right:0;top:-2.05rem;width:auto;border:0;color:var(--proton-hover);background:#fff;font-size:.87rem;padding:.35rem 0 .35rem .7rem;margin:0;min-height:44px}
-#waiting{border-radius:12px;text-align:center;font-weight:600;font-size:.92rem;color:#3A3358;padding:13px;background:#F3F1FA}
-#waiting:before{content:"";display:inline-block;border:2px solid var(--proton-line);border-top-color:var(--proton);border-radius:50%;width:13px;height:13px;margin-right:9px;vertical-align:-3px;animation:turn 1s linear infinite}
+#waiting,.wait{border-radius:12px;text-align:center;font-weight:600;font-size:.92rem;color:#3A3358;padding:13px;background:#F3F1FA}
+.wait{margin:1rem 0 .4rem}
+#waiting:before,.wait:before{content:"";display:inline-block;border:2px solid var(--proton-line);border-top-color:var(--proton);border-radius:50%;width:13px;height:13px;margin-right:9px;vertical-align:-3px;animation:turn 1s linear infinite}
 @keyframes turn{to{transform:rotate(360deg)}}
-@media(prefers-reduced-motion:reduce){#waiting:before{animation:none}}
+@media(prefers-reduced-motion:reduce){#waiting:before,.wait:before{animation:none}}
 #duration{font-size:.82rem;margin:.55rem 0 1rem}
 :focus-visible{outline:3px solid #8B74FF;outline-offset:2px}
 #choices fieldset{margin:1.35rem 0}
