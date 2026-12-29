@@ -10,8 +10,36 @@ export const JOIN_MESSAGES = {
     attempts: 'Too many sign-in attempts. Wait a moment or open your invitation again.',
     begin: 'Could not start sign-in. Confirm the invited address and try again.',
     expired: 'This sign-in timed out. Confirm the invited address to start again.',
-    proof: 'Sign-in did not finish. Check the password and try again.'
+    proof: 'Sign-in did not finish. Check the password and try again.',
+    verify: 'Sign-in could not continue. Confirm the invited address to start again.'
 };
+
+export function joinCode(value) {
+    const n = Number(value);
+    return Number.isInteger(n) && n > 0 && n < 1000000 ? n : 0;
+}
+
+export function noticeForRetry(response) {
+    if (!response || response.step !== 'begin' || !response.retry) return null;
+    const code = joinCode(response.proton_code);
+    const http = joinCode(response.http_status);
+    if (code === 8002) {
+        return 'Incorrect Proton password (code 8002). Confirm the address and try your Proton login password again.';
+    }
+    if (code === 10001 || code === 2001) {
+        return `Proton's sign-in session expired while verifying (code ${code}). Confirm the address to try again.`;
+    }
+    if (code === 12087) {
+        return 'Proton did not accept the verification token (code 12087). Start again and open the fresh verification link.';
+    }
+    if (http === 429 || code === 429) {
+        return 'Proton rate-limited sign-in attempts (HTTP 429). Wait a minute and try again.';
+    }
+    if (code || http) {
+        return `Sign-in could not continue (Proton code ${code} / HTTP ${http}). Confirm the invited address to start again.`;
+    }
+    return response.reason === 'verify' ? JOIN_MESSAGES.verify : JOIN_MESSAGES.proof;
+}
 
 export function parseInvite(hash) {
     const match = /^#(family-[a-f0-9]{16})\.([a-f0-9]{64})(?:\.([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+))?$/.exec(hash || '');
@@ -123,7 +151,7 @@ export function createJoinSession(initial = {}) {
             }
             if (response && response.step === 'begin' && response.retry) {
                 nonce = undefined;
-                return {screen: 'welcome', notice: JOIN_MESSAGES.proof};
+                return {screen: 'welcome', notice: noticeForRetry(response)};
             }
             if (response && response.step === 'proof') {
                 nonce = liveNonce(response.nonce);

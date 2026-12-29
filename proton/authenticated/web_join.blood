@@ -13,6 +13,7 @@ struct JoinState {
     challenge:str="",pending:str="",retry:str="",answers:u64=0,inventory:OwnerInventory=OwnerInventory {},
     key:str="",mode:u64=0,second:bool=false,
     info:str="",url:str="",proof:str="",salt:str="",key_id:str="",view:str="",
+    http_status:u64=0,proton_code:u64=0,fail_reason:str="",
 }
 
 // Only the signed-in member can create or inspect an offer. The bot receives
@@ -146,7 +147,7 @@ priv fn join_read(client:std.os.Fd,site:JoinSite,mut http:JoinHttp) -> str needs
 }
 
 priv fn join_client(move client:std.os.Fd,site:JoinSite,mut s:JoinState) -> bool
-    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Fs,Vault,PrivateOwner,ProtonCurl} fails {std.os.Errno} {
+    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Fs,std.sys.Stdio,Vault,PrivateOwner,ProtonCurl} fails {std.os.Errno} {
     defer std.os.close(move client)?
     std.os.set_nonblocking(client)?
     let http=JoinHttp {}
@@ -174,7 +175,7 @@ priv fn join_client(move client:std.os.Fd,site:JoinSite,mut s:JoinState) -> bool
     true
 }
 
-fn web_join() -> u8 needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Env,std.sys.Fs,Vault,PrivateOwner,ProtonCurl} fails {std.os.Errno} {
+fn web_join() -> u8 needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Stdio,Vault,PrivateOwner,ProtonCurl} fails {std.os.Errno} {
     let site=join_site() ?? return 2
     let listener=std.os.from_raw(3)
     defer std.os.close(move listener)?
@@ -200,8 +201,16 @@ priv fn join_reset(mut s:JoinState) needs {ProtonCurl} {
     s=JoinState {attempts:attempts}
 }
 
+priv fn join_begin_retry(s:JoinState,failed:str) -> str {
+    let reason=if s.fail_reason!="" {s.fail_reason.clone()} else if failed=="verify" {"verify"} else {"proof"}
+    if failed=="verify" || s.http_status!=0 || s.proton_code!=0 {
+        return "{\"step\":\"begin\",\"retry\":true,\"reason\":${quoted(reason)},\"http_status\":${s.http_status},\"proton_code\":${s.proton_code}}"
+    }
+    r#"{"step":"begin","retry":true}"#
+}
+
 priv fn join_dispatch(site:JoinSite,mut s:JoinState,body:str) -> str
-    needs {std.os.Libc,std.sys.Clock,std.sys.Random,std.sys.Fs,PrivateOwner,Vault,ProtonCurl} {
+    needs {std.os.Libc,std.sys.Clock,std.sys.Random,std.sys.Fs,std.sys.Stdio,PrivateOwner,Vault,ProtonCurl} {
     let doc=obj(body)
     if doc.is_empty() {return ""}
     let req=doc.root()
@@ -287,9 +296,9 @@ priv fn join_dispatch(site:JoinSite,mut s:JoinState,body:str) -> str
     // returns the browser to a fresh start instead of wedging psjoin.
     if s.step=="proof" || s.step=="verify" || s.step=="confirm" || s.step=="unlock" {
         let failed=s.step.clone()
+        let retry=join_begin_retry(s,failed)
         join_reset(mut s)
-        if failed=="verify" {return r#"{"step":"begin","retry":true,"reason":"verify"}"#}
-        return r#"{"step":"begin","retry":true}"#
+        return move retry
     }
     ""
 }

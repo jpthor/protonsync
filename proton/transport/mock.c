@@ -261,11 +261,25 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
                 struct stat st;
                 int nflag=snprintf(flag,sizeof flag,"%s/hv.fail",dir);
                 if (nflag>0 && (size_t)nflag<sizeof flag && !stat(flag,&st)) {
-                    const char *response="{\"Code\":8002,\"Error\":\"PRIVATE\"}";
-                    meta[0]=422;
-                    if (strlen(response)>capacity) return 0;
-                    memcpy(out,response,strlen(response));
-                    return strlen(response);
+                    unsigned code=8002, status=422;
+                    FILE *fail=fopen(flag,"r");
+                    if (fail) {
+                        unsigned parsed=0;
+                        if (fscanf(fail,"%u",&parsed)==1) {
+                            if (parsed==429) { code=429; status=429; }
+                            else if (parsed>=1000 && parsed<1000000) {
+                                code=parsed;
+                                status=parsed==5003?500:422;
+                            }
+                        }
+                        fclose(fail);
+                    }
+                    char response[96];
+                    int nresp=snprintf(response,sizeof response,"{\"Code\":%u,\"Error\":\"PRIVATE\"}",code);
+                    if (nresp<0 || (size_t)nresp>=sizeof response || (size_t)nresp>capacity) return 0;
+                    meta[0]=status;
+                    memcpy(out,response,(size_t)nresp);
+                    return (uint64_t)nresp;
                 }
                 nflag=snprintf(flag,sizeof flag,"%s/hv.rotate",dir);
                 if (nflag>0 && (size_t)nflag<sizeof flag && !stat(flag,&st)) {

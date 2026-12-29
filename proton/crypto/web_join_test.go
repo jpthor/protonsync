@@ -651,10 +651,149 @@ func TestWebJoinVerify(t *testing.T) {
 	if failed["reason"] != "verify" {
 		t.Fatal("missing verification failure reason", failed)
 	}
+	if failed["http_status"] != float64(422) || failed["proton_code"] != float64(8002) {
+		t.Fatal("missing numeric verification failure codes", failed)
+	}
 	nonce = ""
 	again := call("begin", record{"address": enrollmentUser}, 200)
 	if again["step"] != "proof" {
 		t.Fatal("begin after verification failure failed", again)
+	}
+}
+
+func TestWebJoinAuthCodes(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN")
+	if bin == "" || os.Getuid() == 0 {
+		t.Skip("requires nonroot mock owner")
+	}
+	cases := []struct {
+		name, fail         string
+		httpStatus, proton float64
+		direct             bool
+	}{
+		{"wrong password", "8002", 422, 8002, false},
+		{"expired session", "10001", 422, 10001, false},
+		{"consumed session", "2001", 422, 2001, false},
+		{"verification token", "12087", 422, 12087, false},
+		{"rate limited", "429", 429, 429, false},
+		{"generic upstream", "5003", 500, 5003, false},
+		{"direct proof", "", 422, 8002, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fixture[string](t)(os.MkdirTemp("/tmp", "join-codes-"))
+			defer os.RemoveAll(root)
+			home := root + "/auth"
+			digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+			label := "family-" + digest(enrollmentUser)[:16]
+			ticket := strings.Repeat("c", 64)
+			if err := os.MkdirAll(root+"/test/access", 0700); err != nil {
+				t.Fatal(err)
+			}
+			write := func(name, data string) {
+				t.Helper()
+				if err := os.WriteFile(root+"/"+name, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("test/permit", fmt.Sprintf("%s|%d", digest(ticket), time.Now().Unix()+3600))
+			write("calendars.json", `{"Code":1000,"Calendars":[{"ID":"original","Members":[{"Email":"fixture@example.invalid","Name":"Mine","Color":"#273eb2"}]}]}`)
+			socket := root + "/socket"
+			listener := fixture[*net.UnixListener](t)(net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"}))
+			defer listener.Close()
+			file := fixture[*os.File](t)(listener.File())
+			defer file.Close()
+			var stderr bytes.Buffer
+			cmd := exec.Command(bin, "--web-join")
+			cmd.ExtraFiles = []*os.File{file}
+			cmd.Stderr = &stderr
+			mode := "VM_MOCK_HV=pending"
+			if tc.direct {
+				mode = "VM_MOCK_HV=reject"
+			}
+			cmd.Env = []string{"PROTONSYNC_AUTH_DIR=" + home, "PROTONSYNC_MOCK_DIR=" + root, "VM_ENROLL_FIXTURE=1", mode,
+				"PROTONSYNC_JOIN_FP=" + strings.Repeat("F", 40), "PROTONSYNC_REMOTE_LABEL=" + label,
+				fmt.Sprintf("PROTONSYNC_JOIN_WORKER=%d", os.Getuid()+1), "PROTONSYNC_AUTH_HOST=auth.example.invalid",
+				"PROTONSYNC_MCP_HOST=mcp.example.invalid", "PROTONSYNC_DAV_HOST=dav.example.invalid"}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+			nonce := ""
+			call := func(action string, fields record) record {
+				t.Helper()
+				c := fixture[net.Conn](t)(net.Dial("unix", socket))
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(10 * time.Second))
+				fields["action"] = action
+				fields["ticket"] = ticket
+				if nonce != "" && action != "begin" {
+					fields["nonce"] = nonce
+				}
+				data := driveJSON(fields)
+				fmt.Fprintf(c, "POST /join/%s HTTP/1.1\r\nHost: auth.example.invalid\r\nOrigin: https://auth.example.invalid\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", label, len(data), data)
+				resp := fixture[*http.Response](t)(http.ReadResponse(bufio.NewReader(c), nil))
+				defer resp.Body.Close()
+				if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != "no-store" {
+					t.Fatalf("unexpected %s response %d", action, resp.StatusCode)
+				}
+				var result record
+				if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+					t.Fatal(err)
+				}
+				return result
+			}
+			begin := call("begin", record{"address": enrollmentUser})
+			nonce = begin["nonce"].(string)
+			info := begin["info"].(map[string]any)
+			auth := fixture[*srp.Auth](t)(srp.NewAuth(4, enrollmentUser, []byte(enrollmentPassword), info["Salt"].(string), info["Modulus"].(string), info["ServerEphemeral"].(string)))
+			proofs := fixture[*srp.Proofs](t)(auth.GenerateProofs(2048))
+			var failed record
+			if tc.direct {
+				failed = call("proof", record{"client": proofs.ClientEphemeral, "proof": proofs.ClientProof})
+			} else {
+				challenge := call("proof", record{"client": proofs.ClientEphemeral, "proof": proofs.ClientProof})
+				if challenge["step"] != "verify" {
+					t.Fatal("expected verification challenge", challenge)
+				}
+				write("hv.fail", tc.fail)
+				failed = call("verify", record{})
+			}
+			if failed["step"] != "begin" || failed["retry"] != true {
+				t.Fatal("auth failure did not reset to begin", failed)
+			}
+			wantReason := "verify"
+			if tc.direct {
+				wantReason = "proof"
+			}
+			if failed["reason"] != wantReason || failed["http_status"] != tc.httpStatus || failed["proton_code"] != tc.proton {
+				t.Fatal("missing numeric auth failure codes", failed)
+			}
+			raw, _ := json.Marshal(failed)
+			for _, secret := range []string{enrollmentUser, enrollmentPassword, ticket, nonce, "PRIVATE", "fixture-access", "fixture-refresh"} {
+				if bytes.Contains(raw, []byte(secret)) {
+					t.Fatal("secret in retry response")
+				}
+			}
+			if err := cmd.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			cmd.Wait()
+			diag := stderr.String()
+			wantStep := "verify"
+			if tc.direct {
+				wantStep = "proof"
+			}
+			want := fmt.Sprintf("web-join upstream failure step=%s stage=proof http=%d code=%d", wantStep, int(tc.httpStatus), int(tc.proton))
+			if !strings.Contains(diag, want) {
+				t.Fatal("missing sanitized diagnostic", diag)
+			}
+			for _, secret := range []string{enrollmentUser, enrollmentPassword, ticket, "PRIVATE", "fixture-access", "synthetic-verification"} {
+				if strings.Contains(diag, secret) {
+					t.Fatal("secret in diagnostic", diag)
+				}
+			}
+		})
 	}
 }
 
