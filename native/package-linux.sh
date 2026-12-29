@@ -37,40 +37,85 @@ if grep -Fxq 'protonsync.local/proton/crypto/internal/interop' <<<"$production_p
 fi
 mkdir -p dist
 stage=$(mktemp -d dist/.native.XXXXXXXX)
-trap 'rm -rf -- "$stage"' EXIT
+job_log_dir=$(mktemp -d dist/.native-jobs.XXXXXXXX)
+trap 'rm -rf -- "$stage" "$job_log_dir"' EXIT
 export VM_STATIC_LIBS="$PWD/$stage/static"
 mkdir "$VM_STATIC_LIBS"
 root="$stage/protonsync-native"
 mkdir -p "$root"/{libexec,systemd/user,systemd/system,licenses}
-native/build-container.sh "$PWD/$root/libexec/protonsync-container"
-native/build-installer.sh "$PWD/$root/install"
+
+# Independent native programs compile together. Shared archives take a lock.
+# shellcheck source=native/job-pool.sh
+source native/job-pool.sh
+native/prefetch-blood.sh
 native/static-libs.sh "$VM_STATIC_LIBS"
-(cd native/alias-fixture && blood check && blood test && blood build --release -o ../../dist/test-alias-peer)
-blood/build-linux.sh
-blood/verify-linux.sh
-tests/verify_worker.sh
-proton/transport/build.sh --mock --check
+
+build_alias_fixture() {
+    (cd native/alias-fixture && blood check && blood test && blood build --release -o ../../dist/test-alias-peer)
+}
+build_worker() {
+    blood/build-linux.sh
+    blood/verify-linux.sh
+}
+build_dav() {
+    (cd dav-blood && blood pkg fetch && blood check && blood test && blood test --seeds 2000 && blood test --asan && blood test --release && blood build --release -o davpilot)
+    PROTONSYNC_DAV_BLOOD_BIN="$PWD/dav-blood/davpilot" go test -count=1 dav-blood/gateway_test.go
+}
+build_tools() {
+    native/build-tools.sh --mock "$PWD/$stage/protonsync-tools-mock"
+    local suite
+    for suite in native/tools/*_test.go; do
+        PROTONSYNC_TOOLS_MOCK_BIN="$PWD/$stage/protonsync-tools-mock" go test -count=1 "$suite"
+    done
+    native/build-tools.sh "$PWD/$root/libexec/protonsync-tools"
+    if grep -aq PROTONSYNC_TOOLS_RELAY "$root/libexec/protonsync-tools"; then exit 1; fi
+}
+build_auth() {
+    proton/transport/build.sh --mock --check
+    export PROTONSYNC_AUTH_MOCK_BIN="$PWD/proton/build/protonsync-auth-mock"
+    export PROTONSYNC_BLOOD_BIN="$PWD/dist/protonsync-blood-linux-$arch"
+    tests/check_enrollment.sh
+    tests/check_native_mcp.sh
+    proton/transport/build.sh
+}
+build_aliases() {
+    proton/aliases/build.sh --mock
+    tests/check_aliases.sh
+    proton/aliases/build.sh
+}
+
+# Check the shared static libraries first. Their sanitizer suites contend for
+# CPU and memory, and later owner builds reuse the verified archives.
+start_job vmdb proton/vmdb/build.sh --check
+start_job vmhttp proton/vmhttp/build.sh --check
+wait_jobs
+export PROTONSYNC_SKIP_LIB_RECHECK=1
+
+start_job worker build_worker
+pid_worker=$job_last_pid
+start_job dav build_dav
+start_job container native/build-container.sh "$PWD/$root/libexec/protonsync-container"
+start_job installer native/build-installer.sh "$PWD/$root/install"
+start_job alias-fixture build_alias_fixture
+start_job verify-worker tests/verify_worker.sh
+start_job tools build_tools
+start_job relay native/build-relay.sh "$PWD/$root/protonsync-mcp"
+start_job portal native/portal/build.sh "$PWD/$root/portal"
+
+# Auth and aliases need the worker. Keep each pipeline serial so mock tests
+# still run against the same binaries as before.
+wait_pids "$pid_worker"
+start_job auth build_auth
+start_job aliases build_aliases
+wait_jobs
+
+# DAV crypto fixtures need the mock owner and the gateway binary.
 export PROTONSYNC_AUTH_MOCK_BIN="$PWD/proton/build/protonsync-auth-mock"
-export PROTONSYNC_BLOOD_BIN="$PWD/dist/protonsync-blood-linux-$arch"
-tests/check_enrollment.sh
-tests/check_native_mcp.sh
-proton/transport/build.sh
-proton/aliases/build.sh --mock
-tests/check_aliases.sh
-proton/aliases/build.sh
-(cd dav-blood && blood pkg fetch && blood check && blood test && blood test --seeds 2000 && blood test --asan && blood test --release && blood build --release -o davpilot)
-PROTONSYNC_DAV_BLOOD_BIN="$PWD/dav-blood/davpilot" go test -count=1 dav-blood/gateway_test.go
 PROTONSYNC_DAV_BLOOD_BIN="$PWD/dav-blood/davpilot" GOWORK=off go -C proton/crypto test -tags vmfixture -mod=readonly -count=1 .
-native/build-tools.sh --mock "$PWD/$stage/protonsync-tools-mock"
-for suite in native/tools/*_test.go; do
-    PROTONSYNC_TOOLS_MOCK_BIN="$PWD/$stage/protonsync-tools-mock" go test -count=1 "$suite"
-done
+
 install -m755 "dist/protonsync-blood-linux-$arch" "$root/libexec/protonsync-blood"
 install -m755 proton/build/protonsync-{auth,aliases} "$root/libexec/"
-native/build-tools.sh "$PWD/$root/libexec/protonsync-tools"
-if grep -aq PROTONSYNC_TOOLS_RELAY "$root/libexec/protonsync-tools"; then exit 1; fi
 install -m755 dav-blood/davpilot "$root/libexec/protonsync-dav-blood"
-native/build-relay.sh "$PWD/$root/protonsync-mcp"
 for file in "$root/install" "$root/protonsync-mcp" "$root"/libexec/*; do
     [[ $(od -An -tx1 -j18 -N2 "$file" | tr -d ' \n') == "$machine" ]]
     readelf -d "$file" > "$stage/linked"
@@ -84,7 +129,6 @@ install -m644 native/system/* "$root/systemd/system/"
 install -m755 native/stage.sh native/offline.sh native/remote.sh "$root/"
 install -m644 native/remote.example.yaml "$root/"
 native/package-guides.sh "$root"
-native/portal/build.sh "$PWD/$root/portal"
 install -m644 native/portal/NOTICE "$root/licenses/Portal-NOTICE"
 install -m644 native/portal/LICENSE "$root/licenses/Portal-GPL-3"
 # The installed suite retains licenses/. Its existing LICENSE is ProtonLite's MIT text.
