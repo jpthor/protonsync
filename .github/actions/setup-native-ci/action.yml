@@ -63,6 +63,6 @@ runs:
         ccache --set-config=cache_dir="$HOME/.ccache"
         ccache --set-config=max_size=1G
         echo "/usr/lib/ccache" >> "$GITHUB_PATH"
-        echo "CC=ccache cc" >> "$GITHUB_ENV"
+        echo "CC=cc" >> "$GITHUB_ENV"
         echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
         echo "PROTONSYNC_BUILD_JOBS=2" >> "$GITHUB_ENV"
