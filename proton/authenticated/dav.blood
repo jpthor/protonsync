@@ -228,6 +228,16 @@ struct ContactCache {
     report_lease:str="",
     until: u64 = 0,
     bodies: Map<str,str> = Map.new<str,str>(),
+    // Incomplete bulk export pages survive a per-request deadline so the
+    // next retry can resume. They never satisfy a REPORT lease.
+    scan_generation:str="",
+    scan_ids:Vec<str>=[],
+    scan_exported:Map<str,str> = Map.new<str,str>(),
+    scan_revisions:Map<str,str> = Map.new<str,str>(),
+    scan_page:u64=0,
+    scan_total:u64=0,
+    scan_bulk_size:u64=0,
+    scan_until:u64=0,
 }
 
 // A conditional DAV query may reuse the latest successful snapshot only.
@@ -243,6 +253,9 @@ test "contact REPORT leases never outlive their original inventory" {
     assert !current_report(cache,"one",100)
     assert !current_report(cache,"two",50)
     assert !current_report(ContactCache {until:100},"",50)
+    let partial=ContactCache {scan_until:100,scan_generation:"g",scan_page:3,scan_total:1100}
+    assert !current_report(partial,"one",50)
+    assert cached_card(partial,"source",50)==""
 }
 
 fn cached_card(cache: ContactCache, key: str, now: u64) -> str {
@@ -250,8 +263,14 @@ fn cached_card(cache: ContactCache, key: str, now: u64) -> str {
     cache.bodies.get(key) ?? ""
 }
 
+fn contact_scan_budget(a:Account) -> u64 {
+    // Finish and report timeout progress before the gateway's 30s RPC cutoff.
+    if a.scan_budget>0 && a.scan_budget<=30000000000 {return a.scan_budget}
+    28000000000
+}
+
 priv fn contact_snapshot(mut a: Account, account: str) -> str needs { Vault, ProtonCurl, std.sys.Random } {
-    let deadline = std.perf.now_ns() + 30000000000
+    let deadline = std.perf.now_ns() + contact_scan_budget(a)
     let .Some(cards)=inventory_cards(mut a,deadline,false) else {
         if a.fetch_error!="" {return a.fetch_error.clone()}
         return "{}"

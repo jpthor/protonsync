@@ -14,6 +14,8 @@ struct CollectionHealth {
     conflicts:Vec<str>=[],
     faults:Vec<Fault>=[],
     overflow:bool=false,
+    error:str="",
+    step:u64=0,
 }
 
 fn scanned(mut state:CollectionHealth,snapshot:Store,parent:str,now:i64) {
@@ -34,6 +36,8 @@ fn scanned(mut state:CollectionHealth,snapshot:Store,parent:str,now:i64) {
     }
     state.blocked=snapshot.conflicts.len()+state.groups
     state.phase=if state.groups==0 {"ready"} else {"quarantine"}
+    state.error=""
+    state.step=0
 }
 
 fn scan_failure(mut state:CollectionHealth,reply:str,now:i64) {
@@ -71,9 +75,9 @@ fn health_record(data:Vec<CollectionHealth>,marker:str) -> str {
             let f=s.faults[i]
             recent.push("[\"${f.key[0..12]}\",${f.status},${f.stamp}]")
         }
-        let err=if s.phase=="retrying" {"inventory"} else {""}
+        let err=if s.phase=="retrying" {if s.error=="" {"inventory"} else {s.error.clone()}} else {""}
         let body="\"phase\":\"${s.phase}\",\"records\":${s.records},\"scan\":${s.scan},\"report\":${s.report},\"write\":${s.write}"
-        body.push(",\"step\":0,\"error\":\"$err\",\"retry\":${s.retry},\"blocked\":${s.blocked},\"groups\":${s.groups},\"conflicts\":${std.json.encode(s.conflicts)}")
+        body.push(",\"step\":${s.step},\"error\":\"$err\",\"retry\":${s.retry},\"blocked\":${s.blocked},\"groups\":${s.groups},\"conflicts\":${std.json.encode(s.conflicts)}")
         body.push(",\"failed\":${s.faults.len()},\"overflow\":${s.overflow},\"recent\":[${std.text.join(recent,",")}]")
         rows.push("${std.json.encode(s.name)}:{$body}")
     }
@@ -115,4 +119,11 @@ test "health records deduplicate failed writes and never store resource paths" {
     assert h.faults.len()==1
     activity(mut h,"DELETE","/private.vcf",204,9)
     assert h.faults.len()==0 && h.write==9
+}
+
+test "retrying health reports timeout and export page progress" {
+    let h=CollectionHealth {name:"contacts",phase:"retrying",error:"timeout",step:9}
+    let text=health_record([h],"instance")
+    assert text.contains("\"phase\":\"retrying\"") && text.contains("\"error\":\"timeout\"") && text.contains("\"step\":9")
+    assert !text.contains("\"error\":\"inventory\"")
 }

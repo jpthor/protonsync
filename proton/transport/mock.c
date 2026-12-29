@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #define vm_proton_finish finish_mock
 #include "response.h"
 #undef vm_proton_finish
@@ -116,6 +117,17 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
             if(sscanf(url,"/contacts/v4/contacts/export?Page=%u&PageSize=50",&page)!=1 || page>100) return 0;
             snprintf(batch,sizeof batch,"bulk%u",page);
             file=batch;
+            const char *pause=getenv("VM_EXPORT_DELAY_MS");
+            if(pause && *pause) usleep((useconds_t)atoi(pause)*1000);
+            const char *capture=getenv("VM_BULK_CAPTURE");
+            if(capture && !strcmp(capture,"1")) {
+                char cap[4096];
+                int cn=snprintf(cap,sizeof cap,"%s/bulk.pages",dir);
+                if(cn>0 && (size_t)cn<sizeof cap) {
+                    FILE *fp=fopen(cap,"a");
+                    if(fp) {fprintf(fp,"%u\n",page); fclose(fp);}
+                }
+            }
         }
         else if (contains(route,len,"/contacts/v4/contacts/export?")) file="contact_export";
         else if (getenv("VM_BULK") && contains(route,len,"/contacts/v4/contacts?Page=")) {
@@ -195,7 +207,22 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
         else if (contains(route,len,"/contacts/v4/contacts?")) file = "contacts";
         else if (contains(route,len,"/contacts/v4/contacts/emails?")) file = "emails";
         else if (EQ(route,len,"/contacts/v4/contacts/c2")) file="contact2";
-        else if (contains(route,len,"/contacts/v4/contacts/")) file = "contact";
+        else if (contains(route,len,"/contacts/v4/contacts/")) {
+            static _Thread_local char card[80];
+            size_t slash=len;
+            while (slash>0 && route[slash-1]!='/') slash--;
+            file="contact";
+            if (slash<len && len-slash<sizeof card) {
+                memcpy(card,route+slash,len-slash);
+                card[len-slash]=0;
+                char probe[4096];
+                int pn=snprintf(probe,sizeof probe,"%s/%s.json",dir,card);
+                struct stat st;
+                if(pn>0 && (size_t)pn<sizeof probe && !stat(probe,&st)) file=card;
+            }
+            const char *pause=getenv("VM_EXPORT_DELAY_MS");
+            if(pause && *pause) usleep((useconds_t)atoi(pause)*1000);
+        }
         else if (contains(route,len,"/busy-schedule")) file="busy";
         else if (EQ(route,len,"/calendar/v1/user-settings")) file="user_settings";
         else if (EQ(route,len,"/calendar/v1/invitations")) file="invitations";

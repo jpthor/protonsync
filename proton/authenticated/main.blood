@@ -52,6 +52,12 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.L
         }
         account.seed = owner_nonce() ?? { return 3 }
         if !bind_session(mut account) { return 3 }
+        if PrivateOwner.fixture()==1 {
+            if std.sys.Env.var("VM_CONTACT_SCAN_NS") is .Some(text) {
+                let budget=std.num.parse_u64(text) ?? 0
+                if budget>0 && budget<=30000000000 {account.scan_budget=budget}
+            }
+        }
         if remote {legacy_calendar_labels(account,home)}
         listen_account(mut account, std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? "",remote) ?? 4
     }

@@ -64,6 +64,7 @@ struct Account {
     bootstrap: str = "",
     bootstrap_calendar: str = "",
     contact_cache: ContactCache = ContactCache {},
+    scan_budget: u64 = 28000000000,
     seed: str = "",
     fetch_error:str = "",
     handle_index: Map<str,str> = Map.new<str,str>(),
