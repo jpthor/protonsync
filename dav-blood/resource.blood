@@ -1,0 +1,185 @@
+namespace davpilot
+
+struct Metadata {
+    uid: str = "",
+    title: str = "",
+    window: Window = Window {},
+}
+
+// Inspect only the envelope and identity. Keep the original octets for
+// GET and ETag comparisons, including all TEL values, folding and escapes.
+fn resource(body: str, card: bool) -> Option<Metadata> {
+    configured_resource(body,card,false)
+}
+
+// Keep the original wire bytes in the store. The projection below is used
+// only for the collection window and REPORT queries, never for submission.
+fn configured_event(body:str,reading:bool) -> Option<Metadata> needs {std.os.Libc} {
+    if body.len()>65536 {return .None}
+    for c in body.chars() {
+        if (c<32 && c!=9 && c!=10 && c!=13) || c==65534 || c==65535 {return .None}
+    }
+    let text=body.clone()
+    if reading && (body.contains("ATTENDEE") || body.contains("\n ") || body.contains("\n\t")) {
+        text=""
+        for line in body.replace("\r\n","\n").replace("\n ","").replace("\n\t","").split("\n") {
+            if line.starts_with("ATTENDEE;") || line.starts_with("ATTENDEE:") {continue}
+            text.push("$line\r\n")
+        }
+    }
+    if !civil_time(text) {return configured_resource(text,false,true)}
+    let civil=local_times(text) ?? return .None
+    // local_times already excludes detached components. Resolve UNTIL
+    // against the actual first instant, never its synthetic civil Z stamp.
+    let meta=one_resource(civil.normalized,false,true,.Some(civil.zone.clone())) ?? return .None
+    if meta.window.until<(seconds(civil.utc_start) ?? return .None) {return .None}
+    .Some(move meta)
+}
+
+fn configured_resource(body: str, card: bool, own_event: bool) -> Option<Metadata> {
+    if card || (!body.contains("RECURRENCE-ID") && !body.contains("\n ") && !body.contains("\n\t")) {
+        return one_resource(body,card,own_event,.None)
+    }
+    let pieces=split_calendar(body) ?? return .None
+    if pieces.len()==1 {return one_resource(body,card,own_event,.None)}
+    let result=one_resource(pieces[0],false,own_event,.None) ?? return .None
+    for i in 1..pieces.len() {
+        let child=detached(pieces[i],result.uid) ?? return .None
+        if !own_event && child.card.contains("\nORGANIZER:") {return .None}
+        for c in child.card.chars() {
+            if (c<32 && c!=9 && c!=10) || c==65534 || c==65535 {return .None}
+        }
+        if !add_override(mut result.window,child) {return .None}
+    }
+    .Some(move result)
+}
+
+priv fn one_resource(body:str,card:bool,own_event:bool,zone:Option<ZoneRules>) -> Option<Metadata> {
+    if body.is_empty() || body.len() > 65536 { return .None }
+    for c in body.chars() {
+        if (c < 32 && c != 9 && c != 10 && c != 13) || c == 65534 || c == 65535 { return .None }
+    }
+    let lines: Vec<str> = []
+    for line in body.replace("\r\n", "\n").split("\n") {
+        if line.contains("\r") { return .None }
+        if line.starts_with(" ") || line.starts_with("\t") {
+            if lines.is_empty() { return .None }
+            let last = lines.len() - 1
+            lines[last].push(line[1..line.len()])
+        } else {
+            lines.push(line.clone())
+        }
+    }
+    let result = Metadata {}
+    result.window.zone=zone.clone()
+    let outer = if card { "VCARD" } else { "VCALENDAR" }
+    let open = false
+    let version = false
+    let closed = false
+    let event = false
+    let ended = false
+    let rule = ""
+    let end_date = false
+    let exclusions: Vec<str> = []
+    let exclusion_dates = false
+    for line in lines {
+        if closed && line == "" { continue }
+        if closed || line == "" { return .None }
+        let fields = std.text.splitn(line, ":", 2)
+        if fields.len() != 2 || fields[0].is_empty() { return .None }
+        let key = std.text.upper(fields[0].split(";")[0])
+        let value = fields[1]
+        if !open {
+            if key != "BEGIN" || value != outer { return .None }
+            open = true
+        } else if key == "BEGIN" {
+            if card || event || ended || value != "VEVENT" { return .None }
+            event = true
+        } else if key == "END" {
+            if event && value == "VEVENT" {
+                event = false
+                ended = true
+            } else if !event && value == outer {
+                closed = true
+            } else { return .None }
+        } else if key == "VERSION" {
+            if version || event || (card && value != "3.0" && value != "4.0") || (!card && value != "2.0") { return .None }
+            version = true
+        } else if key == "UID" {
+            if (!card && !event) || value.trim().is_empty() || value.len() > 512 || !result.uid.is_empty() { return .None }
+            result.uid = value.clone()
+        } else if (card && key == "FN") || (event && key == "SUMMARY") {
+            if result.title.is_empty() { result.title = value.clone() }
+        } else if event && (key == "DTSTART" || key == "DTEND" || key == "EXDATE") {
+            let field_name = std.text.upper(fields[0])
+            let date = field_name == "$key;VALUE=DATE"
+            if !date && field_name != key && field_name != "$key;VALUE=DATE-TIME" { return .None }
+            if key == "EXDATE" {
+                if !exclusions.is_empty() && date != exclusion_dates { return .None }
+                exclusion_dates = date
+                for ex in value.split(",") {
+                    if exclusions.len() >= 128 { return .None }
+                    exclusions.push(ex.clone())
+                }
+                continue
+            }
+            let stamp = event_stamp(value,date)
+            if stamp.is_empty() { return .None }
+            if key == "DTSTART" {
+                if result.window.start != "" { return .None }
+                result.window.start = move stamp
+                result.window.all_day = date
+            } else {
+                if result.window.end != "" { return .None }
+                result.window.end = move stamp
+                end_date = date
+            }
+        } else if event && key == "RRULE" {
+            if !rule.is_empty() || value.is_empty() || fields[0].contains(";") { return .None }
+            rule = std.text.upper(value)
+        } else if event && (key == "RDATE" || key == "DURATION" || key == "RECURRENCE-ID" || key == "EXRULE") {
+            return .None
+        } else if !card && (key == "METHOD" || key == "ATTENDEE" || (key == "ORGANIZER" && !own_event)) {
+            // Scheduling is not implemented by this isolated store.
+            return .None
+        }
+    }
+    if !closed || !version || result.uid.is_empty() || (card && result.title.trim().is_empty()) ||
+        (!card && (!ended || result.window.start == "" ||
+            (result.window.end != "" && result.window.end <= result.window.start))) { return .None }
+    let date = result.window.all_day
+    if result.window.end != "" && end_date != date { return .None }
+    if !rule.is_empty() && !recurrence(mut result.window,rule,date) { return .None }
+    for ex in exclusions {
+        if rule.is_empty() || exclusion_dates != date { return .None }
+        let at = seconds(event_stamp(ex,date)) ?? return .None
+        result.window.except.push(at)
+    }
+    .Some(move result)
+}
+
+test "local recurring windows follow the New York spring clock change" {
+    provide {std.os.Libc} {
+        let event="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:x\r\nDTSTART;TZID=America/New_York:20240309T100000\r\nDTEND;TZID=America/New_York:20240309T110000\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Private\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        let .Some(meta)=configured_event(event,false) else {assert false;return}
+        let tokyo=event.replace("America/New_York","Asia/Tokyo").replace("COUNT=2","UNTIL=20240309T010000Z")
+        let eastern=configured_event(tokyo,false) ?? {assert false;return}
+        assert overlaps(Window {start:"20240309T010000Z",end:"20240309T020000Z"},eastern.window)
+        assert !overlaps(Window {start:"20240310T010000Z"},eastern.window)
+        assert configured_event(tokyo.replace("010000Z","005959Z"),false).is_none()
+        assert configured_event(event.replace("COUNT=2","UNTIL=20240309T145959Z"),false).is_none()
+        assert overlaps(Window {start:"20240309T150000Z",end:"20240309T160000Z"},meta.window)
+        assert overlaps(Window {start:"20240310T140000Z",end:"20240310T150000Z"},meta.window)
+        assert !overlaps(Window {start:"20240310T150000Z",end:"20240310T160000Z"},meta.window)
+        assert !overlaps(Window {start:"20240311T140000Z",end:"20240311T150000Z"},meta.window)
+        assert configured_event(event.replace("DTEND;TZID=America/New_York","DTEND;TZID=Europe/Paris"),false).is_none()
+        let meeting=event.replace("SUMMARY:","ATTENDEE:mailto:user@example.invalid\r\nSUMMARY:")
+        assert configured_event(meeting,true).is_some()
+        assert configured_event(meeting,false).is_none()
+        let folded=meeting.replace("ATTENDEE","ATTEN\r\n DEE").replace("DTSTART","DTS\r\n TART")
+        assert configured_event(folded,true).is_some()
+        assert configured_event(folded,false).is_none()
+        let utc=initial_store(1).items[5].body.replace("Fixture meeting","Discuss RECURRENCE-ID and DTSTART;TZID= examples")
+        assert configured_event(utc,false).is_some()
+    }
+}

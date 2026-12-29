@@ -1,0 +1,257 @@
+namespace proton
+
+// A socket-activated process per invited account. HTTP is never routed to
+// the owner IPC dispatcher. Until explicit approval, auth state lives in RAM.
+struct JoinSite {
+    label:str,auth:str,mcp:str,dav:str,worker:u64,uid:u64,home:str,base:str,fp:str,
+    pin:str,until:u64,
+}
+struct JoinState {
+    profile:str="",bot_link:str="",email_setup:bool=false,offer:str="",receipt:str="",commitment:str="",deadline:u64=0,
+    step:str="begin",nonce:str="",started:u64=0,user:str="",handle:str="",attempts:u64=0,
+    a:Account=Account {token:"",expected:"",calendar:"",address:"",contact_access:false,mail:true,blocked:[]},
+    challenge:str="",pending:str="",retry:str="",answers:u64=0,inventory:OwnerInventory=OwnerInventory {},
+    key:str="",mode:u64=0,second:bool=false,
+}
+
+// Only the signed-in member can create or inspect an offer. The bot receives
+// a short-lived, single-use fragment separate from the invitation ticket.
+priv fn join_offer(site:JoinSite,mut s:JoinState,action:str,now:u64) -> str needs {std.sys.Random} {
+    if action=="offer" {
+        let link=owner_nonce() ?? return ""
+        s.offer=fixture_digest(link)
+        s.deadline=if now+300<s.started+900 {now+300} else {s.started+900}
+        if s.deadline>site.until {s.deadline=site.until}
+        s.receipt=""
+        s.commitment=""
+        return "{\"step\":\"offer\",\"link\":\"$link\"}"
+    }
+    if now>=s.deadline {return r#"{"step":"expired"}"#}
+    if s.commitment=="" {return r#"{"step":"waiting"}"#}
+    "{\"step\":\"match\",\"receipt\":${quoted(s.receipt)}}"
+}
+
+priv fn join_pair(mut s:JoinState,req:std.json.DocNode,now:u64) -> str needs {std.sys.Random} {
+    if s.step!="approve" || now<s.started || now>=s.deadline || s.offer=="" ||
+       !owner_fields(req,["action","digest","link"]) {return ""}
+    let link=provider_string(req,"link")
+    let digest=provider_string(req,"digest")
+    if !join_hex(link) || !std.crypto.ct_eq(s.offer,fixture_digest(link)) || !join_hex(digest) {return ""}
+    // Bind a later browser approval to exactly this request. The helper
+    // never receives the approval receipt, session nonce or invitation.
+    s.receipt=owner_nonce() ?? return ""
+    s.offer=""
+    s.commitment=move digest
+    "{\"step\":\"pair\",\"expires\":${s.deadline}}"
+}
+
+fn join_hex(value:str) -> bool {
+    if value.len()!=64 {return false}
+    for b in std.bytes.of_str(value) {
+        if !std.text.is_ascii_digit(b) && !(b>='a' && b<='f') {return false}
+    }
+    true
+}
+
+priv fn join_site() -> Option<JoinSite> needs {std.sys.Env,std.os.Libc,std.sys.Fs,PrivateOwner} {
+    if !owner_private_process() || std.sys.Env.var("PROTONSYNC_AUTH_ENROLL").is_some() {return .None}
+    let label=std.sys.Env.var("PROTONSYNC_REMOTE_LABEL") ?? return .None
+    if !member_label(label) || !label.starts_with("family-") || label.len()!=23 {return .None}
+    let uid=(std.os.current_euid() ?? return .None).to_u64()
+    let home=std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? return .None
+    let base="/var/lib/protonsync-remote/$label"
+    if PrivateOwner.fixture()==1 {
+        if !home.starts_with("/tmp/") {return .None}
+        base=std.path.normalize("$home/../test")
+    } else if home!="/home/pso-$label/.local/share/protonsync-auth" {return .None}
+    let worker=std.num.parse_u64(std.sys.Env.var("PROTONSYNC_JOIN_WORKER") ?? "") ?? return .None
+    let fp=std.sys.Env.var("PROTONSYNC_JOIN_FP") ?? return .None
+    let auth=std.sys.Env.var("PROTONSYNC_AUTH_HOST") ?? return .None
+    let mcp=std.sys.Env.var("PROTONSYNC_MCP_HOST") ?? return .None
+    let dav=std.sys.Env.var("PROTONSYNC_DAV_HOST") ?? return .None
+    if worker==uid || worker==0 || auth==mcp || dav==auth || mcp==dav ||
+       !member_origin("https://$auth") || !member_origin("https://$mcp") || !member_origin("https://$dav") {return .None}
+    let ticket=(std.sys.Fs.read_text("$base/permit") ?? "").trim().split("|")
+    if ticket.len()!=2 || !join_hex(ticket[0]) {return .None}
+    let until=std.num.parse_u64(ticket[1]) ?? return .None
+    .Some(JoinSite {label:move label,auth:move auth,mcp:move mcp,dav:move dav,worker:worker,uid:uid,
+        home:move home,base:move base,fp:move fp,pin:ticket[0].clone(),until:until})
+}
+
+priv fn join_now() -> u64 needs {std.sys.Clock} {(std.time.wall_ns()/1000000000).to_u64()}
+
+struct JoinHttp {profile:str=""}
+
+priv fn join_headers(raw:str,site:JoinSite,mut http:JoinHttp) -> u64 {
+    let lines=raw.split("\r\n")
+    if lines.len()<3 || lines.len()>64 {return 0}
+    let download=lines[0]=="GET /join/${site.label}?iphone.mobileconfig HTTP/1.1"
+    let token=""
+    if !download && lines[0]!="POST /join/${site.label} HTTP/1.1" {return 0}
+    let seen=Set.new<str>()
+    let size=0u64
+    for i in 1..lines.len() {
+        let pair=std.text.splitn(lines[i],":",2)
+        if pair.len()!=2 {return 0}
+        let name=std.text.ascii_lower_str(pair[0])
+        for c in std.bytes.of_str(name) {if c!='-' && !std.text.is_ascii_alnum(c) {return 0}}
+        if !seen.insert(name.clone()) {return 0}
+        let value=pair[1].trim()
+        if name=="host" && value!=site.auth || name=="origin" && value!="https://${site.auth}" ||
+            name=="content-type" && value!="application/json" || name=="transfer-encoding" ||
+            name=="expect" || name=="content-encoding" {return 0}
+        if download && name=="cookie" {
+            let prefix="__Host-protonsync-${site.label}="
+            for item in value.split(";") {
+                let field=item.trim()
+                if field.starts_with(prefix) {
+                    if token!="" {return 0}
+                    token=field[prefix.len()..field.len()].clone()
+                    if !join_hex(token) {return 0}
+                }
+            }
+        }
+        if name=="content-length" {
+            size=std.num.parse_u64(value) ?? return 0
+            if size>8192 || value!="$size" {return 0}
+        }
+    }
+    if download {
+        if size==0 && seen.contains("host") {http.profile=move token}
+        return 0
+    }
+    if seen.contains("host") && seen.contains("origin") && seen.contains("content-type") {size} else {0}
+}
+
+priv fn join_read(client:std.os.Fd,site:JoinSite,mut http:JoinHttp) -> str needs {std.os.Libc} fails {std.os.Errno} {
+    let data=std.bytes.Bytes.new()
+    let stop=std.perf.now_ns()+5000000000
+    let sep=std.bytes.of_str("\r\n\r\n")
+    while data.len()<16384 {
+        let begin=if data.len()>3 {data.len()-3} else {0u64}
+        if !family_ready(client,1,stop) || data.read_from_fd_upto(client,4096)?==0 {return ""}
+        let end=std.bytes.find(data,begin,data.len(),sep)
+        if end==data.len() {continue}
+        let size=join_headers(data.to_str_range(0,end) ?? "",site,mut http)
+        let total=end+4+size
+        if data.len()>total {http.profile="";return ""}
+        if size==0 {return ""}
+        while data.len()<total {
+            if !family_ready(client,1,stop) || data.read_from_fd_upto(client,total-data.len())?==0 {return ""}
+        }
+        return data.to_str_range(end+4,total) ?? ""
+    }
+    ""
+}
+
+priv fn join_client(move client:std.os.Fd,site:JoinSite,mut s:JoinState) -> bool
+    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Fs,Vault,PrivateOwner,ProtonCurl} fails {std.os.Errno} {
+    defer std.os.close(move client)?
+    std.os.set_nonblocking(client)?
+    let http=JoinHttp {}
+    let input=join_read(client,site,mut http)?
+    let result=if http.profile!="" {iphone_profile(site,http.profile)} else {join_dispatch(site,mut s,input)}
+    let headers="Content-Type: application/json"
+    if result!="" && http.profile!="" {
+        headers="Content-Type: application/x-apple-aspen-config\r\nContent-Disposition: attachment; filename=\"ProtonSync.mobileconfig\"\r\nX-Content-Type-Options: nosniff"
+        s.step="done"
+    } else if s.step=="done" && s.profile!="" {
+        headers.push("\r\nSet-Cookie: __Host-protonsync-${site.label}=${s.profile}; Max-Age=900; Path=/; Secure; HttpOnly; SameSite=Strict")
+    }
+    std.text.zeroize(mut input)
+    let status=if result=="" {"403 Forbidden"} else {"200 OK"}
+    let response="HTTP/1.1 $status\r\n$headers\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ${result.len()}\r\n\r\n$result"
+    let bytes=std.bytes.of_str(response)
+    let deadline=std.perf.now_ns()+5000000000
+    let pos=0u64
+    while pos<bytes.len() {
+        if !family_ready(client,4,deadline) {return false}
+        let n=std.os.send(client,bytes.view_of()[pos..bytes.len()])?
+        if n==0 {return false}
+        pos+=n
+    }
+    true
+}
+
+fn web_join() -> u8 needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Env,std.sys.Fs,Vault,PrivateOwner,ProtonCurl} fails {std.os.Errno} {
+    let site=join_site() ?? return 2
+    let listener=std.os.from_raw(3)
+    defer std.os.close(move listener)?
+    let s=JoinState {}
+    let deadline=std.perf.now_ns()+900000000000
+    while s.step!="done" && std.perf.now_ns()<deadline {
+        if std.os.term_poll(listener.borrow().raw_fd(),std.os.POLLIN,1000)<=0 {continue}
+        let client=std.os.unix_accept(listener)?
+        let _=join_client(move client,site,mut s) ?? false
+    }
+    if s.step!="done" {join_reset(mut s)}
+    // Return the one-time device password before waiting for mail delivery.
+    // Only the original approval can request mail. GET and replay never do.
+    else if s.email_setup {
+        join_setup_email(site,mut s)
+    }
+    0
+}
+
+priv fn join_reset(mut s:JoinState) needs {ProtonCurl} {
+    if s.a.uid!="" && s.a.access!="" {revoke_partial(s.a.uid,s.a.access)}
+    let attempts=s.attempts
+    s=JoinState {attempts:attempts}
+}
+
+priv fn join_dispatch(site:JoinSite,mut s:JoinState,body:str) -> str
+    needs {std.os.Libc,std.sys.Clock,std.sys.Random,std.sys.Fs,PrivateOwner,Vault,ProtonCurl} {
+    let doc=obj(body)
+    if doc.is_empty() {return ""}
+    let req=doc.root()
+    let ticket=provider_string(req,"ticket")
+    let now=join_now()
+    // An approved bot handoff has its own lifetime, independent of the
+    // original sign-in ticket. It cannot start or modify enrollment.
+    if s.step=="begin" && provider_string(req,"action")=="pair" {
+        let result=join_claim(site,req,now) ?? ""
+        if result!="" {s.step="done"}
+        return move result
+    }
+    if now==0 || now>=site.until || site.until-now>86400 {return ""}
+    if provider_string(req,"action")=="pair" {return join_pair(mut s,req,now)}
+    if !join_hex(ticket) ||
+       !std.crypto.ct_eq(fixture_digest(ticket),site.pin) {return ""}
+    if (std.os.exists("${site.home}/policy.json") ?? true) {return r#"{"step":"used"}"#}
+    let action=provider_string(req,"action")
+    if action=="begin" {
+        if !owner_fields(req,["ticket","action","address"]) || s.attempts>=4 {return ""}
+        let address=filter_fold(provider_string(req,"address"))
+        let hash=fixture_digest(address)
+        if !family_agent_address(address) || site.label!="family-${hash[0..16]}" {return ""}
+        join_reset(mut s)
+        s.attempts+=1
+        s.nonce=owner_nonce() ?? return ""
+        s.started=now
+        s.a.address=address.clone()
+        s.a.username=address.clone()
+        let res=proton_login("info","","","{\"Username\":${quoted(address)}}")
+        if !successful(res) {return ""}
+        let info=obj(res.body)
+        let version=unsigned_arg(info.root(),"Version",0)
+        s.handle=provider_string(info.root(),"SRPSession")
+        if s.handle=="" || (version!=3 && version!=4) {return ""}
+        let parameters=""
+        for key in ["Modulus","Salt","ServerEphemeral"] {
+            let value=provider_string(info.root(),key)
+            if value=="" {return ""}
+            parameters.push(",${quoted(key)}:${quoted(value)}")
+        }
+        s.step="proof"
+        return "{\"step\":\"proof\",\"nonce\":${quoted(s.nonce)},\"info\":{\"Version\":$version$parameters}}"
+    }
+    if s.nonce=="" || !std.crypto.ct_eq(s.nonce,provider_string(req,"nonce")) || now<s.started || now-s.started>900 {return ""}
+    if action=="cancel" {join_reset(mut s);return r#"{"step":"cancelled"}"#}
+    if s.step=="approve" && (action=="offer" || action=="status") && owner_fields(req,["action","ticket","nonce"]) {
+        return join_offer(site,mut s,action,now)
+    }
+    if action!=s.step {return ""}
+    let result=join_step(site,mut s,req)
+    if result=="" {join_reset(mut s)}
+    move result
+}

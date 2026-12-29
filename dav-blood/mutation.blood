@@ -1,0 +1,196 @@
+namespace davpilot
+
+fn can_send_contact(scope: str, path: str, method: str, same_binding: bool) -> bool {
+    same_binding && (scope == "contacts-write" || scope == "contacts-delete") &&
+        (method == "PUT" || (method == "DELETE" && scope == "contacts-delete")) &&
+        child_path("/protonsync/contacts/",path) && path.ends_with(".vcf")
+}
+
+// Match the owner's lossless vCard grammar for both current and proposed data.
+fn mutable_card(body: str) -> Option<Metadata> {
+    let .Some(meta) = resource(body,true) else { return .None }
+    let .Some(card) = edit_card(body) else {return .None}
+    if card.uid!=meta.uid {return .None}
+    .Some(move meta)
+}
+
+// Only the status and a bounded numeric delay can cross the DAV boundary.
+// A transport failure may follow a committed mutation. Never replay it.
+fn contact_failure(raw:str,writing:bool) -> str {
+    if raw.len()>512 {return ""}
+    let doc=std.json.Doc.parse(raw) ?? return ""
+    if doc.is_empty() || !doc.root().is_object() {return ""}
+    let row=doc.root()
+    if row.get("accepted").is_some() || row.get("cards").is_some() {return ""}
+    let kind=field(row,"contact_error")
+    if kind!="APIError" && kind!="ReadTimeout" && kind!="ConnectionError" {return ""}
+    let http=0u64
+    if row.get("http") is .Some(code) {http=code.as_u64() ?? 0}
+    if http==429 {
+        let wait=60u64
+        if row.get("retry_after") is .Some(delay) {
+            let n=delay.as_u64() ?? 60
+            if n<=300 {wait=if n==0 {1u64} else {n}}
+        }
+        return response("429 Too Many Requests","Retry-After: $wait\r\n","",false)
+    }
+    if writing {
+        if http==401 || http==403 {return error_reply("403 Forbidden")}
+        if http==409 {return error_reply("409 Conflict")}
+        if http==412 {return error_reply("412 Precondition Failed")}
+        if http==400 || http==422 {return error_reply("422 Unprocessable Entity")}
+    }
+    if http>=400 && http<500 && http!=408 {return error_reply("503 Service Unavailable")}
+    response("503 Service Unavailable","Retry-After: 30\r\n","",false)
+}
+
+priv fn submission_reply(raw: str, creating: bool) -> str {
+    let uncertain = error_reply("502 Bad Gateway")
+    let failure=contact_failure(raw,true)
+    if failure!="" {return failure}
+    let doc = std.json.Doc.parse(raw) ?? return uncertain
+    if doc.is_empty() || !doc.root().is_object() || doc.root().len() != 1 { return uncertain }
+    if doc.root().get("accepted") is .Some(value) && (value.as_bool() ?? false) {
+        // The owner may reserialize fields. Only a fresh GET can supply a
+        // representation tag. Never send a second mutation on a lost reply.
+        return response(if creating { "201 Created" } else { "204 No Content" },"","",false)
+    }
+    match field(doc.root(),"error") {
+        "invalid" => error_reply("400 Bad Request"),
+        "conflict" => error_reply("412 Precondition Failed"),
+        "unavailable" => response("503 Service Unavailable","Retry-After: 30\r\n","",false),
+        _ => uncertain,
+    }
+}
+
+test "DAV contact failures expose only bounded retry signals and never acknowledge ambiguity" {
+    let limited=contact_failure(r#"{"contact_error":"APIError","http":429,"retry_after":53,"private":"secret"}"#,false)
+    assert limited.starts_with("HTTP/1.1 429 ") && limited.contains("Retry-After: 53\r\n") && !limited.contains("secret")
+    for value in ["301","-5","null",r#""1\r\nInjected""#] {
+        let reply=submission_reply("{\"contact_error\":\"APIError\",\"http\":429,\"retry_after\":$value}",true)
+        assert reply.contains("Retry-After: 60\r\n") && !reply.contains("Injected")
+    }
+    let forbidden=r#"{"contact_error":"APIError","http":403}"#
+    assert !contact_failure(forbidden,false).contains("Retry-After:")
+    assert submission_reply(forbidden,false).starts_with("HTTP/1.1 403 ")
+    assert submission_reply(r#"{"contact_error":"APIError","http":409}"#,false).starts_with("HTTP/1.1 409 ")
+    assert submission_reply(r#"{"contact_error":"APIError","http":412}"#,false).starts_with("HTTP/1.1 412 ")
+    assert submission_reply(r#"{"contact_error":"APIError","http":422}"#,false).starts_with("HTTP/1.1 422 ")
+    assert submission_reply(r#"{"contact_error":"ReadTimeout"}"#,false).contains("Retry-After: 30\r\n")
+    assert submission_reply(r#"{"accepted":true,"contact_error":"ReadTimeout"}"#,true).starts_with("HTTP/1.1 502 ")
+}
+
+fn submit_contact(conn: Connection, cfg: Config, snapshot: Store, req: Request,
+        body: str, dir: str, raw: str) -> str needs { std.os.Libc } {
+    let index = find_index(snapshot.items,req.path)
+    let creating = index == snapshot.items.len()
+    let deleting = req.method == "DELETE"
+    let prior = if creating { "" } else { snapshot.items[index].etag.clone() }
+    let guard = Intent { writable: req.writable && (!deleting || req.deletable), deleting }
+    let denied = precondition(guard,prior,req.matching,req.etag)
+    if denied != "" { return error_reply(denied) }
+    let expected = ""
+    let uid = ""
+    if !creating {
+        let old = snapshot.items[index]
+        if mutable_card(old.body).is_none() { return error_reply("409 Conflict") }
+        uid = old.uid.clone()
+        expected = digest(old.body)
+    }
+    if deleting {
+        if !body.is_empty() { return error_reply("400 Bad Request") }
+    } else {
+        if req.content_type != "" && req.content_type != "text/vcard" {
+            return error_reply("415 Unsupported Media Type")
+        }
+        let .Some(card) = mutable_card(body) else { return error_reply("400 Bad Request") }
+        if (!creating && uid != card.uid) || !valid_reservation("/protonsync/contacts/",digest(card.uid),req.path) {
+            return error_reply("409 Conflict")
+        }
+        uid = card.uid.clone()
+        let total = body.len()
+        let count = 1u64
+        for item in snapshot.items {
+            if item.kind == "card" && item.href != req.path {
+                count += 1
+                total += item.body.len()
+            }
+        }
+        if count > 4096 || total > 4194304 { return error_reply("507 Insufficient Storage") }
+    }
+    let args = "{\"account_identity\":\"${cfg.account_identity}\",\"address\":${std.json.encode(cfg.address)},\"uid\":${std.json.encode(uid)},\"expected\":\"$expected\",\"content\":${std.json.encode(body)}}"
+    let current = private_config(dir) ?? return error_reply("503 Service Unavailable")
+    if current != raw { return error_reply("403 Forbidden") }
+    submission_reply(call(conn,"write_contact",args),creating)
+}
+
+fn can_send_event(scope: str, path: str, method: str, same_binding: bool) -> bool {
+    same_binding && (scope == "calendar-write" || scope == "calendar-delete") &&
+        (method == "PUT" || (method == "DELETE" && scope == "calendar-delete")) &&
+        calendar_path_alias(path)!="" && child_path("/protonsync/${calendar_path_alias(path)}/",path) && path.ends_with(".ics")
+}
+
+// A fresh inventory supplies the opaque event handle. Never accept it
+// from an HTTP client or retain it in the sync journal.
+fn submit_event(conn: Connection, cfg: Config, snapshot: Store, req: Request,
+        body: str, dir: str, raw: str) -> str needs { std.os.Libc } {
+    let index = find_index(snapshot.items,req.path)
+    let creating = index == snapshot.items.len()
+    let deleting = req.method == "DELETE"
+    let prior = if creating { "" } else { snapshot.items[index].etag.clone() }
+    let guard = Intent { writable: req.writable && (!deleting || req.deletable), deleting }
+    let denied = precondition(guard,prior,req.matching,req.etag)
+    if denied != "" { return error_reply(denied) }
+    let expected = ""
+    let uid = ""
+    let handle = ""
+    if !creating {
+        let old = snapshot.items[index]
+        if old.kind != "event" || old.owner_handle == "" {
+            return error_reply("409 Conflict")
+        }
+        uid = old.uid.clone()
+        expected = digest(old.body)
+        handle = old.owner_handle.clone()
+    }
+    if deleting {
+        if !body.is_empty() { return error_reply("400 Bad Request") }
+    } else {
+        if req.content_type != "" && req.content_type != "text/calendar" {
+            return error_reply("415 Unsupported Media Type")
+        }
+        let .Some(event) = configured_event(body,false) else { return error_reply("400 Bad Request") }
+        if (!creating && uid != event.uid) || !valid_reservation("/protonsync/${cfg.selected}/",digest(event.uid),req.path) ||
+           (!creating && !compatible_day(snapshot.items[index].window,event.window)) || event.window.end == "" ||
+           !event_visible(event.window,cfg.start,cfg.end) { return error_reply("409 Conflict") }
+        if !creating && !req.deletable {
+            for old in snapshot.items[index].window.replacements {
+                let found=false
+                for fresh in event.window.replacements {
+                    if old.at==fresh.at {found=true; break}
+                }
+                if !found {return error_reply("403 Forbidden")}
+            }
+        }
+        uid = event.uid.clone()
+        let total = body.len()
+        let count = 1u64
+        for item in snapshot.items {
+            if item.kind == "event" && item.href != req.path { count += 1; total += item.body.len() }
+        }
+        if count > 128 || total > 1048576 { return error_reply("507 Insufficient Storage") }
+    }
+    let args = "{\"account_identity\":\"${cfg.account_identity}\",\"calendar_identity\":\"${cfg.calendar_identity}\",\"uid\":${std.json.encode(uid)},\"path\":${std.json.encode(handle)},\"expected\":\"$expected\",\"content\":${std.json.encode(body)}}"
+    let current = private_config(dir) ?? return error_reply("503 Service Unavailable")
+    if current != raw { return error_reply("403 Forbidden") }
+    submission_reply(call(conn,"write_event",args),creating)
+}
+
+fn event_visible(event: Window, start: str, end: str) -> bool {
+    if event.zone is .Some(zone) && event.months==0 && event.step==0 {
+        let .Some((lo,hi))=resolved_range(zone,event.start,event.end) else {return false}
+        return utc_text(lo)>=start && utc_text(hi)<=end
+    }
+    if event.months==0 && event.step==0 { return event.start>=start && event.end<=end }
+    overlaps(Window { start:start.clone(), end:end.clone() },event)
+}

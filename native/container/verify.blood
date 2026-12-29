@@ -1,0 +1,119 @@
+namespace vmcontainer
+
+test "container marker must match the installed login and dedicated worker" {
+    let token=std.text.repeat("a",64)
+    let raw="{\"backend\":\"protonlite\",\"protonlite\":{\"uid\":1001,\"token\":\"$token\",\"services\":[]}}"
+    assert owner_id(997,"997 1001",raw)==1001
+    assert owner_id(997,"997 1001\n",raw)==0
+    assert owner_id(997,"997 1002",raw)==0
+    assert owner_id(997,"998 1001",raw)==0
+    assert owner_id(1001,"1001 1001",raw)==0
+    assert owner_id(0,"0 1001",raw)==0
+    assert owner_id(997,"997 1001",raw.replace(token,std.text.repeat("0",64)))==0
+}
+
+@tag("generated")
+test "alias peer checks precede launch" (seed:u64,mut tape:std.Tape) {
+    let id=tape.pick(2048).to_u32()
+    assert allow_peer(false,id,1001,997)==(id==997 || id==1001)
+    assert !allow_peer(false,0,0,997)
+}
+
+@derive(Copy,Eq,Hash)
+struct Pool { mcp:bool, count:u64=0, stopped:bool=false }
+@derive(Copy)
+enum Action { Spawn, Reap, Stop }
+struct Service {}
+impl verify.Model<Pool,Action> for Service {
+    fn init(_m:Self,mut out:Vec<Pool>) {
+        out.push(Pool {mcp:true})
+        out.push(Pool {mcp:false})
+    }
+    fn actions(_m:Self,_s:Pool,mut out:Vec<Action>) {
+        out.push(.Spawn)
+        out.push(.Reap)
+        out.push(.Stop)
+    }
+    fn step(_m:Self,s:Pool,a:Action) -> Option<Pool> {
+        let next=s
+        match a {
+            .Spawn=>{if admit(s.mcp,s.count,s.stopped) {next.count+=1}},
+            .Reap=>{if s.count>0 {next.count-=1}},
+            .Stop=>{next.stopped=true},
+        }
+        .Some(next)
+    }
+    fn check(_m:Self,s:Pool,mut broken:Vec<verify.FailureId>) {
+        let limit=if s.mcp {4u64} else {16u64}
+        if s.count>limit || admit(s.mcp,s.count,s.stopped)!=(s.count<limit && !s.stopped) {
+            broken.push(verify.FailureId.invariant("launch",.Custom("incorrect supervisor admission")))
+        }
+    }
+}
+test "all alias and worker pool states obey connection and shutdown bounds" {
+    let graph=verify.spec<Service,Pool,Action>(Service {}).explore(verify.ExploreOptions {})
+    assert graph.is_exhausted()
+    assert graph.states_len()==44
+    assert graph.generated_edges()==132
+}
+
+test "reject an invalid SimpleLogin handoff before listening" {
+    let token=std.text.repeat("c",64)
+    let raw="{\"token\":\"$token\",\"key\":\"synthetic\",\"write\":true}"
+    assert valid_alias_file(raw) ?? false
+    for bad in [raw.replace(token,std.text.repeat("0",64)), raw.replace("synthetic",token),
+        raw.replace("true","1"), raw.replace("write","key"), raw.replace("write","other"),
+        raw.replace("synthetic",""), "$raw{}"] {
+        assert !(valid_alias_file(bad) ?? false)
+    }
+}
+
+// Execute the packed instructions rather than testing the policy separately.
+// Decode the same little-endian fields as Linux classic BPF.
+fn filter_result(code:Vec<u64>,arch:u32,nr:u32,family:u32) -> u32 {
+    let pc=0u64
+    let a=0u32
+    while pc<code.len() {
+        let word=code[pc]
+        pc+=1
+        let k=(word>>32).to_u32()
+        let op=word.to_u16()
+        if op==0x06 {return k}
+        if op==0x20 {
+            if k==0 {a=nr} else if k==4 {a=arch} else if k==16 {a=family} else {return 0}
+            continue
+        }
+        if op!=0x15 && op!=0x35 {return 0}
+        let jump=if op==0x15 {a==k} else {a>=k}
+        pc+=if jump {(word>>16)&255} else {(word>>24)&255}
+    }
+    0
+}
+
+test "both worker seccomp programs deny network sockets and alternate syscall ABIs" {
+    for arm in [true,false] {
+        let code=local_filter(if arm {.Aarch64} else {.X86_64})
+        let arch=if arm {0xc00000b7u32} else {0xc000003eu32}
+        let socket=if arm {198u32} else {41u32}
+        assert filter_result(code,0,socket,1)==0x80000000
+        assert filter_result(code,arch,0,0)==0x7fff0000
+        assert filter_result(code,arch,socket,1)==0x7fff0000
+        for family in [0u32,2,10,16,17,40] {
+            assert filter_result(code,arch,socket,family)==0x00050001
+        }
+        assert filter_result(code,arch,425,1)==0x00050001
+        assert filter_result(code,arch,socket|0x40000000,1)==0x00050001
+    }
+}
+
+test "supervisor passes the generated instructions to the kernel intact" {
+    provide {std.Unsafe,Linux} {
+        for arm in [true,false] {
+            let words=local_filter(if arm {.Aarch64} else {.X86_64})
+            let memory=allocate_filter(words)
+            assert !memory.is_null()
+            defer Linux.release(memory)
+            for i in 0u64..words.len() {assert memory.read_at(i)==words[i]}
+        }
+    }
+}

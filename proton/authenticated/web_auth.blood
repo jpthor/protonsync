@@ -1,0 +1,112 @@
+namespace proton
+
+// The browser runs Proton's signed-modulus SRP client. ProtonSync receives
+// a proof, never the password. No upstream tokens leave the owner process.
+priv fn verify_page(mut s:JoinState,res:HttpReply,stage:str) -> str {
+    if s.answers>=2 || login_code(res)!=9001 {return ""}
+    let doc=obj(res.body)
+    let details=doc.root().get("Details") ?? return ""
+    let methods=details.get("HumanVerificationMethods") ?? return ""
+    let values=std.json.decode<Vec<str>>(methods.encode()) ?? return ""
+    let url=provider_string(details,"WebUrl")
+    let token=provider_string(details,"HumanVerificationToken")
+    if !values.contains("captcha") || !verification_url(url) || !verification_token(token) {return ""}
+    s.challenge=move token
+    s.retry=stage.clone()
+    s.answers+=1
+    s.step="verify"
+    "{\"step\":\"verify\",\"url\":${quoted(url)}}"
+}
+
+priv fn join_proof(mut s:JoinState,res:HttpReply) -> str {
+    if !successful(res) {return verify_page(mut s,res,"proof")}
+    let doc=obj(res.body)
+    let auth=doc.root()
+    s.a.uid=provider_string(auth,"UID")
+    s.a.access=provider_string(auth,"AccessToken")
+    s.a.refresh=provider_string(auth,"RefreshToken")
+    let proof=provider_string(auth,"ServerProof")
+    if !valid_handle(s.a.uid) || s.a.access=="" || s.a.refresh=="" || proof=="" {return ""}
+    s.mode=unsigned_arg(auth,"PasswordMode",1)
+    if s.mode!=1 && s.mode!=2 {return ""}
+    if auth.get("2FA") is .Some(factor) {
+        let enabled=unsigned_arg(factor,"Enabled",4)
+        if enabled!=0 && enabled!=1 && enabled!=3 {return ""}
+        s.second=enabled!=0
+    }
+    s.pending=""
+    s.step="confirm"
+    "{\"step\":\"confirm\",\"proof\":${quoted(proof)},\"second\":${s.second}}"
+}
+
+priv fn join_identity(mut s:JoinState,res:HttpReply) -> str needs {ProtonCurl} {
+    if !successful(res) {return verify_page(mut s,res,"identity")}
+    let doc=obj(res.body)
+    let user=doc.root().get("User") ?? return ""
+    s.a.expected=provider_string(user,"ID")
+    if !valid_handle(s.a.expected) || !bind_identity(mut s.a,res) {return ""}
+    let primary=obj(login_primary(user))
+    if primary.is_empty() {return ""}
+    let id=provider_string(primary.root(),"ID")
+    s.key=provider_string(primary.root(),"PrivateKey")
+    if !valid_handle(id) || s.key=="" {return ""}
+    let salts=proton_get(s.a.uid,s.a.access,"/core/v4/keys/salts")
+    if !successful(salts) {return ""}
+    let list=obj(salts.body)
+    let rows=list.root().get("KeySalts") ?? return ""
+    if !rows.is_array() {return ""}
+    let salt=""
+    let it=rows.elems()
+    while it.next(rows) is .Some(row) {
+        if provider_string(row,"ID")==id {
+            if salt!="" {return ""}
+            salt=provider_string(row,"KeySalt")
+        }
+    }
+    if salt=="" {return ""}
+    s.step="unlock"
+    "{\"step\":\"unlock\",\"mode\":${s.mode},\"salt\":${quoted(salt)}}"
+}
+
+fn join_step(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
+    needs {std.os.Libc,std.sys.Random,std.sys.Clock,PrivateOwner,Vault,ProtonCurl} {
+    if s.step=="proof" && owner_fields(req,["action","ticket","nonce","client","proof"]) {
+        let client=provider_string(req,"client")
+        let answer=provider_string(req,"proof")
+        if client=="" || answer=="" || client.len()>1024 || answer.len()>1024 {return ""}
+        s.pending="{\"Username\":${quoted(s.a.address)},\"ClientEphemeral\":${quoted(client)},\"ClientProof\":${quoted(answer)},\"SRPSession\":${quoted(s.handle)}}"
+        let res=proton_login("login","","",s.pending)
+        return join_proof(mut s,res)
+    }
+    if s.step=="verify" && owner_fields(req,["action","ticket","nonce"]) && s.challenge!="" {
+        let initial=s.retry=="proof"
+        let route=if initial {"/auth/v4"} else {"/core/v4/users"}
+        let res=exchange_with_verification(s.a.uid,s.a.access,route,s.pending,0,s.challenge)
+        if initial {return join_proof(mut s,res)}
+        return join_identity(mut s,res)
+    }
+    if s.step=="confirm" && owner_fields(req,["action","ticket","nonce","factor"]) {
+        if s.second {
+            let factor=provider_string(req,"factor")
+            if factor.len()!=6 {return ""}
+            for c in std.bytes.of_str(factor) {if !std.text.is_ascii_digit(c) {return ""}}
+            if !successful(proton_login("totp",s.a.uid,s.a.access,"{\"TwoFactorCode\":${quoted(factor)}}")) {return ""}
+        }
+        let res=if s.challenge=="" {proton_get(s.a.uid,s.a.access,"/core/v4/users")}
+            else {exchange_with_verification(s.a.uid,s.a.access,"/core/v4/users","",0,s.challenge)}
+        return join_identity(mut s,res)
+    }
+    if s.step=="unlock" && owner_fields(req,["action","ticket","nonce","derived"]) {
+        let derived=provider_string(req,"derived")
+        if derived.len()!=31 || vault_call("{\"op\":\"unlock\",\"PrivateKey\":${quoted(s.key)},\"Passphrase\":${quoted(derived)}}",16)!="ok" {return ""}
+        s.key=""
+        s.a.pass=move derived
+        s.inventory=owner_metadata(s.a,true,true) ?? OwnerInventory {}
+        let meta=owner_metadata(s.a,false,false) ?? OwnerInventory {}
+        let send=meta.senders.contains(s.a.address)
+        s.step="approve"
+        return "{\"step\":\"approve\",\"send\":$send,\"setup_link\":true,\"email_setup\":$send,\"address\":${quoted(s.a.address)},\"calendars\":[${std.text.join(s.inventory.rows,",")}]}"
+    }
+    if s.step=="approve" {return join_approve(site,mut s,req) ?? ""}
+    ""
+}

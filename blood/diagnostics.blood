@@ -1,0 +1,141 @@
+namespace protonsync
+
+// Only allowlisted categories and bounded integers may enter a tool error.
+fn contact_error(op: str, obj: std.json.DocNode) -> str {
+    if obj.get("contact_error").is_none() { return "" }
+    let kind = string_field(obj, "contact_error")
+    let http = number(obj, "http", 0)
+    let delay = number(obj, "retry_after", 301)
+    let timed = http == 429 && delay <= 300
+    if op == "contacts" || op == "read_contact" || op == "check_contact_account" {
+        if timed { return "Contact read throttled (retry after ${delay}s)." }
+        let timeouts: Vec<str> = ["Deadline", "SocketTimeout", "ReadTimeout", "ConnectTimeout"]
+        let reason = if http >= 400 && http <= 599 { "http-$http" }
+            else if timeouts.contains(kind) { "timeout" }
+            else if kind == "ConnectionError" { "connection" }
+            else if kind == "OversizedReply" { "oversized-reply" }
+            else if kind == "MissingReply" { "missing-reply" }
+            else { "provider" }
+        return "Contact read failed ($reason)."
+    }
+    if op != "create_contact" && op != "save_contact" && op != "create_contacts" { return "" }
+    let known: Vec<str> = ["ContactConflict", "ContactValidation", "ContactCreateError", "APIError",
+        "ProtonError", "ValueError", "KeyError", "ReadTimeout", "ConnectTimeout", "ConnectionError",
+        "Deadline", "SocketTimeout", "MissingReply"]
+    let safe = if known.contains(kind) { kind } else { "Unknown" }
+    let detail = "Contact write unconfirmed ($safe"
+    if http >= 100 && http <= 599 { detail.push(", HTTP $http") }
+    let code = number(obj, "code", 1000000)
+    if code < 1000000 { detail.push(", Proton code $code") }
+    if timed { detail.push(", retry after ${delay}s") }
+    let done = number(obj, "acknowledged", 11)
+    let total = number(obj, "total", 0)
+    if done < total && total <= 10 {
+        detail.push(", $done/$total requests acknowledged")
+        if obj.get("unconfirmed") is .Some(indices) {
+            if indices.is_array() && indices.len() == total - done {
+                let parts: Vec<str> = []
+                let it = indices.elems()
+                while it.next(indices) is .Some(elem) {
+                    let n = elem.as_u64() ?? 0
+                    if n >= 1 && n <= total { parts.push("$n") }
+                }
+                if parts.len() == indices.len() {
+                    detail.push(", unconfirmed ${std.text.join(parts, "/")}")
+                }
+            }
+        }
+    }
+    detail.push("). Inspect before retrying.")
+    detail
+}
+
+test "untrusted contact diagnostics are sanitized and retain recovery details" {
+    let doc = std.json.Doc.parse(r#"{"contact_error":"private","http":429,"retry_after":20,"total":3,"acknowledged":1,"unconfirmed":[2,3]}"#)?
+    assert contact_error("read_contact", doc.root()) == "Contact read throttled (retry after 20s)."
+    assert contact_error("create_contacts", doc.root()) == "Contact write unconfirmed (Unknown, HTTP 429, retry after 20s, 1/3 requests acknowledged, unconfirmed 2/3). Inspect before retrying."
+}
+
+fn mutation_error(obj:std.json.DocNode) -> str {
+    if string_field(obj,"write_error")=="filter-confirmation" {
+        return "Filter confirmation expired or superseded. No change made. Only the latest filter preview can be confirmed."
+    }
+    let reason=match string_field(obj,"write_error") {
+        "filter-state" => "filter status or staged rule",
+        "calendar-bootstrap" => "calendar bootstrap",
+        "calendar-member-or-key" => "calendar membership or key",
+        "group-members" => "group still has members, no deletion attempted",
+        "group-delete" => "group deletion or verification",
+        "contact-snapshot" => "contact changed since review, refresh the snapshot including group changes",
+        "contact-signature" => "contact signature verification",
+        "contact-recheck" => "contact changed or unavailable during final check",
+        "contact-delete" => "contact deletion acknowledgement",
+        "calendar-snapshot" => "calendar event changed or unavailable",
+        "calendar-state" => "calendar state unavailable",
+        "calendar-validation" => "calendar validation or signing",
+        "calendar-metadata" => "calendar attendee list or hidden guests",
+        "calendar-envelope" => "calendar attendee information format",
+        "calendar-guest-blocks" => "unexpected calendar attendee content",
+        "calendar-guest-state" => "calendar attendee identities, status or signed blocks",
+        "calendar-guest-response" => "calendar attendee response format",
+        "calendar-identity" => "calendar or event identity",
+        "calendar-owner" => "calendar organizer authority",
+        "calendar-packet" => "calendar shared key packet",
+        "calendar-reminders" => "calendar reminder settings",
+        "calendar-component" => "existing calendar component",
+        "calendar-series" => "calendar recurrence metadata",
+        "calendar-blocks" => "calendar signed block layout",
+        "calendar-timing" => "calendar signed timing mismatch",
+        "calendar-signature" => "calendar signature verification or signing",
+        "calendar-sync" => "calendar sync",
+        "drive-transport" => "Drive transport",
+        "drive-trash" => "Drive trash move unconfirmed, permanent deletion stopped",
+        "drive-purge" => "Drive trash move acknowledged, check Proton Trash for the item",
+        "drive-delete" => "Drive delete",
+        "drive-acknowledgement" => "Drive acknowledgement",
+        _ => "unknown",
+    }
+    let detail="Write unconfirmed ($reason"
+    let http=number(obj,"http",0)
+    let code=number(obj,"code",0)
+    if http>=400 && http<=599 {detail.push(", HTTP $http")}
+    if code>0 && code<1000000 && code!=1000 && code!=1001 {detail.push(", Proton code $code")}
+    if code==2501 && (reason=="Drive delete" || reason=="Drive acknowledgement") {
+        detail.push(", resource not found). Re-list the parent and check the recovery folder before any further action.")
+        return detail
+    }
+    detail.push("). Verify state before retrying.")
+    detail
+}
+
+test "write failures expose only fixed categories and bounded codes" {
+    let missing=std.json.Doc.parse(r#"{"write_error":"drive-acknowledgement","code":2501,"Error":"sensitive"}"#)?
+    assert mutation_error(missing.root()).contains("resource not found") && !mutation_error(missing.root()).contains("sensitive")
+    let bad=std.json.Doc.parse(r#"{"write_error":"private","http":999,"code":1000000}"#)?
+    assert mutation_error(bad.root())=="Write unconfirmed (unknown). Verify state before retrying."
+    let ok=std.json.Doc.parse(r#"{"write_error":"calendar-sync","http":422,"code":2011,"Error":"private"}"#)?
+    assert mutation_error(ok.root())=="Write unconfirmed (calendar sync, HTTP 422, Proton code 2011). Verify state before retrying."
+}
+
+test "stale filter confirmation is safe to explain" {
+    let doc=std.json.Doc.parse(r#"{"write_error":"filter-confirmation","Error":"sensitive"}"#)?
+    let msg=mutation_error(doc.root())
+    assert msg.contains("superseded") && msg.contains("No change made") && !msg.contains("sensitive")
+}
+
+fn invitation_error(obj:std.json.DocNode) -> str {
+    match string_field(obj,"request_error") {
+        "calendar-organizer" => "Proton did not identify this account as the event organizer. Calendar edit access alone cannot authorize invitations. No change made or invitation sent.",
+        "calendar-target" => "The event metadata, timing or attendee list cannot be verified for invitations. No change made or invitation sent.",
+        "calendar-recipients" => "Unable to verify the invitation recipients or their keys. No change made or invitation sent.",
+        _ => "Invitation request rejected. Check the calendar and event before retrying.",
+    }
+}
+
+test "invitation rejections use fixed messages without provider details" {
+    let doc=std.json.Doc.parse(r#"{"request_error":"calendar-organizer","Error":"private"}"#)?
+    let msg=invitation_error(doc.root())
+    assert msg.contains("event organizer") && !msg.contains("private") && !msg.starts_with("{")
+    let other=std.json.Doc.parse(r#"{"request_error":"private"}"#)?
+    assert !invitation_error(other.root()).contains("private")
+}

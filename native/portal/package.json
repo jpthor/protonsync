@@ -1,0 +1,1 @@
+{"name":"protonsync-browser","private":true,"type":"module","dependencies":{"@protontech/crypto":"2.2.0","esbuild":"0.27.3"}}

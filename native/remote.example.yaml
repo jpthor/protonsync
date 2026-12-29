@@ -1,0 +1,13 @@
+# Copy to a private, untracked remote.yaml. Use bare scalars or double quotes.
+auth_host: auth.example.invalid
+mcp_host: mcp.example.invalid
+dav_host: dav.example.invalid
+sender: bot@example.invalid
+# Get this public key with dav_invitation_info after configuring the issuer.
+issuer_public_key: "pending"
+receiver_port: 5242
+connections_per_user: 2
+cpu_percent: 100
+memory_high_mib: 640
+memory_max_mib: 896
+sync_seconds: 60

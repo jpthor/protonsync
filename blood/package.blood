@@ -1,0 +1,6 @@
+Package {
+    name: "protonsync"
+    version: "0.1.0"
+    entry: "protonsync.main"
+    ffi: .Some { value: Ffi { symbols: [] } }
+}

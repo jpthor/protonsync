@@ -1,0 +1,158 @@
+namespace proton
+
+fn event_clock() -> str needs { std.sys.Clock } {
+    let now = std.time.wall_ns()
+    let stamp = std.time.format_rfc3339(std.time.Timestamp { ns:now-now%1000000000 })
+    stamp.replace("-","").replace(":","")
+}
+
+priv fn event_string(raw: str) -> Option<str> {
+    let text = raw.replace("\r\n","\n")
+    if clean_text(text.replace("\n",""),16384)!=text.replace("\n","") { return .None }
+    .Some(text.replace("\\","\\\\").replace("\n","\\n").replace(",","\\,").replace(";","\\;"))
+}
+
+fn typed_create(fields: std.json.DocNode, uid: str) -> Option<str> needs { std.sys.Clock } {
+    if !owner_fields(fields,["calendar","title","start","end","location","description","timezone","rrule"]) ||
+        provider_string(fields,"calendar")!="default" && !named_calendar(provider_string(fields,"calendar")) { return .None }
+    let it = fields.fields()
+    while it.next(fields) is .Some(field) { if !field.value.is_str() { return .None } }
+    let zone = provider_string(fields,"timezone")
+    let start = provider_string(fields,"start")
+    let finish = provider_string(fields,"end")
+    let suffix=""
+    if zone!="" && !(zone=="UTC" && utc_stamp(start)) {
+        if !zone_name(zone) || !utc_stamp("${start}Z") || !utc_stamp("${finish}Z") {return .None}
+        suffix=";TZID=$zone"
+    } else if !utc_stamp(start) || !utc_stamp(finish) {return .None}
+    if finish<=start {return .None}
+    let rule = provider_string(fields,"rrule")
+    let body = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:$uid\r\nDTSTAMP:${event_clock()}\r\n${sdk_fold("DTSTART$suffix:$start")}\r\n${sdk_fold("DTEND$suffix:$finish")}\r\n"
+    if rule!="" {
+        // master_parts validates the rule with the original local weekday.
+        if rule.contains("\r") || rule.contains("\n") || rule.len()>1024 {return .None}
+        body.push(sdk_fold("RRULE:$rule"))
+        body.push("\r\n")
+    }
+    for key in ["title","location","description"] {
+        let value = event_string(provider_string(fields,key)) ?? return .None
+        if value.trim()=="" {
+            if key=="title" { return .None }
+            continue
+        }
+        let name = if key=="title" { "SUMMARY" } else { std.text.upper(key) }
+        body.push(sdk_fold("$name:$value"))
+        body.push("\r\n")
+    }
+    body.push("END:VEVENT\r\nEND:VCALENDAR\r\n")
+    .Some(move body)
+}
+
+fn typed_edit(fields: std.json.DocNode, previous: str) -> Option<str> needs { std.sys.Clock } {
+    // The handle denotes the master. Validate detached siblings, retain
+    // their original bytes and never apply master replacements inside them.
+    let components=split_calendar(previous) ?? return .None
+    if components.is_empty() {return .None}
+    let uid=submitted_uid(previous)
+    if uid=="" {return .None}
+    for i in 1..components.len() {
+        if detached(components[i],uid).is_none() {return .None}
+    }
+    let delimiter="\r\nEND:VEVENT\r\n"
+    let last=previous.find(delimiter) ?? return .None
+    let cut=last+delimiter.len()
+    let tail=previous[cut..previous.len()]
+    if components.len()==1 && tail.trim()!="END:VCALENDAR" {return .None}
+    if components.len()>1 && !tail.starts_with("BEGIN:VEVENT\r\n") {return .None}
+    if !owner_fields(fields,["event_id","snapshot","title","start","end","location","description"]) { return .None }
+    let replacements = Map.new<str,str>()
+    let it = fields.fields()
+    while it.next(fields) is .Some(field) {
+        let key = field.key_str()
+        if key=="event_id" || key=="snapshot" || field.value.is_null() { continue }
+        let raw = field.value.as_str() ?? return .None
+        if key=="start" || key=="end" {
+            if !utc_stamp(raw) { return .None }
+            replacements.insert(if key=="start" { "DTSTART" } else { "DTEND" },raw.clone())
+        } else {
+            let escaped = event_string(raw) ?? return .None
+            if key=="title" && escaped.trim()=="" { return .None }
+            replacements.insert(if key=="title" { "SUMMARY" } else { std.text.upper(key) },move escaped)
+        }
+    }
+    if replacements.is_empty() || replacements.lookup("DTSTART").is_some()!=replacements.lookup("DTEND").is_some() { return .None }
+    let body = ""
+    let flat = previous[0..cut].clone().replace("\r\n ","").replace("\r\n\t","")
+    let inside=false
+    let seen=Set.new<str>()
+    for line in flat.split("\r\n") {
+        if line=="" { continue }
+        let key = line.split(":")[0].split(";")[0]
+        if !inside {
+            if line=="BEGIN:VEVENT" {inside=true}
+            else if line!="BEGIN:VCALENDAR" && line!="VERSION:2.0" && line!="CALSCALE:GREGORIAN" &&
+                !line.starts_with("PRODID:") {return .None}
+            body.push("$line\r\n")
+            continue
+        }
+        if key=="BEGIN" || key=="RECURRENCE-ID" || (key=="END" && line!="END:VEVENT") {return .None}
+        if (key=="RRULE" || line.starts_with("DTSTART;VALUE=DATE:")) &&
+            replacements.lookup("DTSTART").is_some() {return .None}
+        if key!="EXDATE" && !seen.insert(key.clone()) {return .None}
+        if replacements.lookup(key).is_some() && line.starts_with("$key;") &&
+            !line.starts_with("DTSTART;TZID=") && !line.starts_with("DTEND;TZID=") &&
+            !line.starts_with("DTSTART;VALUE=DATE-TIME:") && !line.starts_with("DTEND;VALUE=DATE-TIME:") {return .None}
+        if replacements.lookup(key).is_some() { continue }
+        if line=="END:VEVENT" {
+            for name in ["DTSTART","DTEND","SUMMARY","LOCATION","DESCRIPTION"] {
+                if replacements.lookup(name) is .Some(value) && value!="" {
+                    body.push(sdk_fold("$name:$value"))
+                    body.push("\r\n")
+                }
+            }
+        }
+        if key=="DTSTAMP" { body.push("DTSTAMP:${event_clock()}") }
+        else { body.push(sdk_fold(line)) }
+        body.push("\r\n")
+    }
+    if !inside {return .None}
+    body.push(tail)
+    .Some(move body)
+}
+
+test "typed master edits preserve detached bytes and reject nested alarms" {
+    provide {std.sys.Clock.Live} {
+        let master="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20261224T090000Z\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Master\r\nEND:VEVENT\r\n"
+        let child="BEGIN:VEVENT\r\nUID:e1\r\nRECURRENCE-ID:20261225T100000Z\r\nDTSTAMP:20261224T090000Z\r\nDTSTART:20261225T120000Z\r\nDTEND:20261225T130000Z\r\nSUMMARY:Child\r\nDESCRIPTION:Original\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        let edit=obj(r#"{"title":"Revised","description":"Only the master"}"#)
+        let updated=typed_edit(edit.root(),"$master$child") ?? {assert false;return}
+        assert updated.ends_with(child) && updated.contains("SUMMARY:Revised\r\n")
+        assert typed_edit(edit.root(),"$master$child".replace("RECURRENCE-ID:","RECURRENCE-ID;RANGE=THISANDFUTURE:")).is_none()
+        let alarm=master.replace("END:VEVENT","BEGIN:VALARM\r\nDESCRIPTION:Do not overwrite\r\nEND:VALARM\r\nEND:VEVENT")
+        assert typed_edit(edit.root(),"$alarm$child").is_none()
+    }
+}
+
+test "typed description changes retain all-day and local-zone timing" {
+    provide {std.sys.Clock.Live,std.os.Libc} {
+        let event="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:local\r\nDTSTAMP:20261224T090000Z\r\nDTSTART;TZID=Asia/Kathmandu:20261224T100000\r\nDTEND;TZID=Asia/Kathmandu:20261224T110000\r\nSUMMARY:Meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        let edit=obj(r#"{"description":"New details"}"#)
+        let updated=typed_edit(edit.root(),event) ?? {assert false;return}
+        let parts=master_parts(updated,"local","a@example.invalid",false,0) ?? {assert false;return}
+        assert parts.window.start=="20261224T041500Z" && parts.window.end=="20261224T051500Z"
+        assert parts.timing.contains("DTSTART;TZID=Asia/Kathmandu:20261224T100000") && parts.details.contains("New details")
+        let day=event.replace("TZID=Asia/Kathmandu:20261224T100000","VALUE=DATE:20261224")
+            .replace("TZID=Asia/Kathmandu:20261224T110000","VALUE=DATE:20261225")
+        let text=typed_edit(edit.root(),day) ?? {assert false;return}
+        assert text.contains("DTSTART;VALUE=DATE:20261224") && text.contains("DESCRIPTION:New details")
+        let times=obj(r#"{"start":"20261224T120000Z","end":"20261224T130000Z"}"#)
+        assert typed_edit(times.root(),day).is_none()
+        let moved=typed_edit(times.root(),event) ?? {assert false;return}
+        assert !moved.contains("TZID=") && moved.contains("DTSTART:20261224T120000Z")
+        let explicit=event.replace("VERSION:2.0","CALSCALE:GREGORIAN\r\nVERSION:2.0")
+            .replace("TZID=Asia/Kathmandu:20261224T100000","VALUE=DATE-TIME:20261224T100000Z")
+            .replace("TZID=Asia/Kathmandu:20261224T110000","VALUE=DATE-TIME:20261224T110000Z")
+        let retimed=typed_edit(times.root(),explicit) ?? {assert false;return}
+        assert retimed.contains("DTSTART:20261224T120000Z") && !retimed.contains(";VALUE=DATE-TIME")
+    }
+}

@@ -1,0 +1,19 @@
+[Unit]
+Description=ProtonSync Blood DAV gateway on loopback
+ConditionPathExists=%h/.config/protonsync-dav-blood/config.json
+
+[Service]
+Type=simple
+ExecStart=%h/.local/libexec/protonsync-dav-blood
+Environment=PROTONSYNC_DAV_CONFIG_DIR=%h/.config/protonsync-dav-blood
+Environment=PROTONSYNC_DAV_PORT=15232
+UnsetEnvironment=PROTONSYNC_DAV_SYNTHETIC PROTONSYNC_DAV_OWNER_FIXTURE_DIR
+UMask=0077
+NoNewPrivileges=true
+LimitCORE=0
+Restart=on-failure
+RestartPreventExitStatus=2 3
+RestartSec=5
+
+[Install]
+WantedBy=default.target

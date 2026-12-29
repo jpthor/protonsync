@@ -1,0 +1,198 @@
+namespace proton
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Stdio } {
+    provide { CryptoBridge, SnapshotIO.Local, SessionIO.Local, ProtonIO, HttpSession, PrivateOwner, InviteDB, InviteIO.Local } {
+        let args=std.os.args()
+        if args.len()==1 && args[0]=="--family-join" { return family_receiver() ?? 3 }
+        if args.len()==1 && (args[0]=="--family-agents" || args[0]=="--family-tickets") {
+            let result=InviteIO.family(if args[0]=="--family-tickets" {r#"{"Action":"tickets"}"#} else {r#"{"Action":"agents"}"#})
+            if result=="" {return 2}
+            std.sys.Stdio.write_out("$result\n") ?? return 2
+            return 0
+        }
+        if args.len()==1 && args[0]=="--web-join" {return web_join() ?? 3}
+        let login=args.len()==1 && (args[0]=="--login" || args[0]=="--renew-login")
+        let inspect=owner_inspection(args)
+        let candidate=args.len()==3 && args[0]=="--dav-candidate"
+        let remote=args.len()==1 && args[0]=="--serve-agent"
+        let dav_server=args.len()==1 && args[0]=="--serve-dav"
+        if !args.is_empty() {
+            if !owner_private_process() || std.sys.Env.var("PROTONSYNC_AUTH_ENROLL").is_some() { return 2 }
+            if !login && !inspect && !candidate && !dav_server && !remote {
+                let dir=std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? ""
+                return if prepare_owner(args,dir) { 0 } else { 2 }
+            }
+        }
+        let home=std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? ""
+        let directory=owner_directory(home) ?? return 2
+        defer directory.close_quiet()
+        let lock=session_lock(directory) ?? return 2
+        defer std.os.close_quiet(move lock)
+        let raw=session_policy(directory)
+        let fp=session_fingerprint(raw) ?? return 2
+        let .Some(account) = account_config(raw) else { return 2 }
+        if remote && (account.worker_uid==0 || !account.mail || !family_agent_address(account.address)) {return 2}
+        account.store=SessionStore {dir:directory.raw_fd(),fingerprint:move fp}
+        if dav_server && !dav_only_policy(raw,account) {return 2}
+        if candidate {
+            let dir=std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? ""
+            return dav_candidate(mut account,dir,args[1],args[2]) ?? 3
+        }
+        if inspect {
+            let dir=std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? ""
+            return owner_inspect(mut account,dir,raw,args)
+        }
+        if login || std.sys.Env.var("PROTONSYNC_AUTH_ENROLL") == .Some("1") {
+            let renew=login && args[0]=="--renew-login"
+            if login {
+                let policy=obj(raw)
+                let prior=prior_record(std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? "",provider_string(policy.root(),"fingerprint"))
+                if prior<0 || renew!=(prior==1) {return 2}
+            }
+            return if enroll(mut account,login,renew) { 0 } else { 5 }
+        }
+        account.seed = owner_nonce() ?? { return 3 }
+        if !bind_session(mut account) { return 3 }
+        if remote {legacy_calendar_labels(account,home)}
+        listen_account(mut account, std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? "",remote) ?? 4
+    }
+}
+
+priv fn listen_account(mut a: Account, dir: str,remote:bool) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Random, Vault, ProtonCurl, PrivateOwner } fails { std.os.Errno } {
+    let uid=std.os.current_euid() ?? return 1
+    let shared=a.worker_uid!=0
+    let base=adapter_base(dir,shared)
+    if remote && PrivateOwner.fixture()!=1 {
+        let hash=fixture_digest(filter_fold(a.address))
+        base="/var/lib/protonsync-remote/family-${hash[0..16]}/adapter"
+    }
+    let path=adapter_path(base,shared)
+    if path.len()>100 || uid.to_u64()==a.worker_uid {return 2}
+    let lock=std.os.open(base,std.os.O_RDONLY | std.os.o_directory() | std.os.o_nofollow() | std.os.O_CLOEXEC,0)?
+    defer std.os.close(move lock)?
+    let st=lock.fstat()?
+    let mode=if shared {0o040711u16} else {0o040700u16}
+    if std.sys.stat_uid(st)!=uid || std.sys.stat_mode(st)!=mode {return 2}
+    // Serialize competing policies targeting the shared path, even when
+    // their vault locks are independent. Only recover our own stale socket.
+    std.os.flock(lock,.ExclusiveNonBlocking)?
+    let marker="$dir/adapter.identity"
+    if std.os.exists(path)? {
+        let prior=private_profile(marker)
+        if prior=="" || socket_identity(path,uid,a.expected)?!=prior || !connection_refused(path) ||
+           socket_identity(path,uid,a.expected)?!=prior {return 2}
+        std.os.unlink(path)?
+    }
+    let listener=std.os.unix_listen_with_mode(path,16,if shared {0o666} else {0o600})?
+    defer std.os.close(move listener)?
+    let current=socket_identity(path,uid,a.expected)?
+    if current=="" {return 2}
+    defer release_adapter(path,uid,a.expected,current)
+    record_adapter(marker,current)?
+    while !a.failed {
+        let client = std.os.unix_accept(listener)?
+        defer std.os.close(move client)?
+        let _ = account_client(client, uid, mut a) ?? false
+    }
+    1
+}
+
+priv fn account_client(fd: std.os.Fd, uid: u32, mut state: Account) -> bool
+    needs { std.sys.Clock, std.os.Libc, std.sys.Random, Vault, ProtonCurl } fails { std.os.Errno } {
+    let peer = std.os.unix_peer(fd)?.uid()
+    let worker = peer != uid
+    if worker && (peer == 0 || peer.to_u64() != state.worker_uid) { return false }
+    std.os.set_nonblocking(fd)?
+    let deadline = std.perf.now_ns() + 3000000000
+    let input = std.bytes.Bytes.with_capacity(4096)
+    loop {
+        let start = input.len()
+        if start > 8388608 || !owner_ready(fd, 1, deadline) { return false }
+        let cap = std.num.min(8388608 + 1 - start, 65536)
+        let n = try { input.read_from_fd_upto(fd, cap)? }
+            catch { err => if err.code == std.os.EAGAIN { continue } else { fail err } }
+        if n == 0 { return false }
+        let end = std.bytes.find_byte(input, start, input.len(), '\n')
+        if end == input.len() { continue }
+        if end + 1 != input.len() { return false }
+        let reply = account_frame(input.view_range(0, end), mut state, worker)
+        if reply == "" || reply.len() >= 8388608 { return false }
+        let send_deadline = std.perf.now_ns() + 3000000000
+        let tx = std.bytes.Bytes.new()
+        tx.push_str(reply)
+        tx.push_byte('\n')
+        loop (pos: u64 = 0) {
+            if pos == tx.len() { break }
+            if !owner_ready(fd, 4, send_deadline) { return false }
+            let sent = try { std.os.send(fd, tx.view_range(pos, tx.len()))? }
+                catch { err => if err.code == std.os.EAGAIN { continue(pos) } else { fail err } }
+            if sent == 0 { return false }
+            continue(pos + sent)
+        }
+        break true
+    }
+}
+
+fn account_frame(raw: [u8], mut a: Account, worker: bool) -> str needs { std.os.Libc, std.sys.Clock, Vault, ProtonCurl, std.sys.Random } {
+    let doc = std.json.Doc.parse_bytes_with(raw, std.json.ParseOptions { surrogates: .Reject }) ?? std.json.Doc.new()
+    if doc.is_empty() { return "null" }
+    let env = doc.root()
+    if !env.is_array() || env.len() != 3 { return "null" }
+    let .Some(token) = env.at(0) else { return "" }
+    if !std.crypto.ct_eq(token.as_str() ?? "", a.token) { return "" }
+    let .Some(name) = env.at(1) else { return "null" }
+    let .Some(args) = env.at(2) else { return "null" }
+    let op = name.as_str() ?? ""
+    let slot=calendar_slot(a,op,args) ?? return "null"
+    if slot==0 {return selected_request(mut a,op,args,worker)}
+    a.calendar=a.calendar_ids[slot].clone()
+    a.calendar_alias=a.calendar_names[slot].clone()
+    let result=selected_request(mut a,op,args,worker)
+    a.calendar=a.calendar_ids[0].clone()
+    a.calendar_alias="default"
+    result
+}
+
+fn selected_request(mut a: Account,op:str,args:std.json.DocNode,worker:bool) -> str needs { std.os.Libc, std.sys.Clock, Vault, ProtonCurl, std.sys.Random } {
+    if op!="list_folders" || !args.is_object() || args.len()!=0 {a.folder_list_until=0}
+    let policy = Access { mail: a.mail, content: a.content, organize: a.organize, calendar: !worker && !a.calendar.is_empty(), contacts: !worker && a.contact_access,
+        bound: !a.failed && !a.users.is_empty() && !a.addresses.is_empty() }
+    if args.is_object() && policy.bound {
+        if op == "write_event" && policy.calendar && !worker { return calwrite(mut a,args) }
+        if op=="calendar_invitation" {return calendar_invitation(mut a,args)}
+        if op=="bound_calendar" && provider_string(args,"action")=="calendar_invitation" {
+            if !owner_fields(args,["action","fields","identity"]) || !std.crypto.ct_eq(binding(a,true),provider_string(args,"identity")) {return "null"}
+            let fields=args.get("fields") ?? return "null"
+            return calendar_invitation(mut a,fields)
+        }
+        if op=="rsvp_event" {return respond_event(mut a,args)}
+        if caladmin_op(op) && a.worker_calendar_admin && a.worker_calendar && a.worker_event_edit {return caladmin(mut a,op,args)}
+        if op=="get_event" || op=="read_event" || op=="search_events" || op=="check_availability" ||
+            op=="create_event" || op=="save_event" || op=="update_event" || op=="delete_event" || (op=="delete_resource" && provider_string(args,"service")=="calendar") {
+            return event_ops(mut a,op,args)
+        }
+        if op=="bound_calendar" && calendar_mcp_op(args,worker) { return calendar_mcp(mut a,args) }
+        if op=="invite_dav_member" || op=="verify_dav_reply" || op=="dav_invitation_info" {return dav_invite(mut a,op,args)}
+        if contact_mcp_op(op,args,worker) { return contact_mcp(mut a,op,args) }
+        if drive_operation(op,args) && op != "save_attachment" {
+            if a.drive_root == "" { return "null" }
+            return drive_request(mut a,op,args)
+        }
+        if a.mail && op=="save_folder" && a.custom_folders {return save_mail_folder(mut a,args)}
+        if a.mail && a.content && (op=="search_mail_headers" || op=="read_mail_thread") {
+            return header_workflow(mut a,args,op=="read_mail_thread")
+        }
+        if a.mail && (op=="empty_trash" || op=="empty_spam") && a.grants.contains(op) {
+            return reviewed_cleanup(mut a,args,op=="empty_trash")
+        }
+        if a.mail && outgoing_allowed(a.grants,a.drive_grants,op) { return outgoing_call(mut a,op,args) }
+        if a.mail && a.grants.contains("filters") && filter_op(op) { return filter_action(mut a,op,args) }
+    }
+    if args.is_object() && policy.bound && suite_route(op,args,worker) { return suite_call(mut a,op,args) }
+    if op == "write_contact" && args.is_object() && policy.bound && policy.contacts && !worker {
+        return contact_change(mut a,args)
+    }
+    if !args.is_object() || !can_request(policy,op) { return "null" }
+    if op == "mail" && a.mail { return metadata(mut a, args) }
+    if op == "list_folders" || op == "read_email" || policy.organize && mail_mutation(op) { return mail_action(mut a, op, args) }
+    return dav_request(mut a, op, args)
+}

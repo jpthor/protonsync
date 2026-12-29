@@ -1,0 +1,369 @@
+namespace davpilot
+
+struct Item {
+    href: str,
+    parent: str,
+    title: str,
+    kind: str,
+    color: str = "",
+    identity: str = "",
+    mime: str = "",
+    etag: str = "",
+    body: str = "",
+    uid: str = "",
+    quarantined: bool = false,
+    owner_handle: str = "",
+    token: str = "",
+    revision: u64 = 0,
+    window: Window = Window {},
+}
+
+fn empty_store(epoch: u64) -> Store {
+    let items: Vec<Item> = [
+        Item { href: "/", parent: "", title: "ProtonSync", kind: "root" },
+        Item { href: "/protonsync/", parent: "/", title: "protonsync", kind: "principal" },
+    ]
+    items.push(Item { href: "/protonsync/contacts/", parent: "/protonsync/", title: "Proton Contacts", kind: "contacts", revision: 1, token: sync_token(epoch, "contacts", 1) })
+    items.push(Item { href: "/protonsync/default/", parent: "/protonsync/", title: "Proton default", kind: "calendar", revision: 1, token: sync_token(epoch, "calendar", 1) })
+    Store { items: move items, epoch, read_only: true }
+}
+
+fn initial_store(epoch: u64) -> Store {
+    let store = empty_store(epoch)
+    store.read_only = false
+    store.items.push(Item {
+        href: "/protonsync/contacts/c1.vcf", parent: "/protonsync/contacts/", title: "Zoë & Mei",
+        kind: "card", uid: "c1", mime: "text/vcard; charset=utf-8", etag: "\"fixture-c1-v1\"",
+        body: "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:Zoë & Mei\r\nEMAIL:demo@example.invalid\r\nEND:VCARD\r\n",
+    })
+    store.items.push(Item {
+        href: "/protonsync/default/e1.ics", parent: "/protonsync/default/", title: "Fixture meeting",
+        window: Window { start: "20261224T100000Z", end: "20261224T110000Z" },
+        kind: "event", uid: "e1", mime: "text/calendar; charset=utf-8", etag: "\"fixture-e1-v1\"",
+        body: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//ProtonSync//DAV Fixture//EN\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20261224T080000Z\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nSUMMARY:Fixture meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    })
+    store
+}
+
+priv fn escape_xml(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+priv fn property_name(name: str) -> str {
+    if name.contains("|") {
+        let parts = name.split("|")
+        return "<X:${parts[1]} xmlns:X=\"${escape_xml(parts[0])}\"/>"
+    }
+    "<$name/>"
+}
+
+priv fn property(item: Item, key: str, req: Request) -> str {
+    let value = ""
+    if key == "D:resourcetype" {
+        value = match item.kind {
+            "root" => "<D:collection/>",
+            "principal" => "<D:collection/><D:principal/>",
+            "contacts" => "<D:collection/><A:addressbook/>",
+            "calendar" => "<D:collection/><C:calendar/>",
+            _ => "",
+        }
+    } else if key=="I:calendar-color" && item.kind=="calendar" && item.color!="" {
+        value=item.color.clone()
+    } else if key == "D:displayname" {
+        value = escape_xml(item.title)
+    } else if key == "D:current-user-principal" || key == "D:owner" {
+        value = "<D:href>/protonsync/</D:href>"
+    } else if key == "D:current-user-privilege-set" {
+        value = "<D:privilege><D:read/></D:privilege>"
+        if req.writable && item.kind != "root" && item.kind != "principal" {
+            if req.deletable { value.push("<D:privilege><D:write/></D:privilege>") }
+            else if item.kind == "contacts" || item.kind == "calendar" { value.push("<D:privilege><D:bind/></D:privilege>") }
+            else { value.push("<D:privilege><D:write-content/></D:privilege>") }
+        }
+    } else if item.kind == "principal" && (key == "D:principal-URL" ||
+        (key == "C:calendar-home-set" && req.access != "contacts") ||
+        (key == "A:addressbook-home-set" && req.access != "calendar")) {
+        value = "<D:href>/protonsync/</D:href>"
+    } else if key == "C:supported-calendar-component-set" && item.kind == "calendar" {
+        value = "<C:comp name=\"VEVENT\"/>"
+    } else if key == "D:supported-report-set" && (item.kind == "contacts" || item.kind == "calendar") {
+        let name = if item.kind == "contacts" { "A:addressbook" } else { "C:calendar" }
+        for suffix in ["query", "multiget"] {
+            value.push("<D:supported-report><D:report><$name-$suffix/></D:report></D:supported-report>")
+        }
+        value.push("<D:supported-report><D:report><D:sync-collection/></D:report></D:supported-report>")
+    } else if key=="A:supported-address-data" && item.kind=="contacts" {
+        value=r#"<A:address-data-type content-type="text/vcard" version="3.0"/><A:address-data-type content-type="text/vcard" version="4.0"/>"#
+    } else if key=="C:supported-calendar-data" && item.kind=="calendar" {
+        value=r#"<C:calendar-data content-type="text/calendar" version="2.0"/>"#
+    } else if (key=="A:supported-collation-set" && item.kind=="contacts") || (key=="C:supported-collation-set" && item.kind=="calendar") {
+        let tag=if item.kind=="contacts" {"A:supported-collation"} else {"C:supported-collation"}
+        for kind in ["i;ascii-casemap","i;unicode-casemap","i;octet"] {value.push("<$tag>$kind</$tag>")}
+    } else if key=="D:getetag" && item.token!="" {
+        value="\"${item.token}\""
+    } else if (key == "D:sync-token" || key=="CS:getctag") && item.token != "" {
+        value = item.token.clone()
+    } else if key == "D:getetag" && item.body != "" {
+        value = item.etag.clone()
+    } else if key == "D:getcontenttype" && item.body != "" {
+        value = item.mime.clone()
+    } else if key == "D:getcontentlength" && item.body != "" {
+        value = "${item.body.len()}"
+    } else { return "" }
+    "<$key>$value</$key>"
+}
+
+priv fn multistatus_row(item: Item, props: Selection, req: Request) -> Option<str> {
+    let selected: Vec<str> = if props.mode == "D:prop" { props.names.clone() } else {
+        ["D:resourcetype", "D:displayname", "D:current-user-principal", "D:owner",
+         "D:current-user-privilege-set", "D:principal-URL", "C:calendar-home-set",
+         "A:addressbook-home-set", "C:supported-calendar-component-set",
+         "D:supported-report-set", "A:supported-address-data", "C:supported-calendar-data",
+         "A:supported-collation-set", "C:supported-collation-set", "I:calendar-color", "D:getetag", "D:getcontenttype", "D:getcontentlength", "D:sync-token", "CS:getctag"]
+    }
+    if props.include {for name in props.names {if !selected.contains(name) {selected.push(name.clone())}}}
+    let found = ""
+    let missing = ""
+    let unavailable = ""
+    for key in selected {
+        if item.token=="" && (item.kind=="calendar" || item.kind=="contacts") &&
+            (key=="D:sync-token" || key=="CS:getctag" || key=="D:getetag" || key=="D:getcontentlength" || key=="D:getlastmodified") {
+            unavailable.push(property_name(key))
+            continue
+        }
+        let value = if props.operation != "D:propfind" && ((key == "A:address-data" && item.kind == "card") ||
+                (key == "C:calendar-data" && item.kind == "event")) {
+            let data=if item.kind=="event" && props.projection.expand {
+                expand_series(item,props.projection) ?? return .None
+            } else {item.body.clone()}
+            let selected=project_fields(data,props.projection,item.kind=="card")
+            "<$key>${escape_xml(selected)}</$key>"
+        } else { property(item, key, req) }
+        if value == "" {
+            if props.mode == "D:prop" || (props.include && props.names.contains(key)) { missing.push(property_name(key)) }
+        } else if props.mode == "D:propname" {
+            found.push(property_name(key))
+        } else {
+            found.push(value)
+        }
+    }
+    let row = "<D:response><D:href>${item.href}</D:href>"
+    if found != "" || (missing == "" && unavailable=="") {
+        row.push("<D:propstat><D:prop>$found</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>")
+    }
+    if missing != "" {
+        row.push("<D:propstat><D:prop>$missing</D:prop><D:status>HTTP/1.1 404 Not Found</D:status></D:propstat>")
+    }
+    if unavailable!="" {
+        row.push("<D:propstat><D:prop>$unavailable</D:prop><D:status>HTTP/1.1 503 Service Unavailable</D:status></D:propstat>")
+    }
+    row.push("</D:response>")
+    .Some(move row)
+}
+
+// A multiget href must name one direct child of the requested collection.
+// Accept only plain ASCII basenames to avoid ambiguous decoding and traversal.
+fn child_path(parent: str, href: str) -> bool {
+    if !href.starts_with(parent) || href.len() <= parent.len() || href.len() > parent.len() + 255 { return false }
+    let name = href[parent.len()..href.len()].clone()
+    if name.starts_with(".") { return false }
+    for c in std.bytes.of_str(name) {
+        if !(std.text.is_ascii_alnum(c) || c == '.' || c == '_' || c == '-') { return false }
+    }
+    true
+}
+
+priv fn multistatus(req: Request, body: str, store: Store, target: Item) -> str {
+    if req.depth != "0" && req.depth != "1" { return error_reply("403 Forbidden") }
+    let props = properties(body)
+    if props.mode == "" { return error_reply("400 Bad Request") }
+    if req.method == "REPORT" {
+        let expected = if target.kind == "calendar" { "C:calendar-" } else { "A:addressbook-" }
+        if props.operation != "D:sync-collection" && !props.operation.starts_with(expected) { return error_reply("403 Forbidden") }
+        for href in props.hrefs {
+            if !child_path(req.path, href) { return error_reply("403 Forbidden") }
+        }
+    } else if props.operation != "D:propfind" { return error_reply("400 Bad Request") }
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?><D:multistatus xmlns:D="DAV:" xmlns:CS="http://calendarserver.org/ns/" xmlns:I="http://apple.com/ns/ical/" xmlns:A="urn:ietf:params:xml:ns:carddav" xmlns:C="urn:ietf:params:xml:ns:caldav">"#
+    if props.operation == "D:sync-collection" {
+        let .Some(since) = sync_since(store, target, props.token) else {
+            return response("403 Forbidden", "Content-Type: application/xml; charset=utf-8\r\n",
+                r#"<D:error xmlns:D="DAV:"><D:valid-sync-token/></D:error>"#, false)
+        }
+        for item in store.items {
+            if item.parent != req.path { continue }
+            if since == 0 || changed(store, item.href, since, item.etag) {
+                let row=multistatus_row(item,props,req) ?? return error_reply("507 Insufficient Storage")
+                if xml.len()+row.len()>33554432 {return error_reply("507 Insufficient Storage")}
+                xml.push(row)
+            }
+        }
+        if since != 0 {
+            for href in removed(store, req.path, since) {
+                xml.push("<D:response><D:href>$href</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>")
+            }
+        }
+        xml.push("<D:sync-token>${target.token}</D:sync-token>")
+    } else if props.operation.ends_with("-multiget") {
+        for href in props.hrefs {
+            let found = for item in store.items {
+                if item.parent == req.path && item.href == href {
+                    let row=multistatus_row(item,props,req) ?? return error_reply("507 Insufficient Storage")
+                    if xml.len()+row.len()>33554432 {return error_reply("507 Insufficient Storage")}
+                    xml.push(row)
+                    break true
+                }
+            } else { false }
+            if !found {
+                xml.push("<D:response><D:href>${escape_xml(href)}</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>")
+            }
+        }
+    } else {
+        for item in store.items {
+            if !permitted(req.access, item.href) { continue }
+            if req.method=="REPORT" && item.parent!=req.path {continue}
+            if props.ranged && !overlaps(props.window, item.window) { continue }
+            if !query_matches(props,item) {continue}
+            if (req.method == "PROPFIND" && item.href == req.path) ||
+                ((req.depth == "1" || req.method == "REPORT") && item.parent == req.path) {
+                let row=multistatus_row(item,props,req) ?? return error_reply("507 Insufficient Storage")
+                if xml.len()+row.len()>33554432 {return error_reply("507 Insufficient Storage")}
+                xml.push(row)
+            }
+        }
+    }
+    xml.push("</D:multistatus>")
+    response("207 Multi-Status", "Content-Type: application/xml; charset=utf-8\r\n", xml, false)
+}
+
+// GET/HEAD accept validator lists. A comma inside an opaque tag is data.
+// Mutations still require the single strong validator in write_resource.
+priv fn read_validator(header:str, tag:str, weak_ok:bool) -> bool {
+    if header=="*" || header==tag {return true}
+    let quoted=false
+    let start=0u64
+    let found=false
+    for i in 0u64..(header.len()+1) {
+        if i<header.len() {
+            if header.byte(i)=='"' {quoted=!quoted}
+            if quoted || header.byte(i)!=',' {continue}
+        }
+        let part=header[start..i].trim()
+        if part==tag || (weak_ok && part=="W/$tag") {found=true}
+        start=i+1
+    }
+    found && !quoted
+}
+
+fn dispatch(mut store: Store, req: Request, body: str) -> str {
+    if req.access == "" {
+        return response("401 Unauthorized", "WWW-Authenticate: Basic realm=\"ProtonSync fixture\"\r\n", "", false)
+    }
+    if !permitted(req.access, req.path) { return error_reply("403 Forbidden") }
+    if req.method == "PUT" || req.method == "DELETE" { return write_resource(mut store, req, body) }
+    if req.method != "OPTIONS" && req.method != "PROPFIND" && req.method != "REPORT" && req.method != "GET" && req.method != "HEAD" {
+        return error_reply("403 Forbidden")
+    }
+    if req.path=="/protonsync" || req.path=="/.well-known/carddav" || req.path=="/.well-known/caldav" ||
+       req.path=="/.well-known/carddav/" || req.path=="/.well-known/caldav/" {
+        return response("307 Temporary Redirect", "Location: /protonsync/\r\n", "", false)
+    }
+    for item in store.items {
+        if item.href != req.path { continue }
+        if req.method == "OPTIONS" {
+            let writes = if req.writable && item.kind != "root" && item.kind != "principal" {
+                if req.deletable { ", PUT, DELETE" } else { ", PUT" }
+            } else { "" }
+            let extensions = ""
+            for collection in store.items {
+                if !permitted(req.access,collection.href) { continue }
+                if collection.kind == "calendar" && !extensions.contains("calendar-access") {
+                    extensions.push(", calendar-access")
+                }
+                if collection.kind == "contacts" && !extensions.contains("addressbook") {
+                    extensions.push(", addressbook")
+                }
+            }
+            return response("200 OK", "Allow: OPTIONS, PROPFIND, REPORT, GET, HEAD$writes\r\nDAV: 1, sync-collection$extensions\r\n", "", false)
+        }
+        if req.method == "REPORT" && item.kind != "calendar" && item.kind != "contacts" {
+            return error_reply("403 Forbidden")
+        }
+        if req.method == "PROPFIND" || req.method == "REPORT" { return multistatus(req, body, store, item) }
+        if item.body == "" { return error_reply("403 Forbidden") }
+        if req.matching != "" && !read_validator(req.matching,item.etag,false) {
+            return error_reply("412 Precondition Failed")
+        }
+        let etag = "ETag: ${item.etag}\r\n"
+        if read_validator(req.etag,item.etag,true) { return response("304 Not Modified", etag, "", true) }
+        return response("200 OK", "${etag}Content-Type: ${item.mime}\r\n", item.body, req.method == "HEAD")
+    }
+    error_reply("404 Not Found")
+}
+
+test "non-delete devices see bind on collections and write-content on members" {
+    let store=initial_store(1)
+    for path in ["/protonsync/contacts/","/protonsync/default/"] {
+        let req=Request {method:"PROPFIND",path:path.clone(),access:"all",depth:"1",writable:true,deletable:false}
+        let xml=dispatch(mut store,req,"")
+        assert xml.contains("<D:bind/>") && xml.contains("<D:write-content/>")
+        assert !xml.contains("<D:write/>") && !xml.contains("<D:unbind/>")
+        req.writable=false
+        let ro=dispatch(mut store,req,"")
+        assert !ro.contains("<D:bind/>") && !ro.contains("<D:write-content/>")
+    }
+}
+
+test "GET and HEAD compare If-Match strongly before weak If-None-Match lists" {
+    let store=initial_store(1)
+    for method in ["GET","HEAD"] {
+        let req=Request {method:method.clone(),path:"/protonsync/default/e1.ics",access:"calendar",
+            etag:"\"previous,tag\", W/\"fixture-e1-v1\""}
+        req.matching="W/\"fixture-e1-v1\""
+        assert dispatch(mut store,req,"").contains("412 Precondition Failed")
+        req.matching="\"old\", \"fixture-e1-v1\""
+        let cached=dispatch(mut store,req,"")
+        assert cached.contains("304 Not Modified") && !cached.contains("BEGIN:VCALENDAR")
+        req.etag="\"old,tag\""
+        assert dispatch(mut store,req,"").contains("200 OK")
+    }
+    assert read_validator("\"a,b\", \"c\"","\"a,b\"",false)
+}
+
+test "contacts-only and calendar-only scopes never disclose sibling collections" {
+    for grant in ["contacts", "calendar"] {
+        let req = Request { method: "PROPFIND", path: "/protonsync/", depth: "1", access: grant.clone() }
+        let store = initial_store(1)
+        let xml = dispatch(mut store, req, "")
+        assert xml.contains("/protonsync/contacts/") == (grant == "contacts")
+        assert xml.contains("/protonsync/default/") == (grant == "calendar")
+        let options = dispatch(mut store, Request { method:"OPTIONS", path:"/", access:grant.clone() }, "")
+        assert options.contains("addressbook") == (grant == "contacts")
+        assert options.contains("calendar-access") == (grant == "calendar")
+        assert !options.contains("PUT")
+    }
+}
+
+test "generated multiget paths must stay within one collection" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let id = t.pick(1000000)
+    let collection = if t.pick(2) == 0 { "/protonsync/contacts/" } else { "/protonsync/default/" }
+    let leaf = "fixture-$id.ics"
+    assert child_path(collection, "$collection$leaf")
+    for part in ["../", "%2e%2e/", "%2f", "/", "child/", "..\\", "x?", "x#", "x;"] {
+        assert !child_path(collection, "$collection$part$leaf")
+    }
+    assert !child_path(collection, "/other/$leaf")
+    assert !child_path(collection, "$collection${std.text.repeat("a", 256)}")
+}
+
+test "DAV service discovery redirects preserve PROPFIND and lead to the principal" {
+    let store=initial_store(1)
+    for path in ["/.well-known/caldav","/.well-known/caldav/","/.well-known/carddav","/.well-known/carddav/","/protonsync"] {
+        let reply=dispatch(mut store,Request {method:"PROPFIND",path:path.clone(),access:"all",depth:"0"},"")
+        assert reply.contains("307 Temporary Redirect") && reply.contains("Location: /protonsync/\r\n")
+    }
+    let props=r#"<propfind xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><prop><current-user-principal/><c:calendar-home-set/><resourcetype/></prop></propfind>"#
+    let reply=dispatch(mut store,Request {method:"PROPFIND",path:"/protonsync/",access:"all",depth:"0"},props)
+    assert reply.contains("207 Multi-Status") && reply.contains("<C:calendar-home-set><D:href>/protonsync/</D:href>")
+}

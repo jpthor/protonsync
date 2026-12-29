@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "protonsync": {
+      "command": "/usr/local/bin/protonsync-mcp",
+      "args": []
+    }
+  }
+}

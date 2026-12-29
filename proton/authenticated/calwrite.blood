@@ -1,0 +1,670 @@
+namespace proton
+
+priv const CAL_INVALID: str = r#"{"error":"invalid"}"#
+priv const CAL_STALE: str = r#"{"error":"conflict"}"#
+priv const CAL_LOST: str = r#"{"error":"unavailable"}"#
+
+struct CalParts {
+    timezone:str = "UTC",
+    timing: str,
+    details: str,
+    sequence: u64,
+    rule: str,
+    excluded: Vec<i64>,
+    window:Window,
+}
+
+priv fn cal_parts(text: str, uid: str, address: str, previous: bool, sequence: u64) -> Option<CalParts> {
+    cal_component(text,uid,address,previous,sequence,"")
+}
+
+// Validate recurrence against the civil date (including its weekday), then
+// expose real UTC instants for previews, cancellations and owner handles.
+fn master_parts(text:str,uid:str,address:str,previous:bool,sequence:u64) -> Option<CalParts> needs {std.os.Libc} {
+    if !civil_time(text) {return cal_parts(text,uid,address,previous,sequence)}
+    let civil=local_times(text) ?? return .None
+    let parts=component_in_zone(civil.normalized,uid,address,previous,sequence,"",.Some(civil.zone.clone())) ?? return .None
+    let at=seconds(civil.utc_start) ?? return .None
+    if parts.window.until<at {return .None}
+    let start=sdk_fold("DTSTART;TZID=${civil.zone.name}:${civil.start[0..15]}")
+    let finish=sdk_fold("DTEND;TZID=${civil.zone.name}:${civil.finish[0..15]}")
+    parts.timing=parts.timing.replace("\r\nDTSTART:${civil.start}\r\n","\r\n$start\r\n")
+        .replace("\r\nDTEND:${civil.finish}\r\n","\r\n$finish\r\n")
+    for i in 0..parts.excluded.len() {
+        let local=parts.excluded[i]
+        let utc=zone_instant(civil.zone,local) ?? return .None
+        if utc>parts.window.until {return .None}
+        let text=utc_text(local)
+        if text.len()!=16 {return .None}
+        let line=sdk_fold("EXDATE;TZID=${civil.zone.name}:${text[0..15]}")
+        parts.timing=parts.timing.replace("\r\nEXDATE:$text\r\n","\r\n$line\r\n")
+        parts.excluded[i]=utc
+    }
+    parts.window.start=civil.utc_start.clone()
+    parts.window.end=civil.utc_end.clone()
+    parts.timezone=civil.zone.name.clone()
+    .Some(move parts)
+}
+
+fn cal_component(text:str,uid:str,address:str,previous:bool,sequence:u64,at:str) -> Option<CalParts> {
+    component_in_zone(text,uid,address,previous,sequence,at,.None)
+}
+
+priv fn component_in_zone(text:str,uid:str,address:str,previous:bool,sequence:u64,at:str,zone:Option<ZoneRules>) -> Option<CalParts> {
+    if text.len()>65536 || uid.is_empty() || uid.len()>512 || !address_allowed(address) { return .None }
+    let flat = text.replace("\r\n","\n").replace("\n ","").replace("\n\t","")
+    if flat.contains("\r") || flat.contains("\x00") { return .None }
+    let exceptions: Vec<str> = []
+    let day_start=false
+    let day_end=false
+    let day_exceptions=false
+    let fields = Map.new<str,str>()
+    let seen = Set.new<str>()
+    let lines = flat.split("\n")
+    let phase = 0u64
+    for line in lines {
+        if phase==0 && line=="BEGIN:VCALENDAR" { phase=1; continue }
+        if phase==1 && line=="VERSION:2.0" { phase=2; continue }
+        if phase==1 || phase==2 {
+            if line.starts_with("PRODID:") && seen.insert("PRODID") {continue}
+            if line=="CALSCALE:GREGORIAN" && seen.insert("CALSCALE") {continue}
+        }
+        if phase==2 && line=="BEGIN:VEVENT" { phase=3; continue }
+        if phase==3 && line=="END:VEVENT" { phase=4; continue }
+        if phase==4 && line=="END:VCALENDAR" { phase=5; continue }
+        if phase==5 && line=="" { continue }
+        if phase!=3 { return .None }
+        let pair = std.text.splitn(line,":",2)
+        if pair.len()!=2 || clean_text(pair[1],16384)!=pair[1] { return .None }
+        if pair[0]=="DTSTART;VALUE=DATE-TIME" || pair[0]=="DTEND;VALUE=DATE-TIME" {
+            let name=pair[0].split(";")[0]
+            if !seen.insert(name.clone()) {return .None}
+            fields.insert(name.clone(),pair[1].clone())
+            continue
+        }
+        if pair[0]=="DTSTART;VALUE=DATE" || pair[0]=="DTEND;VALUE=DATE" {
+            let name=pair[0].split(";")[0]
+            let date=event_stamp(pair[1],true)
+            if date=="" || !seen.insert(name.clone()) {return .None}
+            if name=="DTSTART" {day_start=true} else {day_end=true}
+            fields.insert(name.clone(),move date)
+            continue
+        }
+        if pair[0]=="EXDATE" || pair[0]=="EXDATE;VALUE=DATE-TIME" || pair[0]=="EXDATE;VALUE=DATE" {
+            let date=pair[0]=="EXDATE;VALUE=DATE"
+            if !exceptions.is_empty() && day_exceptions!=date {return .None}
+            day_exceptions=date
+            for stamp in pair[1].split(",") {
+                let value=event_stamp(stamp,date)
+                if exceptions.len()>=128 || value=="" { return .None }
+                exceptions.push(move value)
+            }
+            continue
+        }
+        if !seen.insert(pair[0].clone()) { return .None }
+        match pair[0] {
+            "UID" | "DTSTAMP" | "DTSTART" | "DTEND" | "SEQUENCE" | "ORGANIZER" |
+            "SUMMARY" | "DESCRIPTION" | "LOCATION" | "RRULE" | "RECURRENCE-ID" => fields.insert(pair[0].clone(),pair[1].clone()),
+            _ => { return .None },
+        }
+    }
+    if phase!=5 || (fields.get("UID") ?? "")!=uid { return .None }
+    let stamp = fields.get("DTSTAMP") ?? ""
+    let start = fields.get("DTSTART") ?? ""
+    let end = fields.get("DTEND") ?? ""
+    let organizer = fields.get("ORGANIZER") ?? ""
+    let title = fields.get("SUMMARY") ?? ""
+    if title.trim()=="" || owner_epoch(stamp).is_none() || owner_epoch(start).is_none() ||
+        owner_epoch(end).is_none() || start>=end || (organizer!="" && filter_fold(organizer)!=filter_fold("mailto:$address")) ||
+        (previous && organizer=="") { return .None }
+    let rule = fields.get("RRULE") ?? ""
+    if day_start!=day_end || (day_start && at!="") || (!exceptions.is_empty() && day_start!=day_exceptions) {return .None}
+    let series = Window { start:start.clone(), end:end.clone(),all_day:day_start,zone:zone.clone() }
+    let recurrence_lines = ""
+    if seen.contains("RECURRENCE-ID") {
+        if !utc_stamp(at) || (fields.get("RECURRENCE-ID") ?? "")!=at || seen.contains("RRULE") {return .None}
+        recurrence_lines.push("RECURRENCE-ID:$at\r\n")
+    } else if at!="" {return .None}
+    if seen.contains("RRULE") {
+        if !recurrence(mut series,rule,day_start) { return .None }
+        recurrence_lines.push(sdk_fold("RRULE:$rule"))
+        recurrence_lines.push("\r\n")
+        let first = seconds(start) ?? return .None
+        for stamp in exceptions {
+            let at = seconds(stamp) ?? return .None
+            let instant=at
+            if zone is .Some(rules) {instant=zone_instant(rules,at) ?? return .None}
+            if !series_between(series,first,first+1,instant,instant+1) { return .None }
+            series.except.push(at)
+            if day_start {recurrence_lines.push("EXDATE;VALUE=DATE:${stamp[0..8]}\r\n")}
+            else {recurrence_lines.push("EXDATE:$stamp\r\n")}
+        }
+    } else if !exceptions.is_empty() { return .None }
+    // master_parts replaces civil coordinates with UTC for provider calls.
+    series.zone=.None
+    let prior = fields.get("SEQUENCE") ?? "0"
+    if prior.len()>9 || prior.is_empty() { return .None }
+    let count = 0u64
+    for byte in std.bytes.of_str(prior) {
+        if !std.text.is_ascii_digit(byte) { return .None }
+        count = count*10+(byte-'0').to_u64()
+    }
+    if count>=999999999 || (!previous && count>sequence) { return .None }
+    let next = if previous { count } else { sequence }
+    let begin = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n${sdk_fold("UID:$uid")}\r\n"
+    let finish = "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    let org = sdk_fold("ORGANIZER:mailto:$address")
+    let interval=if day_start {"DTSTART;VALUE=DATE:${start[0..8]}\r\nDTEND;VALUE=DATE:${end[0..8]}"} else {"DTSTART:$start\r\nDTEND:$end"}
+    let timing = "${begin}DTSTAMP:$stamp\r\n$interval\r\n${recurrence_lines}SEQUENCE:$next\r\n$org\r\n$finish"
+    let details = begin.clone()
+    for key in ["SUMMARY","LOCATION","DESCRIPTION"] {
+        if seen.contains(key) { let v = fields.get(key) ?? ""; details.push(sdk_fold("$key:$v")); details.push("\r\n") }
+    }
+    details.push(finish)
+    .Some(CalParts { timing: move timing, details: move details, sequence: count, rule:move rule, excluded:series.except.clone(), window:move series })
+}
+
+priv fn cal_keys(a: Account, bootstrap: std.json.DocNode) -> Option<(str,str)> needs { Vault } {
+    // A bootstrap can carry the calendar binding on the selected key.
+    let pinned=bootstrap.get("CalendarID").is_some()
+    if pinned && provider_string(bootstrap,"CalendarID")!=a.calendar { return .None }
+    let .Some(members) = bootstrap.get("Members") else { return .None }
+    let .Some(keys) = bootstrap.get("Keys") else { return .None }
+    let addresses = obj(a.addresses)
+    if addresses.is_empty() || !addresses.root().is_array() || !members.is_array() || !keys.is_array() ||
+       members.len()>512 || keys.len()>64 { return .None }
+    let cal_key = ""
+    let it = keys.elems()
+    while it.next(keys) is .Some(key) {
+        if unsigned_arg(key,"Active",1)!=1 || (keys.len()>1 && unsigned_arg(key,"Primary",0)!=1) { continue }
+        if cal_key!="" || ((!pinned || key.get("CalendarID").is_some()) && provider_string(key,"CalendarID")!=a.calendar) { return .None }
+        cal_key = provider_string(key,"PrivateKey")
+    }
+    let secret = calendar_secret(a,bootstrap)
+    if cal_key=="" || secret=="" { return .None }
+    let member = ""
+    let auth = ""
+    let ai = addresses.root().elems()
+    while ai.next(addresses.root()) is .Some(addr) {
+        if filter_fold(provider_string(addr,"Email"))!=filter_fold(a.address) || unsigned_arg(addr,"Status",1)!=1 { continue }
+        let address_id = provider_string(addr,"ID")
+        if !valid_handle(address_id) || member!="" { return .None }
+        let mi = members.elems()
+        while mi.next(members) is .Some(m) {
+            if provider_string(m,"AddressID")!=address_id { continue }
+            if member!="" || !valid_handle(provider_string(m,"ID")) { return .None }
+            member = provider_string(m,"ID")
+        }
+        let .Some(address_keys) = addr.get("Keys") else { return .None }
+        if !address_keys.is_array() || address_keys.len()>64 { return .None }
+        let ki = address_keys.elems()
+        while ki.next(address_keys) is .Some(key) {
+            if unsigned_arg(key,"Active",1)!=1 || unsigned_arg(key,"Primary",0)!=1 { continue }
+            let private = provider_string(key,"PrivateKey")
+            if auth!="" || private=="" { return .None }
+            let token = provider_string(key,"Token")
+            let pass = if token=="" { a.pass.clone() } else { with_user(a,token,provider_string(key,"Signature"),true) }
+            if pass=="" { return .None }
+            let field = if token=="" { "AddressPass" } else { "AddressPass64" }
+            auth = "\"AddressKey\":${quoted(private)},\"$field\":${quoted(pass)},\"CalendarKey\":${quoted(cal_key)},\"CalendarPass\":${quoted(secret)}"
+        }
+    }
+    if member=="" || auth=="" { return .None }
+    .Some((move member,move auth))
+}
+
+// Carry existing provider reminders through a personal edit. Never accept
+// reminder settings from the caller or copy arbitrary provider properties.
+fn personal_reminders(event:std.json.DocNode)->Option<str> {
+    let .Some(rows)=event.get("Notifications") else {return .Some("")}
+    if rows.is_null() {return .Some("")}
+    if !rows.is_array() || rows.len()>32 {return .None}
+    let it=rows.elems()
+    while it.next(rows) is .Some(row) {
+        if !owner_fields(row,["Type","Trigger"]) || unsigned_arg(row,"Type",2)>1 {return .None}
+        let trigger=provider_string(row,"Trigger")
+        if trigger.is_empty() || trigger.len()>64 {return .None}
+        for b in std.bytes.of_str(trigger) {if b<33 || b>126 {return .None}}
+    }
+    .Some(",\"Notifications\":${rows.encode()}")
+}
+
+fn solo_metadata_error(event: std.json.DocNode, cal: str, id: str, child:bool) -> str {
+    if provider_string(event,"ID")!=id || provider_string(event,"CalendarID")!=cal {return "calendar-identity"}
+    if unsigned_arg(event,"IsOrganizer",0)!=1 {return "calendar-owner"}
+    if provider_string(event,"SharedKeyPacket")=="" {return "calendar-packet"}
+    if !child && event.get("RecurrenceID") is .Some(value) && !value.is_null() {return "calendar-series"}
+    // Proton returns the attendee envelope even on personal events.
+    // An empty container has no entries. A populated envelope must
+    // explicitly account for both visible and hidden guests.
+    if event.get("AttendeesInfo") is .Some(info) && !info.is_null() &&
+       !((info.is_object() || info.is_array()) && info.len()==0) {
+        if !info.is_object() || !owner_fields(info,["Attendees","MoreAttendees"]) {return "calendar-envelope"}
+        let .Some(rows)=info.get("Attendees") else {return "calendar-envelope"}
+        let .Some(more)=info.get("MoreAttendees") else {return "calendar-metadata"}
+        if !rows.is_array() || rows.len()!=0 || (more.as_u64()!=.Some(0) && more.as_bool()!=.Some(false)) {return "calendar-metadata"}
+    }
+    for key in ["AttendeesEvents","Attendees","MoreAttendees","ParentID"] {
+        if event.get(key) is .Some(v) && !v.is_null() && v.encode()!="[]" && v.encode()!="{}" &&
+            v.encode()!="0" && v.encode()!="false" && v.encode()!="\"\"" {
+            if key=="ParentID" {return "calendar-series"}
+            if key=="AttendeesEvents" {return "calendar-guest-blocks"}
+            return "calendar-metadata"
+        }
+    }
+    ""
+}
+
+// Mirror metadata must agree with the signed master. Never change an
+// occurrence override or silently discard cancellations stored separately.
+fn series_matches(event: std.json.DocNode, old: CalParts) -> bool {
+    if event.get("RRule") is .Some(v) && !v.is_null() {
+        let rule = v.as_str() ?? return false
+        if rule!=old.rule && rule!="RRULE:${old.rule}" { return false }
+    }
+    if event.get("Exdates") is .Some(values) && !values.is_null() {
+        if !values.is_array() || values.len()!=old.excluded.len() { return false }
+        let seen = Set.new<i64>()
+        let it = values.elems()
+        while it.next(values) is .Some(value) {
+            let at = value.as_i64() ?? return false
+            if !seen.insert(at) || !old.excluded.contains(at) { return false }
+        }
+    }
+    true
+}
+
+priv fn cal_accepted(reply: HttpReply, ids:Vec<str>) -> bool {
+    if reply.status<200 || reply.status>=300 { return false }
+    let doc = obj(reply.body)
+    if doc.is_empty() { return false }
+    let code = unsigned_arg(doc.root(),"Code",0)
+    if (code!=1000 && code!=1001) || provider_error_present(doc.root()) { return false }
+    let .Some(rows) = doc.root().get("Responses") else { return false }
+    if !rows.is_array() || rows.len()!=ids.len() {return false}
+    let seen=Set.new<str>()
+    for i in 0..ids.len() {
+        let row=rows.at(i) ?? return false
+        let actual=accepted_id(row,ids[i]) ?? return false
+        if !seen.insert(actual.clone()) {return false}
+    }
+    true
+}
+
+priv fn accepted_id(row:std.json.DocNode,id:str) -> Option<str> {
+    if provider_error_present(row) {return .None}
+    if row.get("ID").is_some() && id!="" && provider_string(row,"ID")!=id { return .None }
+    let .Some(result) = row.get("Response") else { return .None }
+    if unsigned_arg(result,"Code",0)!=1000 || provider_error_present(result) { return .None }
+    if result.get("Event") is .Some(event) {
+        let actual = provider_string(event,"ID")
+        if !valid_handle(actual) || (id!="" && id!=actual) {return .None}
+        return .Some(actual.clone())
+    }
+    if id=="" {.None} else {.Some(id.clone())}
+}
+
+fn calwrite(mut a: Account, args: std.json.DocNode) -> str needs {std.os.Libc, Vault, ProtonCurl, std.sys.Random } {
+    calendar_commit(mut a,args,false,.None)
+}
+
+fn calendar_commit(mut a: Account, args: std.json.DocNode, worker: bool, invitation:Option<InvitePlan>) -> str needs {std.os.Libc, Vault, ProtonCurl, std.sys.Random } {
+    if args.len()!=6 || !owner_fields(args,["account_identity","calendar_identity","uid","path","expected","content"]) ||
+       !std.crypto.ct_eq(binding(a,false),provider_string(args,"account_identity")) ||
+       !std.crypto.ct_eq(binding(a,true),provider_string(args,"calendar_identity")) { return CAL_INVALID }
+    let it = args.fields()
+    while it.next(args) is .Some(field) { if !field.value.is_str() { return CAL_INVALID } }
+    let uid = provider_string(args,"uid")
+    let path = provider_string(args,"path")
+    let content = provider_string(args,"content")
+    let expected = provider_string(args,"expected")
+    let deleting = content==""
+    let create = path==""
+    let write = if worker { if create { a.worker_event_create } else { a.worker_event_edit } } else { a.calendar_write }
+    let remove = if worker { a.worker_event_edit && a.worker_event_delete } else { a.calendar_delete }
+    if !calendar_permission(write,remove,deleting,create) ||
+       (create && expected!="") || (!create && expected.len()!=64) { return CAL_INVALID }
+    let cal = a.calendar.clone()
+    let bootstrap = fetch(mut a,"/calendar/v1/$cal/bootstrap")
+    let doc = obj(bootstrap)
+    if doc.is_empty() {
+        if worker {return write_failure("calendar-bootstrap",0,"")}
+        return CAL_LOST
+    }
+    let .Some((member,auth)) = cal_keys(a,doc.root()) else {
+        if worker {return write_failure("calendar-member-or-key",0,"")}
+        return CAL_LOST
+    }
+    a.bootstrap = bootstrap.clone()
+    a.bootstrap_calendar = a.calendar.clone()
+    let generation = fixture_digest(a.access)
+    let id = ""
+    let previous = ""
+    let color = "null"
+    let reminders=""
+    let sequence = 0u64
+    let prior = ""
+    let recurring = false
+    let snapshot=SeriesSnapshot {content:""}
+    let original=""
+    let guest_record=""
+    let guest_fields=""
+    let organizer=a.address.clone()
+    if invitation is .Some(plan) {
+        if !worker || !a.grants.contains("send") || !a.senders.contains(plan.sender) || plan.uid!=uid ||
+            plan.path!=path || plan.snapshot!=expected || plan.content!=content {return CAL_INVALID}
+        organizer=plan.sender.clone()
+    }
+    let master=Window {}
+    let prior_window=Window {}
+    let entries:Vec<str> = []
+    if !create {
+        let parts = (a.handles.get(path) ?? "").split(":")
+        if parts.len()!=2 || parts[0]!="event-${a.calendar_alias}" || !valid_handle(parts[1]) { return CAL_STALE }
+        id = parts[1].clone()
+        let raw = fetch(mut a,"/calendar/v1/$cal/events/$id")
+        let record = obj(raw)
+        if record.is_empty() { return CAL_LOST }
+        let .Some(event) = record.root().get("Event") else { return CAL_LOST }
+        if invitation is .Some(plan) {
+            if !worker || !valid_invitation_target(event,cal,id) {return CAL_INVALID}
+            guest_fields=previous_guests(event,plan) ?? return calendar_reject(worker,"calendar-guest-state")
+            guest_record=raw.clone()
+        } else {
+            let stage=solo_metadata_error(event,cal,id,false)
+            if stage!="" {return calendar_reject(worker,stage)}
+            let .Some(settings)=personal_reminders(event) else {return calendar_reject(worker,"calendar-reminders")}
+            reminders=move settings
+        }
+        let body = opened_resource(mut a,raw,id,true)
+        if body=="" {return CAL_STALE}
+        original=body.clone()
+        snapshot=read_series(mut a,path,body) ?? return CAL_STALE
+        if fixture_digest(snapshot.content)!=expected {return CAL_STALE}
+        if invitation is .Some(plan) {
+            if !snapshot.children.is_empty() {return CAL_INVALID}
+            body=without_guests(body,plan,true) ?? return CAL_INVALID
+        }
+        let .Some(old) = master_parts(body,uid,organizer,true,0) else { return calendar_reject(worker,"calendar-component") }
+        prior_window=old.window.clone()
+        if prior_window.all_day && (invitation.is_some() || !snapshot.children.is_empty()) {return CAL_INVALID}
+        if old.timezone!="UTC" && !snapshot.children.is_empty() {return CAL_INVALID}
+        if !series_matches(event,old) { return calendar_reject(worker,"calendar-series") }
+        recurring = old.rule!=""
+        let .Some((signed,cards))=shared_blocks(event) else {return calendar_reject(worker,"calendar-blocks")}
+        if invitation is .Some(plan) {
+            if !invite_timing_matches(signed,old,plan) {return CAL_INVALID}
+        } else if signed!=old.timing {return calendar_reject(worker,"calendar-timing")}
+        sequence = old.sequence+1
+        if event.get("Color") is .Some(c) && !c.is_null() {
+            if !c.is_str() || c.encode().len()>80 { return CAL_INVALID }
+            color = c.encode()
+        }
+        let packet = provider_string(event,"SharedKeyPacket")
+        previous = ",\"Previous\":$cards,\"Packet\":${quoted(packet)}"
+        prior = fixture_digest(raw)
+    }
+    let fields = ""
+    if !deleting {
+        entries=split_calendar(content) ?? return CAL_INVALID
+        if entries.is_empty() {return CAL_INVALID}
+        let .Some(parts) = master_parts(entries[0],uid,organizer,false,sequence) else { return CAL_INVALID }
+        if parts.timezone!="UTC" && (entries.len()>1 || !snapshot.children.is_empty()) {return CAL_INVALID}
+        master=parts.window.clone()
+        if !create && !compatible_day(prior_window,master) {return CAL_INVALID}
+        if master.all_day && (invitation.is_some() || entries.len()>1) {return CAL_INVALID}
+        if recurring && parts.rule=="" { return CAL_INVALID }
+        fields = ",\"Clear\":${quoted(parts.timing)},\"Private\":${quoted(parts.details)}"
+    }
+    let metadata=""
+    if invitation is .Some(plan) {
+        if !deleting {
+            metadata=attendee_fields(plan,guest_record) ?? return calendar_reject(worker,"calendar-guest-response")
+            guest_fields.push(plan.sealed)
+        }
+    }
+    let data = "{$auth,\"Delete\":$deleting$previous$fields$guest_fields}"
+    let sealed = seal_event(data)
+    let change = ""
+    if deleting {
+        if sealed!="verified" { return calendar_reject(worker,"calendar-signature") }
+        change = "{\"ID\":${quoted(id)},\"DeletionReason\":0}"
+    } else {
+        if !sealed.starts_with("{") || !sealed.ends_with("}") { return calendar_reject(worker,"calendar-signature") }
+        let props = sealed[1..sealed.len()-1]
+        change = if create {
+            "{\"Overwrite\":0,\"Event\":{$props$metadata,\"Permissions\":3,\"IsOrganizer\":1,\"Color\":null,\"Notifications\":null}}"
+        } else {
+            "{\"ID\":${quoted(id)},\"Event\":{$props$metadata$reminders,\"Permissions\":1,\"Color\":$color}}"
+        }
+    }
+    let batch=CalendarBatch {}
+    batch.ids.push(id.clone())
+    batch.changes.push(change.clone())
+    if !stage_overrides(mut batch,a,auth,uid,master,entries,snapshot,remove,sequence) {return CAL_INVALID}
+    if !create {
+        if fixture_digest(fetch(mut a,"/calendar/v1/$cal/events/$id"))!=prior {return CAL_STALE}
+        let refreshed=read_series(mut a,path,original) ?? return CAL_STALE
+        if refreshed.digest!=snapshot.digest || refreshed.content!=snapshot.content {return CAL_STALE}
+    }
+    if a.failed || fixture_digest(a.access)!=generation { return CAL_LOST }
+    let body = "{\"MemberID\":${quoted(member)},\"Events\":[${std.text.join(batch.changes,",")}]}"
+    let reply = http_write(a.uid,a.access,"PUT","/calendar/v1/$cal/events/sync",body)
+    if !cal_accepted(reply,batch.ids) {
+        if worker {return write_failure("calendar-sync",reply.status,reply.body)}
+        return CAL_LOST
+    }
+    if !worker { return r#"{"accepted":true}"# }
+    if deleting { return r#"{"deleted":true}"# }
+    if !create { return "{\"path\":${quoted(path)}}" }
+    let result = obj(reply.body)
+    let .Some(rows) = result.root().get("Responses") else { return CAL_LOST }
+    let .Some(row) = rows.at(0) else { return CAL_LOST }
+    let .Some(res) = row.get("Response") else { return CAL_LOST }
+    let .Some(event) = res.get("Event") else { return CAL_LOST }
+    let handle = issue_handle(mut a,"event-${a.calendar_alias}",provider_string(event,"ID"))
+    if handle=="" { return CAL_LOST }
+    if master.months>0 || master.step>0 {
+        let first=owner_epoch(master.start) ?? return CAL_LOST
+        a.handles.insert("range:$handle","$first:${first+2678400}")
+    }
+    "{\"path\":${quoted(handle)}}"
+}
+
+test "calendar edits isolate private properties and exclude scheduling" {
+    let card = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTAMP:20261224T100000Z\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nSUMMARY:Private\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    let .Some(parts) = cal_parts(card,"a","a@example.invalid",false,0) else { assert false; return }
+    assert !parts.timing.contains("Private") && parts.details.contains("SUMMARY:Private")
+    assert parts.timing.contains("ORGANIZER:mailto:a@example.invalid")
+    assert cal_parts(card,"b","a@example.invalid",false,0).is_none()
+    let exported=card.replace("VERSION:2.0","PRODID:Client\r\nCALSCALE:GREGORIAN\r\nVERSION:2.0")
+        .replace("DTSTART:","DTSTART;VALUE=DATE-TIME:").replace("DTEND:","DTEND;VALUE=DATE-TIME:")
+    let client=cal_parts(exported,"a","a@example.invalid",false,0) ?? {assert false;return}
+    assert client.timing==parts.timing && client.details==parts.details
+    for bad in ["CALSCALE:OTHER","VERSION:2.0","METHOD:REQUEST","PRODID:Duplicate"] {
+        assert cal_parts(exported.replace("VERSION:2.0","$bad\r\nVERSION:2.0"),"a","a@example.invalid",false,0).is_none()
+    }
+    for bad in ["ATTENDEE","METHOD","ORGANIZER","RRULE","DURATION","DTSTAMP","VALARM","ATTACH","RELATED-TO"] {
+        assert cal_parts(card.replace("SUMMARY:", "$bad:x\r\nSUMMARY:"),"a","a@example.invalid",false,0).is_none()
+    }
+}
+
+priv fn calendar_permission(write: bool, remove: bool, deleting: bool, create: bool) -> bool {
+    if deleting { return remove && !create }
+    write
+}
+
+@derive(Copy, Eq, Hash)
+struct CalendarWriteState {
+    write: bool = false, remove: bool = false, existing: bool = false, empty: bool = false,
+}
+@derive(Copy)
+enum CalendarPermissionAction { Edit, Delete, Target, Body }
+struct CalendarPermissionModel {}
+
+impl verify.Model<CalendarWriteState, CalendarPermissionAction> for CalendarPermissionModel {
+    fn init(_m: Self, mut out: Vec<CalendarWriteState>) { out.push(CalendarWriteState {}) }
+    fn actions(_m: Self, _s: CalendarWriteState, mut out: Vec<CalendarPermissionAction>) {
+        out.push(.Edit)
+        out.push(.Delete)
+        out.push(.Target)
+        out.push(.Body)
+    }
+    fn step(_m: Self, s: CalendarWriteState, action: CalendarPermissionAction) -> Option<CalendarWriteState> {
+        let next = s
+        match action {
+            .Edit => { next.write = !s.write },
+            .Delete => { next.remove = !s.remove },
+            .Target => { next.existing = !s.existing },
+            .Body => { next.empty = !s.empty },
+        }
+        .Some(next)
+    }
+    fn check(_m: Self, s: CalendarWriteState, mut broken: Vec<verify.FailureId>) {
+        let intended = (s.existing && s.empty && s.remove) || (!s.empty && s.write)
+        if calendar_permission(s.write,s.remove,s.empty,!s.existing)!=intended {
+            broken.push(verify.FailureId.invariant("calendar", .Custom("calendar edit and removal approval crossed")))
+        }
+    }
+}
+
+test "calendar update and removal remain independent under changes of input or policy" {
+    let graph = verify.spec<CalendarPermissionModel,CalendarWriteState,CalendarPermissionAction>(CalendarPermissionModel {}).explore(verify.ExploreOptions {})
+    assert graph.is_exhausted() && graph.states_len()==16 && graph.generated_edges()==64
+}
+
+// MCP always requires the owner-pinned identity. The worker cannot invoke
+// the separate same-UID DAV mutation or submit arbitrary event-sync JSON.
+fn calendar_mcp_op(args: std.json.DocNode, worker: bool) -> bool {
+    let action = provider_string(args,"action")
+    action=="create_event" || action=="update_event" || action=="save_event" || action=="delete_event" || (worker && action=="read_event")
+}
+
+fn submitted_uid(ics: str) -> str {
+    let flat = ics.replace("\r\n","\n").replace("\n ","").replace("\n\t","")
+    let uid = ""
+    for line in flat.split("\n") {
+        if line.starts_with("UID:") {
+            if uid!="" && uid!=line[4..line.len()] { return "" }
+            uid = line[4..line.len()].clone()
+        }
+    }
+    uid
+}
+
+fn calendar_mcp(mut a: Account, args: std.json.DocNode) -> str needs {std.os.Libc, std.sys.Clock, Vault, ProtonCurl, std.sys.Random } {
+    if !a.worker_calendar || a.calendar=="" ||
+       !owner_fields(args,["action","identity","fields"]) ||
+       !std.crypto.ct_eq(binding(a,true),provider_string(args,"identity")) { return "null" }
+    let .Some(fields) = args.get("fields") else { return "null" }
+    let op = provider_string(args,"action")
+    if op!="create_event" && !a.worker_event_edit { return "null" }
+    if op=="read_event" { return read_resource(mut a,fields,true) }
+    let path = ""
+    let expected = ""
+    let content = ""
+    let uid = ""
+    if op=="create_event" && a.worker_event_create && provider_string(fields,"calendar")==a.calendar_alias {
+        let uuid = creation_uuid() ?? return "null"
+        uid = "$uuid@proton.me"
+        content = typed_create(fields,uid) ?? return "null"
+    } else if op=="update_event" {
+        path = provider_string(fields,"event_id")
+        expected = provider_string(fields,"snapshot")
+        if path=="" || expected.len()!=64 { return "null" }
+        let query = obj("{\"path\":${quoted(path)}}")
+        let previous = obj(read_resource(mut a,query.root(),true))
+        if previous.is_empty() || provider_string(previous.root(),"etag")!=expected { return "null" }
+        content = typed_edit(fields,provider_string(previous.root(),"content")) ?? return "null"
+        uid = submitted_uid(content)
+    } else if op=="save_event" && owner_fields(fields,["calendar","path","etag","icalendar"]) {
+        if provider_string(fields,"calendar")!=a.calendar_alias { return "null" }
+        let entries = fields.fields()
+        while entries.next(fields) is .Some(field) { if !field.value.is_str() { return "null" } }
+        content = provider_string(fields,"icalendar")
+        path = provider_string(fields,"path")
+        expected = provider_string(fields,"etag")
+        if content.is_empty() || (path=="" && !a.worker_event_create) { return "null" }
+        uid = submitted_uid(content)
+    } else if op=="delete_event" && owner_fields(fields,["event_id","snapshot"]) && a.worker_event_delete {
+        path = provider_string(fields,"event_id")
+        expected = provider_string(fields,"snapshot")
+        if path=="" || expected.len()!=64 { return "null" }
+        let query = obj("{\"path\":${quoted(path)}}")
+        let previous = obj(read_resource(mut a,query.root(),true))
+        if previous.is_empty() || provider_string(previous.root(),"etag")!=expected { return "null" }
+        uid = submitted_uid(provider_string(previous.root(),"content"))
+    } else { return "null" }
+    if uid=="" { return "null" }
+    let account = binding(a,false)
+    let pin = binding(a,true)
+    let change = obj("{\"account_identity\":\"$account\",\"calendar_identity\":\"$pin\",\"uid\":${quoted(uid)},\"path\":${quoted(path)},\"expected\":${quoted(expected)},\"content\":${quoted(content)}}")
+    if change.is_empty() { return "null" }
+    let result = calendar_commit(mut a,change.root(),true,.None)
+    if result==CAL_INVALID || result==CAL_STALE || result==CAL_LOST {return calendar_failure(result)}
+    if op=="create_event" || op=="update_event" {
+        let saved = obj(result)
+        if saved.is_empty() { return "null" }
+        if saved.root().get("write_error").is_some() {return result}
+        let handle = provider_string(saved.root(),"path")
+        if handle=="" { return "null" }
+        return "{\"event_id\":${quoted(handle)},\"path\":${quoted(handle)}}"
+    }
+    result
+}
+
+test "MCP event mutations reject unscheduled and ambiguous operations" {
+    let read = obj(r#"{"action":"read_event"}"#)
+    assert calendar_mcp_op(read.root(),true) && !calendar_mcp_op(read.root(),false)
+    for op in ["read_contact","calendar_invitation","write_event","calendar"] {
+        let req = obj("{\"action\":${quoted(op)}}")
+        assert !calendar_mcp_op(req.root(),true)
+    }
+    assert submitted_uid("UID:first\r\nUID:second")==""
+    assert submitted_uid("UID:fi\r\n rst\r\n")=="first"
+}
+
+test "all-day writes preserve exclusive bounds and exact date exclusions" {
+    let body="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:day\r\nDTSTAMP:20241224T100000Z\r\nDTSTART;VALUE=DATE:20241224\r\nDTEND;VALUE=DATE:20241225\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEXDATE;VALUE=DATE:20241225\r\nSUMMARY:Day\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    let .Some(parts)=cal_parts(body,"day","a@example.invalid",false,0) else {assert false;return}
+    assert parts.window.all_day && parts.window.end=="20241225T000000Z"
+    assert parts.timing.contains("EXDATE;VALUE=DATE:20241225") && !parts.timing.contains("SUMMARY")
+    assert compatible_day(parts.window,parts.window)
+    assert !compatible_day(parts.window,Window {start:parts.window.start.clone(),end:parts.window.end.clone()})
+    for bad in [body.replace("DTEND;VALUE=DATE:20241225","DTEND:20241225T000000Z"),
+        body.replace("EXDATE;VALUE=DATE:20241225","EXDATE:20241225T000000Z"),
+        body.replace("EXDATE;VALUE=DATE:20241225","EXDATE;VALUE=DATE:20241230")] {
+        assert cal_parts(bad,"day","a@example.invalid",false,0).is_none()
+    }
+}
+
+test "local exclusions resolve once through daylight changes and stay in the signed card" {
+    provide {std.os.Libc} {
+        let card="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20240301T090000Z\r\nDTSTART;TZID=America/New_York:20240309T100000\r\nDTEND;TZID=America/New_York:20240309T110000\r\nRRULE:FREQ=DAILY;COUNT=4\r\nEXDATE;TZID=America/New_York:20240310T100000\r\nSUMMARY:Morning\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        let local="EXDATE;TZID=America/New_York:20240310T100000"
+        let eastern=card.replace("America/New_York","Asia/Tokyo").replace("COUNT=4","UNTIL=20240310T010000Z")
+        let boundary=master_parts(eastern,"e1","a@example.invalid",false,0) ?? {assert false;return}
+        assert boundary.excluded.len()==1 && boundary.excluded[0]==boundary.window.until
+        assert boundary.window.zone.is_none() && boundary.window.start=="20240309T010000Z"
+        assert master_parts(eastern.replace("010000Z","005959Z"),"e1","a@example.invalid",false,0).is_none()
+        assert master_parts(eastern.replace("0310T010000Z","0309T010000Z").replace("0310T100000","0309T100000"),"e1","a@example.invalid",false,0).is_some()
+        let input=master_parts(card,"e1","a@example.invalid",false,0) ?? {assert false;return}
+        assert input.excluded.len()==1 && utc_text(input.excluded[0])=="20240310T140000Z"
+        assert input.timing.contains(local)
+        let from_utc=master_parts(card.replace(local,"EXDATE:20240310T140000Z"),"e1","a@example.invalid",false,0) ?? {assert false;return}
+        assert from_utc.timing==input.timing
+        for value in ["$local\r\nEXDATE:20240310T140000Z","EXDATE:20240310T150000Z","EXDATE;TZID=Europe/Paris:20240310T100000"] {
+            assert master_parts(card.replace(local,value),"e1","a@example.invalid",false,0).is_none()
+        }
+    }
+}
+
+priv fn calendar_reject(worker:bool,stage:str) -> str {
+    if worker {write_failure(stage,0,"")} else {CAL_INVALID}
+}
+
+fn calendar_failure(result:str) -> str {
+    if result==CAL_INVALID {return write_failure("calendar-validation",0,"")}
+    if result==CAL_STALE {return write_failure("calendar-snapshot",0,"")}
+    write_failure("calendar-state",0,"")
+}

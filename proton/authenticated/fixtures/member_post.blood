@@ -1,0 +1,16 @@
+namespace proton
+fn post_member(dir:str,origin:str,proof:str) -> str needs {std.os.Libc,ProtonCurl} {
+    if origin!="https://family.example.invalid" && origin!="https://family.example.invalid/family/agents" {return ""}
+    let flags=std.os.O_WRONLY|std.os.O_CREAT|std.os.O_TRUNC|std.os.O_CLOEXEC|std.os.o_nofollow()
+    let fd=std.os.open("$dir/invite-proof",flags,0o600) ?? return ""
+    defer std.os.close_quiet(move fd)
+    std.os.write_all(fd,std.bytes.of_str(proof)) ?? return ""
+    if origin.ends_with("/family/agents") {
+        let data=std.enc.hex_decode_vec(proof.split(".")[0]) ?? return ""
+        let claims=std.json.Doc.parse_bytes(data.view_of()) ?? return ""
+        let email=claims.root().at(3) ?? return ""
+        let hash=fixture_digest(filter_fold(email.as_str() ?? ""))
+        return "family-${hash[0..16]}"
+    }
+    "family-test"
+}

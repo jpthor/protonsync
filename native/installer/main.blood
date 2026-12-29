@@ -1,0 +1,165 @@
+namespace vminstall
+
+fn login(name: str) -> bool {
+    if name.is_empty() || name.len()>32 || name=="root" || name=="protonsync-worker" || name=="protonsync-native-worker" { return false }
+    let bytes=std.bytes.of_str(name)
+    for i in 0..name.len() {
+        let c = bytes[i]
+        if !(c>=97 && c<=122 || c==95 || (i>0 && (c==45 || (c>=48 && c<=57)))) { return false }
+    }
+    true
+}
+
+fn roles(bot: str, owner: str, bot_id: str, owner_id: str) -> bool {
+    login(bot) && login(owner) && bot!=owner && bot_id!=owner_id &&
+        bot_id!="" && owner_id!="" && bot_id!="0" && owner_id!="0"
+}
+
+fn output(args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let command = std.sys.argv_command(args)
+    command.stdout = .Capture
+    let r = std.sys.Process.run(command) ?? { return .None }
+    .Some(r.stdout.trim().clone())
+}
+
+fn run(args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    if output(args) is .Some(_) { return true }
+    std.sys.Stdio.eprintln("Failed to run ${args[0]}. Inspect the partial installation before retrying.")
+    false
+}
+
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.os.Libc } {
+    let args=std.os.args()
+    let help=args.len()==1 && args[0]=="--help"
+    if help || args.len()==0 || (args[0]=="--stage" && args.len()!=3) {
+        std.sys.Stdio.eprintln("Usage: ./install --stage /absolute/new-root owner-login | BOT --owner OWNER [--migrate | --migrate-container]")
+        std.sys.Stdio.eprintln("Container migration: --export-policy, --configure, --attach-simplelogin, --check-container, --commit-access, --switch-container, --restore-container")
+        return if help {0} else {2}
+    }
+    if args.len()==1 && std.os.current_euid()==.Some(0) {
+        if args[0]=="--check-container" || args[0]=="--switch-container" || args[0]=="--restore-container" {
+            if container_action(args[0]) ?? false {return 0}
+            std.sys.Stdio.eprintln("Container check or relay transition refused. Check worker identity, exact policy, relay integrity, pending changes and socket state.")
+            return 1
+        }
+        if args[0]=="--upgrade" || args[0]=="--rollback-upgrade" || args[0]=="--commit-upgrade" {
+            if upgrade(args[0]) ?? false { return 0 }
+            std.sys.Stdio.eprintln("Release operation refused or incomplete. Inspect the installation and pending-release before restarting services.")
+            return 1
+        }
+        if args[0]=="--export-policy" || args[0]=="--configure" || policy_command(args[0]) {
+            if admin(args[0]) ?? false { return 0 }
+            std.sys.Stdio.eprintln("Invalid worker configuration, permissions, or existing destination. Nothing was activated.")
+            return 1
+        }
+    }
+    let container=args.len()==4 && args[3]=="--migrate-container"
+    let migration=container || (args.len()==4 && args[3]=="--migrate")
+    if args.len()!=3 && !migration { return 2 }
+    if !run(["/usr/bin/sha256sum","--check","--quiet","SHA256SUMS"]) { return 1 }
+    if args.len()==3 && args[0]=="--stage" && login(args[2]) { return if run(["/bin/bash","stage.sh",args[1].clone(),args[2].clone()]) { 0 } else { 1 } }
+    if args[1]!="--owner" || !login(args[0]) || !login(args[2]) || std.os.current_euid()!=.Some(0) { return 2 }
+    let bot=args[0]
+    let owner=args[2]
+    if migration {
+        let groups=output(["/usr/bin/id","-Gn",owner.clone()]) ?? return 2
+        if groups.split(" ").contains("protonsync-clients") {return 2}
+    }
+    let uid=output(["/usr/bin/id","-u",owner.clone()]) ?? { return 2 }
+    let bid=output(["/usr/bin/id","-u",bot.clone()]) ?? { return 2 }
+    if !roles(bot,owner,bid,uid) {
+        std.sys.Stdio.eprintln("Expected distinct non-root bot and owner UIDs, received [$bid] and [$uid].")
+        return 2
+    }
+    if container {
+        if deploy_container(bot,uid) ?? false {return 0}
+        std.sys.Stdio.eprintln("Container migration refused or incomplete. Inspect the legacy layout and any partial installation. No relay or service was switched.")
+        return 1
+    }
+    if deploy(bot,owner,uid,migration) { 0 } else { 1 }
+}
+fn deploy(bot:str,owner:str,uid:str,migration:bool) -> bool needs { std.sys.Process, std.sys.Stdio, std.os.Libc } {
+    // No owner home traversal as root. Install immutable user units with a UID condition.
+    for file in ["/usr/bin/gpg","/usr/share/zoneinfo/UTC","/run/systemd/system","/usr/bin/systemctl","/usr/sbin/useradd","/usr/sbin/groupadd","/usr/sbin/usermod"] {
+        if !(std.os.exists(file) ?? false) {
+            std.sys.Stdio.eprintln("Missing prerequisite $file")
+            return false
+        }
+    }
+    let users = ["protonsync-auth.service","protonsync-auth@.service","protonsync-aliases.socket","protonsync-aliases@.service","protonsync-dav-blood.service"]
+    let system = ["protonsync.socket","protonsync@.service"]
+    let base="/opt/protonsync-native"
+    let reserved:Vec<str> = ["/opt/protonsync-native"]
+    let name=if migration {"protonsync-native"} else {"protonsync"}
+    let config="/etc/$name"
+    reserved.push(config.clone())
+    if migration {
+        if !(legacy_host(bot,uid,false) ?? false) {
+            std.sys.Stdio.eprintln("Expected the existing systemd connector, approved bot, owner and private configuration.")
+            return false
+        }
+    } else {
+        for path in ["/opt/protonsync","/usr/local/bin/protonsync-mcp","/var/lib/protonsync-protonlite","/var/lib/protonsync-simplelogin","/run/protonsync.sock"] {
+            reserved.push(path.clone())
+        }
+    }
+    for unit in users { reserved.push("/etc/systemd/user/$unit") }
+    for unit in system { reserved.push("/etc/systemd/system/${unit.replace("protonsync",name)}") }
+    for file in reserved {
+        if (std.os.exists(file) ?? true) || output(["/usr/bin/test","-L",file.clone()]) is .Some(_) {
+            std.sys.Stdio.eprintln("Refusing to replace $file")
+            return false
+        }
+    }
+    if output(["/usr/bin/getent","passwd","protonsync-worker"]) is .Some(_) ||
+        (!migration && output(["/usr/bin/getent","group","protonsync-clients"]) is .Some(_)) ||
+        output(["/usr/bin/getent","group","protonsync-worker"]) is .Some(_) {
+        std.sys.Stdio.eprintln("Service account or group already exists.")
+        return false
+    }
+    if !run(["/usr/bin/mkdir","-m755",base.clone()]) ||
+       !run(["/usr/bin/install","-d","-m755","$base/libexec","$base/licenses"]) ||
+       !run(["/usr/bin/install","-d","-m700",config.clone()]) ||
+       (!migration && !run(["/usr/bin/install","-d","-m711","-o",uid.clone(),"/var/lib/protonsync-protonlite","/var/lib/protonsync-simplelogin"])) ||
+       !run(["/usr/bin/cp","-R","licenses/.","$base/licenses/"]) { return false }
+    if !run(["/usr/bin/install","-m755","install","$base/install"]) ||
+       !(create_private("$base/installation", "$uid $name") ?? false) { return false }
+    for binary in ["protonsync-blood","protonsync-auth","protonsync-aliases","protonsync-dav-blood","protonsync-tools"] {
+        if !run(["/usr/bin/install","-m755","libexec/$binary","$base/libexec/$binary"]) { return false }
+    }
+    for unit in users {
+        if !run(["/usr/bin/install","-D","-m644","systemd/user/$unit","/etc/systemd/user/$unit"]) ||
+           !run(["/usr/bin/sed","-i","-e","s|%h/.local/libexec/|$base/libexec/|g","-e","/^\\[Unit\\]$/a ConditionUser=$uid","/etc/systemd/user/$unit"]) { return false }
+    }
+    for unit in system {
+        let target="/etc/systemd/system/${unit.replace("protonsync",name)}"
+        if !run(["/usr/bin/install","-D","-m644","systemd/system/$unit",target.clone()]) { return false }
+        if migration && !run(["/usr/bin/sed","-i","s|/etc/protonsync/config.json|/etc/protonsync-native/config.json|",target.clone()]) { return false }
+    }
+    if (!migration && (!run(["/usr/bin/install","-D","-m755","protonsync-mcp","/usr/local/bin/protonsync-mcp"]) ||
+       !run(["/usr/sbin/groupadd","--system","protonsync-clients"]))) ||
+       !run(["/usr/sbin/useradd","--system","--user-group","--no-create-home","--home-dir","/nonexistent","--shell","/usr/sbin/nologin","protonsync-worker"]) ||
+       (!migration && !run(["/usr/sbin/usermod","-aG","protonsync-clients",bot.clone()])) ||
+       !run(["/usr/bin/systemctl","daemon-reload"]) { return false }
+    let worker=output(["/usr/bin/id","-u","protonsync-worker"]) ?? { return false }
+    std.sys.Stdio.eprintln("Installed for $owner with worker_uid=$worker. Services remain disabled until private configuration. Restart the bot login for group membership.")
+    true
+}
+test "roles require distinct nonroot accounts" {
+    assert roles("mail-bot","owner","1200","1001")
+    assert !roles("mail-bot","owner","1200","1200")
+    assert !roles("mail-bot","owner","0","1200")
+    assert !roles("mail-bot","owner","1000","0")
+    for bad in ["root","protonsync-worker","", "a/b","--help","0","a\nb",";id"] { assert !login(bad) }
+}
+
+@tag("generated")
+test "owner and bot cannot alias or inject options" (seed:u64, mut tape:std.Tape) {
+    let id=std.json.encode(tape.pick(65536))
+    let name="bot-$id"
+    assert login(name)
+    assert !roles(name,"owner",id,id)
+    assert !login("-$name")
+    assert !login("../$name")
+    assert !login("$name/other")
+}

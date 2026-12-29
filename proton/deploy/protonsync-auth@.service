@@ -1,0 +1,16 @@
+[Unit]
+Description=ProtonSync private DAV-only owner for %i
+ConditionPathExists=%h/.local/share/protonsync-dav-owners/%i/policy.json
+
+[Service]
+Type=simple
+ExecStart=%h/.local/libexec/protonsync-auth --serve-dav
+Environment=PROTONSYNC_AUTH_DIR=%h/.local/share/protonsync-dav-owners/%i
+UnsetEnvironment=PROTONSYNC_AUTH_ENROLL PROTONSYNC_MOCK_DIR VM_ENROLL_FIXTURE
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=true
+Restart=no
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,333 @@
+namespace protonsync
+
+// One systemd-accepted connection, one HTTP request, one immutable worker
+// policy. Caddy terminates TLS. No request value selects a file or Unix socket.
+struct RemoteSite {
+    label: str,
+    auth: str,
+    mcp: str,
+    policy: str,
+    grant: str,
+}
+
+struct RemoteRequest {
+    verb: str = "",
+    path: str = "",
+    host: str = "",
+    origin: str = "",
+    authz: str = "",
+    cookie: str = "",
+    mime: str = "",
+    version: str = "",
+    length: u64 = 0,
+}
+
+priv fn remote_name(s:str,host:bool) -> bool {
+    if s=="" || s.len()>253 || (!host && s.len()>24) {return false}
+    for part in s.split(".") {
+        if part=="" || part.len()>63 || part.starts_with("-") || part.ends_with("-") {return false}
+        for b in std.bytes.of_str(part) {
+            if !(b>='a' && b<='z') && !(b>='0' && b<='9') && b!='-' && (host || b!='_') {return false}
+        }
+    }
+    host==s.contains(".")
+}
+
+priv fn remote_headers(raw:str) -> Option<RemoteRequest> {
+    let lines=raw.split("\r\n")
+    if lines.len()==0 || lines.len()>80 || raw.len()>16384 {return .None}
+    let first=lines[0].split(" ")
+    if first.len()!=3 || first[2]!="HTTP/1.1" {return .None}
+    let r=RemoteRequest {verb:first[0].clone(),path:first[1].clone()}
+    let seen=Set.new<str>()
+    for i in 1..lines.len() {
+        let pair=std.text.splitn(lines[i],":",2)
+        if pair.len()!=2 || pair[0]=="" {return .None}
+        let name=std.text.ascii_lower_str(pair[0])
+        for b in std.bytes.of_str(name) {
+            if !std.text.is_ascii_alnum(b) && b!='-' {return .None}
+        }
+        let value=pair[1].trim()
+        if !seen.insert(name.clone()) || value.contains("\r") || value.contains("\n") ||
+            name=="transfer-encoding" || name=="content-encoding" || name=="expect" {return .None}
+        if name=="host" {r.host=std.text.ascii_lower_str(value)}
+        if name=="authorization" {r.authz=value.clone()}
+        if name=="origin" {
+            if value=="" {return .None}
+            r.origin=value.clone()
+        }
+        if name=="cookie" {r.cookie=value.clone()}
+        if name=="mcp-protocol-version" {r.version=value.clone()}
+        if name=="content-type" {r.mime=std.text.ascii_lower_str(value.split(";")[0].trim())}
+        if name=="content-length" {
+            r.length=std.num.parse_u64(value) ?? return .None
+            if r.length>8388608 || value!="${r.length}" {return .None}
+        }
+    }
+    if r.host=="" || (r.verb=="POST" && !seen.contains("content-length")) {return .None}
+    .Some(move r)
+}
+
+priv fn remote_response(status:str,headers:str,body:str) -> str {
+    "HTTP/1.1 $status\r\nContent-Length: ${body.len()}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n$headers\r\n$body"
+}
+
+priv fn remote_error(status:str) -> str {
+    let extra=if status=="401 Unauthorized" {"WWW-Authenticate: Bearer realm=\"ProtonSync\"\r\n"} else {""}
+    remote_response(status,extra,"")
+}
+
+priv fn remote_hash(value:str) -> str {std.enc.hex_32(std.crypto.sha256(value))}
+
+priv fn remote_reference(site:RemoteSite,token:str) -> str {
+    remote_hash("protonsync-agent-v1|${site.label}|${site.auth}|${site.mcp}|$token")
+}
+
+priv fn remote_valid_token(token:str) -> bool {
+    if token.len()!=68 || !token.starts_with("vm1_") {return false}
+    for b in std.bytes.of_str(token[4..68]) {
+        if !(b>='a' && b<='f') && !(b>='0' && b<='9') {return false}
+    }
+    true
+}
+
+// The human owner writes a grant outside the worker sandbox. The browser
+// reference is a digest, never itself a valid credential. Compare every POST.
+priv fn remote_authorized(site:RemoteSite,token:str,now:i64) -> bool {
+    let fields=site.grant.trim().split("|")
+    if !remote_valid_token(token) || fields.len()!=4 || fields[0]!="v1" || now<=0 {return false}
+    let until=std.num.parse_i64(fields[1]) ?? return false
+    until>now && until<=now+7776000 && std.crypto.ct_eq(fields[2],site.policy) &&
+        std.crypto.ct_eq(fields[3],remote_reference(site,token))
+}
+
+priv fn remote_page(title:str,content:str,headers:str) -> str {
+    let security="Content-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\n"
+    let style=r#"body{font:17px/1.55 system-ui;background:#eef3f6;color:#173541;padding:2rem 1rem}main{max-width:32rem;margin:auto;padding:2rem;background:white;border-radius:1rem}strong{color:#146a73}h1{line-height:1.15}button{font:inherit;cursor:pointer;background:#115961;color:white;padding:.65rem 1rem;border:0;border-radius:.5rem}code{display:block;overflow-wrap:anywhere;padding:.9rem;background:#eff7f6;user-select:all}a{color:#116274}"#
+    remote_response("200 OK","$security$headers","<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>$title · ProtonSync</title><style>$style</style><main><strong>ProtonSync</strong><h1>$title</h1>$content<p><a href=/>Phone setup</a></p></main></html>")
+}
+
+priv fn remote_cookie(cookie:str) -> str {
+    let token=""
+    for part in cookie.split(";") {
+        let pair=std.text.splitn(part.trim(),"=",2)
+        if pair.len()!=2 || pair[0]!="__Host-protonsync-agent" {continue}
+        if token!="" || !remote_valid_token(pair[1]) {return ""}
+        token=pair[1].clone()
+    }
+    move token
+}
+
+priv fn remote_setup(site:RemoteSite,req:RemoteRequest,body:str,now:i64) -> str needs {std.sys.Random} {
+    let label=site.label
+    if req.path!="/agents/$label" {return remote_error("404 Not Found")}
+    if req.verb=="GET" {
+        return remote_page("Connect your agent","<p>Account label <strong>$label</strong></p><p>First complete private Proton enrollment as <b>pso-$label</b> on the server. Ask the administrator for private terminal access. Then give one agent the permissions you approved at enrollment. Pairing replaces the previous agent for this account. Access expires after 90 days. Your phone stays connected. Never enter a Proton password here.</p><form method=post><button name=step value=start>Start private pairing</button></form>","")
+    }
+    if req.verb!="POST" || req.origin!="https://${site.auth}" || req.mime!="application/x-www-form-urlencoded" {
+        return remote_error("403 Forbidden")
+    }
+    let flags="Path=/; Secure; HttpOnly; SameSite=Strict"
+    if body=="step=start" {
+        let random=std.sys.Random.bytes(32) ?? return remote_error("503 Service Unavailable")
+        let token="vm1_${remote_hash(std.enc.base64_str(random.view_of(),.Standard))}"
+        let digest=remote_reference(site,token)
+        let headers="Set-Cookie: __Host-protonsync-agent=$token; $flags; Max-Age=900\r\n"
+        return remote_page("Approve this browser","<p>In your private owner terminal run</p><code>protonsync-agent approve $label</code><p>Verify your account and permissions. Enter only the reference displayed in this browser.</p><code>$digest</code><p>Return here within 15 minutes. Never approve a reference sent by someone else.</p><form method=post><button name=step value=finish>Check approval</button></form>",headers)
+    }
+    let token=remote_cookie(req.cookie)
+    if body!="step=finish" || token=="" {return remote_error("403 Forbidden")}
+    if !remote_authorized(site,token,now) {
+        return remote_page("Waiting for approval","<p>Complete the approval in your own terminal for $label. If the browser session expired, start again.</p><form method=post><button name=step value=finish>Check again</button></form>","")
+    }
+    let url="https://${site.mcp}/mcp/$label"
+    remote_page("Connect $label","<p>Streamable HTTP URL</p><code>$url</code><p>Save this bearer token in your agent’s private credential settings now. Never paste it in a chat or URL.</p><code>$token</code><p>To disconnect this agent, run <b>protonsync-agent revoke $label</b> privately.</p>","Set-Cookie: __Host-protonsync-agent=; $flags; Max-Age=0\r\n")
+}
+
+priv fn remote_rpc(site:RemoteSite,req:RemoteRequest,body:str,scope:Scope,path:Endpoints,now:i64) -> str
+    needs {std.os.Libc,std.sys.Stdio,std.sys.Clock} {
+    if req.host!=site.mcp || req.path!="/mcp/${site.label}" {return remote_error("404 Not Found")}
+    if req.origin!="" && req.origin!="https://${site.mcp}" {return remote_error("403 Forbidden")}
+    if req.verb!="POST" {return remote_response("405 Method Not Allowed","Allow: POST\r\n","")}
+    if !req.authz.starts_with("Bearer ") || !remote_authorized(site,req.authz[7..req.authz.len()],now) {
+        return remote_error("401 Unauthorized")
+    }
+    if req.mime!="application/json" {return remote_error("415 Unsupported Media Type")}
+    let versions:Vec<str> = ["","2025-03-26","2025-06-18","2025-11-25"]
+    if !versions.contains(req.version) {return remote_error("400 Bad Request")}
+    // Stateless Streamable HTTP. Each request is independently authenticated.
+    let doc=std.json.Doc.parse_with(body,std.json.ParseOptions {surrogates:.Reject}) ?? return remote_error("400 Bad Request")
+    if doc.is_empty() || !unique(doc.root(),8) || string_field(doc.root(),"jsonrpc")!="2.0" {return remote_error("400 Bad Request")}
+    let method=string_field(doc.root(),"method")
+    if method=="" || (doc.root().get("id").is_none() && !method.starts_with("notifications/")) {
+        return remote_error("400 Bad Request")
+    }
+    let phase=if method=="initialize" {0u64} else {2u64}
+    let result=handle(body,mut phase,scope,path)
+    if result=="" {return remote_response("202 Accepted","","")}
+    remote_response("200 OK","Content-Type: application/json\r\n",result)
+}
+
+priv fn remote_read(router:RemoteSite,dir:str,uid:u64) -> str
+    needs {std.os.Libc,std.sys.Stdio,std.sys.Clock,std.sys.Random,std.sys.Fs} fails {std.sys.IoError} {
+    let bad=remote_error("400 Bad Request")
+    let input=std.bytes.Bytes.new()
+    let sep=std.bytes.of_str("\r\n\r\n")
+    while input.len()<=16384 {
+        let start=if input.len()>3 {input.len()-3} else {0u64}
+        if std.sys.Stdio.read_in_max(mut input,4096)?==0 {return bad}
+        let pos=std.bytes.find(input,start,input.len(),sep)
+        if pos>=input.len() {continue}
+        let raw=input.to_str_range(0,pos) ?? return bad
+        let req=remote_headers(raw) ?? return bad
+        let total=pos+4+req.length
+        if input.len()>total || (req.host==router.auth && req.length>512) {return bad}
+        while input.len()<total {
+            if std.sys.Stdio.read_in_max(mut input,total-input.len())?==0 {return bad}
+        }
+        let body=input.to_str_range(pos+4,total) ?? return bad
+        let now=std.time.wall_ns()/1000000000
+        if router.label=="welcome" {return remote_landing(router,req,body)}
+        let site=router
+        // Load the approved snapshot only after receiving a complete request.
+        let raw=std.sys.Fs.read_text("$dir/access/worker.json") ?? ""
+        let scope=parse_scope(raw)
+        if scope.ok && scope.uid==uid && scope.sl_token=="" &&
+            (!dir.starts_with("/tmp/") || scope.token=="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") {
+            site.grant=std.sys.Fs.read_text("$dir/access/current") ?? ""
+            site.policy=remote_hash(raw)
+        }
+        if req.host==site.auth {return remote_setup(site,req,body,now)}
+        let path=Endpoints {proton:"$dir/adapter/adapter.sock",aliases:""}
+        return remote_rpc(site,req,body,scope,path,now)
+    }
+    move bad
+}
+
+priv fn remote_landing(site:RemoteSite,req:RemoteRequest,body:str) -> str {
+    if req.host!=site.auth || req.path!="/agents" {return remote_error("404 Not Found")}
+    if req.verb=="GET" {
+        return remote_page("Join ProtonSync",r#"<p>Reply to your invitation first. Your agent gets its own connection with only the access you approve.</p><form method=post><label>Invited email<br><input type=email name=address maxlength=254 required autocomplete=email></label><p><button>Continue</button></p></form><p>Sign in privately with the server owner’s enrollment instructions. Never enter a Proton password here.</p>"#,"")
+    }
+    if req.verb!="POST" || req.origin!="https://${site.auth}" || req.mime!="application/x-www-form-urlencoded" {
+        return remote_error("403 Forbidden")
+    }
+    if !body.starts_with("address=") {return remote_error("400 Bad Request")}
+    let email=std.text.ascii_lower_str(body[8..body.len()].clone()).replace("%40","@").replace("%2b","+")
+    if !valid_address(email) || email.contains("%") || email.contains("'") || email.len()>254 || email.contains(" ") {return remote_error("400 Bad Request")}
+    let hash=remote_hash(email)
+    remote_response("303 See Other","Location: /agents/family-${hash[0..16]}\r\n","")
+}
+
+fn serve_remote(label:str) -> u8
+    needs {std.sys.Env,std.sys.Fs,std.sys.Stdio,std.os.Libc,std.sys.Clock,std.sys.Random} fails {std.sys.IoError} {
+    let auth=std.sys.Env.var("PROTONSYNC_AUTH_HOST") ?? ""
+    let mcp=std.sys.Env.var("PROTONSYNC_MCP_HOST") ?? ""
+    if !remote_name(label,false) || !remote_name(auth,true) || !remote_name(mcp,true) || auth==mcp {return 1}
+    let uid=std.num.parse_u64(std.sys.Env.var("PROTONSYNC_REMOTE_UID") ?? "") ?? return 1
+    if uid==0 {return 1}
+    let dir="/var/lib/protonsync-remote/$label"
+    if std.sys.Env.var("PROTONSYNC_REMOTE_FIXTURE") is .Some(fixture) {
+        if !fixture.starts_with("/tmp/") || uid!=(std.os.current_euid() ?? return 1).to_u64() {return 1}
+        dir="$fixture/$label"
+    }
+    let site=RemoteSite {label:label.clone(),auth:move auth,mcp:move mcp,grant:"",policy:""}
+    let reply=remote_read(site,dir,uid)?
+    std.sys.Stdio.write_out(reply)?
+    0
+}
+
+priv fn agent_write(dir:str,name:str,data:str) -> bool needs {std.os.Libc} fails {std.os.Errno} {
+    let temp="$dir/$name.tmp"
+    std.os.unlink_quiet(temp)
+    let fd=std.os.open(temp,std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC,0o640)?
+    defer std.os.unlink_quiet(temp)
+    defer std.os.close(move fd)?
+    std.os.fchmod(fd.borrow().raw_fd(),0o640)?
+    if std.sys.stat_mode(fd.fstat()?)!=0o100640 {return false}
+    std.os.write_all(fd,std.bytes.of_str(data))?
+    std.os.sync(fd)?
+    std.os.rename(temp,"$dir/$name")?
+    std.os.sync_dir(dir)?
+    true
+}
+
+fn agent_access(action:str,label:str) -> u8 needs {std.os.Libc,std.sys.Fs,std.sys.Env,std.sys.Clock} fails {std.os.Errno} {
+    if !remote_name(label,false) || label=="welcome" {return 2}
+    let dir="/var/lib/protonsync-remote/$label/access"
+    let uid=std.os.current_euid() ?? return 2
+    let fd=std.os.open(dir,std.os.O_RDONLY | std.os.o_directory() | std.os.o_nofollow() | std.os.O_CLOEXEC,0)?
+    defer std.os.close(move fd)?
+    let st=fd.fstat()?
+    if uid==0 || std.sys.stat_uid(st)!=uid || std.sys.stat_mode(st)!=0o042750 {return 2}
+    std.os.flock(fd,.ExclusiveNonBlocking)?
+    if action=="revoke" {
+        std.os.unlink("$dir/current")?
+        std.os.sync_dir(dir)?
+        std.os.unlink_quiet("$dir/worker.json")
+        return 0
+    }
+    let home=std.sys.Env.var("HOME") ?? return 2
+    let base="$home/.local/share/protonsync-auth"
+    let raw=std.sys.Fs.read_text("$base/worker.json") ?? return 2
+    let scope=parse_scope(raw)
+    if !scope.ok || scope.uid!=uid.to_u64() || scope.sl_token!="" {return 2}
+    let profile=std.json.Doc.parse(std.sys.Fs.read_text("$base/policy.json") ?? return 2) ?? return 2
+    if profile.is_empty() {return 2}
+    let address=string_field(profile.root(),"address")
+    let hash=remote_hash(std.text.ascii_lower_str(address))
+    if !valid_address(address) || (label.starts_with("family-") && label!="family-${hash[0..16]}") ||
+        !std.crypto.ct_eq(string_field(profile.root(),"token"),scope.token) {return 2}
+    let tty=std.os.open("/dev/tty",std.os.O_RDWR | std.os.O_CLOEXEC,0)?
+    defer std.os.close(move tty)?
+    let text="Replace the current agent for $address ($label) for 90 days?\nServices: mail ${std.json.encode(scope.services)}\nFolders: ${std.json.encode(scope.folders)}\nGrants: ${std.json.encode(scope.grants)}\nSenders: ${std.json.encode(scope.senders)}\nEvent deletion flag: ${scope.event_delete}\nUse only the reference displayed in your own trusted browser. Never use one sent by someone else. Enter to cancel.\nReference: "
+    std.os.write_all(tty,std.bytes.of_str(text))?
+    let input=std.bytes.Bytes.new()
+    if input.read_from_fd_upto(tty,90)?==0 {return 2}
+    let line=input.to_str() ?? return 2
+    let code=line.trim()
+    if !line.ends_with("\n") || !remote_valid_token("vm1_$code") {return 2}
+    let now=std.time.wall_ns()/1000000000
+    if now<=0 || !agent_write(dir,"worker.json",raw)? || !agent_write(dir,"current","v1|${now+7776000}|${remote_hash(raw)}|$code\n")? {return 2}
+    std.os.write_all(tty,std.bytes.of_str("Approved. Return to the browser. Revoke with protonsync-agent revoke $label.\n"))?
+    0
+}
+
+test "remote bearer is bound to one account, domain, policy and expiry" {
+    let site=RemoteSite {label:"alex",auth:"auth.example.org",mcp:"mcp.example.org",policy:"scope",grant:""}
+    let token="vm1_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let code=remote_reference(site,token)
+    site.grant="v1|1200|scope|$code"
+    assert remote_authorized(site,token,1000)
+    assert !remote_authorized(site,token,1200)
+    assert !remote_authorized(site,"vm1_$code",1000)
+    site.label="kim"
+    assert !remote_authorized(site,token,1000)
+    site.label="alex"
+    site.auth="lookalike.example.org"
+    assert !remote_authorized(site,token,1000)
+    site.auth="auth.example.org"
+    site.policy="expanded"
+    assert !remote_authorized(site,token,1000)
+}
+
+test "remote parsing refuses ambiguous framing and duplicated credentials" {
+    let base="POST /mcp/alex HTTP/1.1\r\nHost: mcp.example.org\r\nContent-Length: 10"
+    assert remote_headers(base).is_some()
+    for header in ["Transfer-Encoding: chunked","Content-Length: 10","Content-Encoding: gzip","Host: auth.example.org","Authorization: a\r\nauthorization: b"] {
+        assert remote_headers("$base\r\n$header").is_none()
+    }
+    for label in ["../root","aa/../x",".","user%2Fnew","user:pass","one.two"] {
+        assert !remote_name(label,false)
+    }
+    assert remote_headers(base.replace("10","99999999")).is_none()
+}
+
+test "agent landing derives a fixed label without revealing membership" {
+    let site=RemoteSite {label:"welcome",auth:"auth.example.org",mcp:"mcp.example.org",policy:"",grant:""}
+    let req=RemoteRequest {verb:"POST",path:"/agents",host:"auth.example.org",origin:"https://auth.example.org",mime:"application/x-www-form-urlencoded"}
+    let hash=remote_hash("user+bot@example.invalid")
+    assert remote_landing(site,req,"address=User%2Bbot%40example.invalid").contains("Location: /agents/family-${hash[0..16]}\r\n")
+    req.origin="https://other.example.org"
+    assert remote_landing(site,req,"address=user%40example.org").contains("403 Forbidden")
+}

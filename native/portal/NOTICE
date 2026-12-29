@@ -1,0 +1,7 @@
+The ProtonSync web enrollment client and Grok helper use GPL-3.0-only.
+The browser client uses @protontech/crypto from Proton AG under GPL-3.0 and its
+dependencies. See native/portal/LICENSE (licenses/Portal-GPL-3 in the Linux suite)
+and the native/portal directory in the suite-source archive for the source,
+integrity hashes and build instructions. Upstream source is available
+at https://github.com/ProtonMail/WebPackages and in the locked npm
+tarballs. The web client is independent of Proton AG.
