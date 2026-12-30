@@ -334,7 +334,7 @@ An interruption after redemption may require revoking the grant and
 repeating pairing. Only exercise this flow on a trusted test setup.
 
 On a full snapshot the native owner reads the contact index. It can
-reuse rendered vCards for up to five minutes when the indexed revision
+reuse rendered vCards for up to 30 minutes when the indexed revision
 or complete source response matches. Hits do not extend that expiry.
 Only the separate five-second confirmation above can skip the index.
 The next successful snapshot replaces the set. Rebinding the account clears it. Data can remain allocated
@@ -517,7 +517,7 @@ Old, foreign or invalid tokens require an initial sync.
 The configured loopback and enrolled socket-activated gateways each have
 four HTTP workers and allow up to three independent collection scans.
 A family service stays up during requests and active scans. Client traffic
-and background progress reset its two-minute idle timer. Failed retries
+and background progress reset its 15-minute idle timer after enrollment. Failed retries
 without progress do not keep an unused service running indefinitely. The standalone server also enforces the lower
 limit when `max_parallel` is below three. An overlapping scan for the same
 account and collection or reaching the scan limit returns 503 with `Retry-After`.
@@ -561,6 +561,15 @@ must include RRule. Range overrides, unsupported BY filters and RDATE
 remain unavailable.
 
 PROPFIND supports named properties, `propname`, `allprop` and `include`.
+The home and depth-zero collection views use the last complete in-memory
+checkpoint for sync-token, getctag and collection ETag after checking the
+device grant, configuration and collection identity. The normal window is
+60 seconds. During contention or home discovery a committed token can
+be shown for up to 15 minutes. Home discovery queues a refresh after 60
+seconds. Polling never extends the age of a checkpoint. Calendar reads
+within 60 seconds can reuse event bodies after a live owner identity and
+generation check and a journal check. Owner writes and restarts change the
+generation. External edits may take another poll to appear.
 Unscanned collections report unavailable change tokens in a 503 property
 status. REPORT supports address book and VEVENT property and parameter
 filters, text and absence tests, CardDAV `anyof` and `allof`, partial field
@@ -583,3 +592,25 @@ Run `tests/build_native.sh` and `tests/check_auth.sh` from the repository
 root. The mock-linked owner and the native gateway exchange encrypted
 synthetic data in the detached occurrence regression. No live account
 or production service is required.
+
+
+## Offline phone regression tests
+
+The Linux integration job runs `TestFamilyPhoneSync` with the mock owner,
+an activated gateway and an HTTPS reverse proxy. It verifies individual
+DAV properties, downloads 2,978 synthetic phone-only contacts and two
+calendars (1 and 11 events), restarts DAV and checks for unexpected deltas.
+The gateway tests separately block inventory during discovery.
+
+To also run Apple's URLSession, XML and Contacts parsers, use a Mac with
+Xcode and an installed iOS Simulator runtime. From the repository root run
+
+```sh
+PROTONSYNC_AUTH_MOCK_BIN="$PWD/proton/build/protonsync-auth-mock" \
+PROTONSYNC_DAV_BLOOD_BIN="$PWD/dav-blood/davpilot" tests/ios/check.sh
+```
+
+Pass a simulator device type ID and runtime ID as arguments to override
+iPhone 17 and iOS 27.2. This creates and removes its own simulator. It uses
+only synthetic data and a pinned loopback certificate. It does not exercise
+Settings enrollment, the system sync daemon, production routing or Proton.

@@ -165,6 +165,7 @@ fn selected_request(mut a: Account,op:str,args:std.json.DocNode,worker:bool) -> 
     let policy = Access { mail: a.mail, content: a.content, organize: a.organize, calendar: !worker && !a.calendar.is_empty(), contacts: !worker && a.contact_access,
         bound: !a.failed && !a.users.is_empty() && !a.addresses.is_empty() }
     if args.is_object() && policy.bound {
+        if calendar_change_request(op,args) {a.calendar_version+=1}
         if op == "write_event" && policy.calendar && !worker { return calwrite(mut a,args) }
         if op=="calendar_invitation" {return calendar_invitation(mut a,args)}
         if op=="bound_calendar" && provider_string(args,"action")=="calendar_invitation" {

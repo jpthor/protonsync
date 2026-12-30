@@ -127,7 +127,7 @@ priv fn multistatus_row(item: Item, props: Selection, req: Request) -> Option<st
     let unavailable = ""
     for key in selected {
         if item.token=="" && (item.kind=="calendar" || item.kind=="contacts") &&
-            (key=="D:sync-token" || key=="CS:getctag" || key=="D:getetag" || key=="D:getcontentlength" || key=="D:getlastmodified") {
+            (key=="D:sync-token" || key=="CS:getctag" || key=="D:getetag") {
             unavailable.push(property_name(key))
             continue
         }

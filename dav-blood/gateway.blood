@@ -2,7 +2,7 @@ namespace davpilot
 
 // Read only the requested collection. Nothing from a DAV path, XML body
 // or query string becomes an owner operation, endpoint or set of fields.
-priv fn pinned(conn: Connection, cfg: Config, card: bool) -> bool needs { std.os.Libc } {
+priv fn pinned(conn: Connection, cfg: Config, card: bool,mut generation:str) -> bool needs { std.os.Libc } {
     let raw = if card {
         call(conn, "check_contact_account", "{\"address\":${std.json.encode(cfg.address)}}")
     } else { call(conn, "list_calendars", r#"{"supports_pins":true}"#) }
@@ -13,6 +13,7 @@ priv fn pinned(conn: Connection, cfg: Config, card: bool) -> bool needs { std.os
         return match_field.as_bool() ?? false
     }
     let .Some(ids) = doc.root().get("identities") else { return false }
+    generation=field(doc.root(),"dav_generation")
     field(ids, cfg.selected) == cfg.calendar_identity
 }
 
@@ -218,7 +219,13 @@ priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store
     }
     // Fixed stage names keep provider data and event handles out of health.
     if !card {health.error="calendar_identity"}
-    if !pinned(conn, cfg, card) { return false }
+    let generation=""
+    if !pinned(conn,cfg,card,mut generation) {return false}
+    if !card && pin(generation) && generation==validation.sent {
+        validation.hit=true
+        health.error=""
+        return true
+    }
     if !card {health.error="calendar_list"}
     let handles: Vec<str> = []
     let key = if card { "contact_id" } else { "event_id" }
@@ -256,7 +263,9 @@ priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store
         if size > 1048576 || !collect_item(mut snapshot,item) {return false}
     }
     if !card {health.error="calendar_recheck"}
-    if !pinned(conn, cfg, card) {return false}
+    let final_generation=""
+    if !pinned(conn,cfg,card,mut final_generation) || generation!=final_generation {return false}
+    if !card && pin(generation) {validation.issued=move generation}
     health.error=""
     true
 }
@@ -432,6 +441,11 @@ fn gateway_request(mut pending:Pending,mut index: Store, request: Request, body:
         for h in index.health {if h.name==index.tracked {known=true}}
         if !known {index.health.push(CollectionHealth {name:index.tracked.clone()})}
         let parent=if card {"/protonsync/contacts/"} else {"/protonsync/$alias/"}
+        if req.method=="PROPFIND" && req.depth=="0" {
+            if discovery_tokens(mut index,mut snapshot,req,raw,now) {
+                return dispatch(mut snapshot,req,body)
+            }
+        }
         if !writing {
             if cached_collection(index,index.tracked) is .Some(cache) && !cache.complete && !cache.rebuilding {
                 restore_cache(mut snapshot,cache,parent)
@@ -449,8 +463,7 @@ fn gateway_request(mut pending:Pending,mut index: Store, request: Request, body:
         }
         return unavailable
     } else {
-        // Discovery must not assert a stale sync token for an unscanned collection.
-        for item in mut snapshot.items { item.token = "" }
+        let _=discovery_tokens(mut index,mut snapshot,req,raw,now)
     }
     dispatch(mut snapshot, req, body)
 }
@@ -519,6 +532,10 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
             validation.sent=work.prior.lease.clone()
         }
     }
+    if !card && !writing && (req.method=="REPORT" || req.method=="PROPFIND" || req.method=="GET" || req.method=="HEAD") {
+        if work.prior_cache is .Some(cache) && current_snapshot(cache,digest(raw),started) &&
+            pin(cache.generation) {validation.sent=cache.generation.clone()}
+    }
     if report_matches(work.prior,query,started) {validation.sent=work.prior.lease.clone()}
     if work.prior_cache is .Some(prior) && !prior.complete {validation.cursor=prior.cursor}
     work.health.error=""
@@ -539,6 +556,14 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     // configuration during a multi-call inventory.
     let current = private_config(work.dir) ?? return unavailable
     if current != raw { return error_reply("403 Forbidden") }
+    if validation.hit && !card {
+        let .Some(cache)=work.prior_cache else {return unavailable}
+        let ledger=private_file(work.dir,"sync-$key.json",CHECKPOINT_BYTES) ?? return unavailable
+        if ledger=="" || digest(ledger)!=cache.checkpoint ||
+            !current_snapshot(cache,digest(raw),std.perf.now_ns()) {return unavailable}
+        restore_cache(mut snapshot,cache,parent)
+        return dispatch(mut snapshot,req,body)
+    }
     if validation.hit {
         // The owner could have blocked while the checkpoint was changed
         // or the lease elapsed. No cached response can cover either event.
@@ -638,7 +663,14 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     }
     let reply=dispatch(mut snapshot,req,body)
     work.snapshot=snapshot.clone()
-    work.published=.Some(cache_from_snapshot_cursor(snapshot,parent,work.health.name,validation.complete,validation.cursor))
+    let published=cache_from_snapshot_cursor(snapshot,parent,work.health.name,validation.complete,validation.cursor)
+    if validation.complete {
+        published.config=digest(raw)
+        published.checkpoint=digest(persisted)
+        published.verified=std.perf.now_ns()
+        if !card {published.generation=validation.issued.clone()}
+    }
+    work.published=.Some(move published)
     if card && validation.complete && validation.issued!="" && reply.starts_with("HTTP/1.1 207 ") {
         work.next=ReportCache {config:digest(raw),lease:move validation.issued,
             checkpoint:digest(persisted),until:started+5000000000}

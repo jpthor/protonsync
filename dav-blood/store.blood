@@ -33,6 +33,8 @@ struct CollectionCache {
     name:str="",
     complete:bool=false,
     rebuilding:bool=false,
+    config:str="",checkpoint:str="",generation:str="",verified:u64=0,
+    refresh:bool=false,
     epoch:u64=0,
     items:Vec<Item>=[],
     journal:Vec<Change>=[],

@@ -231,7 +231,21 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
         else if (contains(route,len,"/members/all")) file="members";
         else if (contains(route,len,"/invitations")) file="calendar_invitations";
         else if (contains(route,len,"/bootstrap")) file = "bootstrap";
+        else if (contains(route,len,"/calendar/v1/phone1/events?")) file="phone1_events";
+        else if (contains(route,len,"/calendar/v1/phone2/events?")) file="phone2_events";
         else if (contains(route,len,"/events?")) file = "events";
+        else if (contains(route,len,"/events/phone_event_")) {
+            static _Thread_local char event_name[40];
+            char url[128], extra;
+            unsigned calendar, event;
+            if(len>=sizeof url) return 0;
+            memcpy(url,route,len);
+            url[len]=0;
+            if(sscanf(url,"/calendar/v1/phone%u/events/phone_event_%u%c",&calendar,&event,&extra)!=2 ||
+               calendar<1 || calendar>2 || event>11) return 0;
+            snprintf(event_name,sizeof event_name,"phone%u_event_%u",calendar,event);
+            file=event_name;
+        }
         else if (EQ(route,len,"/calendar/v1/fixture-calendar/events/detached-one")) file = "detached_one";
         else if (contains(route,len,"/events/")) {
             file="event";

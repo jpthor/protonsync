@@ -1,0 +1,72 @@
+namespace davpilot
+
+// Fixed window from publication. Reading the collection never renews it.
+priv const SNAPSHOT_NS:u64=60000000000
+
+fn verified_snapshot(cache:CollectionCache,config:str,now:u64) -> bool {
+    cache.complete && !cache.rebuilding && cache.verified>0 && cache.verified<=now &&
+        cache.config==config && cache.checkpoint!=""
+}
+
+fn current_snapshot(cache:CollectionCache,config:str,now:u64) -> bool {
+    verified_snapshot(cache,config,now) && now-cache.verified<SNAPSHOT_NS
+}
+
+// Called after authentication and grant filtering. Copy only the committed
+// token onto an already-mounted collection, never children or old labels.
+// Home discovery can't block on every collection. Queue one refresh on
+// demand when an older token is shown. Never poll inactive accounts.
+fn discovery_tokens(mut index:Store,mut snapshot:Store,req:Request,raw:str,now:u64) -> bool {
+    let config=digest(raw)
+    let fresh=false
+    for item in mut snapshot.items {
+        item.token=""
+        if req.method!="PROPFIND" || !permitted(req.access,item.href) ||
+            (item.kind!="calendar" && item.kind!="contacts") {continue}
+        let home=req.depth=="1" && req.path==item.parent
+        if !home && req.path!=item.href {continue}
+        let name=if item.kind=="contacts" {"contacts".clone()} else {calendar_path_alias(item.href)}
+        for cache in mut index.caches {
+            if cache.name!=name {continue}
+            let current=current_snapshot(cache,config,now)
+            if home && !current && cache.complete {cache.refresh=true}
+            if !verified_snapshot(cache,config,now) || now-cache.verified>=900000000000 {continue}
+            item.token=matching_token(cache,item)
+            if !home && item.token!="" {fresh=current}
+        }
+    }
+    fresh
+}
+
+priv fn matching_token(cache:CollectionCache,item:Item) -> str {
+    for saved in cache.items {
+        if saved.href==item.href && saved.kind==item.kind && saved.identity==item.identity {
+            return saved.token.clone()
+        }
+    }
+    ""
+}
+
+test "discovery never fabricates, crosses grants or renews a committed token" {
+    let index=empty_store(7)
+    let snapshot=empty_store(8)
+    index.caches.push(CollectionCache {name:"contacts",items:index.items.clone(),
+        config:digest("cfg"),complete:true,verified:1,checkpoint:"ledger"})
+    let req=Request {method:"PROPFIND",access:"all",depth:"1",path:"/protonsync/"}
+    let _=discovery_tokens(mut index,mut snapshot,req,"cfg",2)
+    assert snapshot.items[2].token==sync_token(7,"contacts",1)
+    assert snapshot.items[3].token==""
+    req.access="calendar"
+    let _=discovery_tokens(mut index,mut snapshot,req,"cfg",2)
+    assert snapshot.items[2].token==""
+    req.access="all"
+    let _=discovery_tokens(mut index,mut snapshot,req,"cfg",SNAPSHOT_NS+1)
+    assert snapshot.items[2].token!="" && index.caches[0].refresh
+    let _=discovery_tokens(mut index,mut snapshot,req,"cfg",900000000001)
+    assert snapshot.items[2].token==""
+    let _=discovery_tokens(mut index,mut snapshot,req,"other",2)
+    assert snapshot.items[2].token==""
+    index.caches[0].complete=false
+    let _=discovery_tokens(mut index,mut snapshot,req,"cfg",2)
+    assert snapshot.items[2].token==""
+}

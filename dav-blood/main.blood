@@ -227,7 +227,7 @@ struct ServerState {
     idle_until:u64=0,serving:u64=0,
 }
 
-priv const IDLE_NS:u64=120000000000
+priv const IDLE_NS:u64=900000000000
 
 // One idle deadline for the entire activated service. Only client traffic
 // and advancing background scans renew it, never a failed retry loop.
@@ -303,7 +303,8 @@ fn begin_scan(mut s:ServerState,req:Request,body:str) -> (str,Pending) needs {st
             }
             if busy {
                 let snapshot=job.snapshot.clone()
-                for item in mut snapshot.items {item.token=""}
+                // gateway_request already replaced synthetic tokens with
+                // the scoped, committed validators for depth-zero discovery.
                 return (dispatch(mut snapshot,job.req,body),Pending {})
             }
         }
@@ -324,7 +325,7 @@ fn begin_scan(mut s:ServerState,req:Request,body:str) -> (str,Pending) needs {st
 }
 
 fn collection_complete(store:Store,name:str) -> bool {
-    if cached_collection(store,name) is .Some(cache) {return cache.complete}
+    for cache in store.caches {if cache.name==name {return cache.complete && !cache.refresh}}
     false
 }
 

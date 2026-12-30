@@ -43,6 +43,18 @@ fn calendar_slot(a:Account,op:str,args:std.json.DocNode) -> Option<u64> {
     .None
 }
 
+// A cached DAV inventory is scoped to one owner lifetime. Retire the
+// generation before any potential mutation, including ambiguous outcomes.
+fn calendar_change_request(op:str,args:std.json.DocNode) -> bool {
+    if op=="bound_calendar" {
+        let action=provider_string(args,"action")
+        return action!="calendar" && action!="read_event"
+    }
+    op=="write_event" || op=="create_event" || op=="update_event" || op=="save_event" ||
+        op=="delete_event" || op=="rsvp_event" || op=="calendar_invitation" || caladmin_op(op) ||
+        (op=="delete_resource" && provider_string(args,"service")=="calendar")
+}
+
 fn configured_calendars(a:Account,rows:std.json.DocNode,account:str) -> str {
     let found=Set.new<str>()
     let it=rows.elems()
@@ -55,5 +67,6 @@ fn configured_calendars(a:Account,rows:std.json.DocNode,account:str) -> str {
     for i in 0..a.calendar_ids.len() {
         pairs.push("${quoted(a.calendar_names[i])}:\"${calendar_pin(a,a.calendar_ids[i])}\"")
     }
-    "{\"calendars\":${std.json.encode(a.calendar_names)},\"selected_only\":true,\"connected\":true,\"account_identity\":\"$account\",\"identities\":{${std.text.join(pairs,",")}}}"
+    let generation=fixture_digest("dav-calendar:${a.seed}:${a.calendar_version}")
+    "{\"dav_generation\":\"$generation\",\"calendars\":${std.json.encode(a.calendar_names)},\"selected_only\":true,\"connected\":true,\"account_identity\":\"$account\",\"identities\":{${std.text.join(pairs,",")}}}"
 }

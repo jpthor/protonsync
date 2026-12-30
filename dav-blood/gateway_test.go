@@ -63,6 +63,8 @@ func TestPinnedGateway(t *testing.T) {
 	save()
 	server, err := net.Listen("unix", path)
 	must(err)
+	var calVersion, eventReads atomic.Int64
+	var revoked atomic.Bool
 	var deleted, conflict, bulk, block, throttle atomic.Bool
 	entered, release := make(chan struct{}), make(chan struct{})
 	bulkEntered, bulkRelease := make(chan struct{}), make(chan struct{})
@@ -138,6 +140,10 @@ func TestPinnedGateway(t *testing.T) {
 					}
 				case "list_calendars":
 					resp["identities"] = row{"default": base, alias: other}
+					resp["dav_generation"] = digest(fmt.Sprint(calVersion.Load()))
+					if revoked.Load() {
+						resp["identities"] = row{"default": base}
+					}
 				case "bound_calendar":
 					if a["identity"] != other {
 						t.Error("unapproved calendar identity")
@@ -162,6 +168,7 @@ func TestPinnedGateway(t *testing.T) {
 						resp["items"] = []row{{"event_id": "e"}}
 						resp["more"] = false
 					case "read_event":
+						eventReads.Add(1)
 						resp["path"] = "e"
 						resp["content"] = event
 						resp["etag"] = digest(event)
@@ -269,6 +276,25 @@ func TestPinnedGateway(t *testing.T) {
 	}
 	sync := func(collection, token string, want int) string {
 		return call("REPORT", "/protonsync/"+collection+"/", `<sync-collection xmlns="DAV:"><sync-token>`+token+`</sync-token><sync-level>1</sync-level><prop><getetag/></prop></sync-collection>`, want)
+	}
+	// A warm calendar still validates membership and the owner generation.
+	reads := eventReads.Load()
+	if !strings.Contains(sync(alias, "", 207), ".ics") || eventReads.Load() != reads {
+		t.Fatal("warm calendar reread events or lost a member")
+	}
+	calVersion.Add(1)
+	sync(alias, "", 207)
+	if eventReads.Load() != reads+1 {
+		t.Fatal("calendar survived an owner mutation")
+	}
+	revoked.Store(true)
+	if body := sync(alias, "", 503); strings.Contains(body, ".ics") {
+		t.Fatal("served revoked events")
+	}
+	revoked.Store(false)
+	sync(alias, "", 207)
+	if eventReads.Load() != reads+2 {
+		t.Fatal("reused a calendar after failed validation")
 	}
 	// Reuse is conditional on the owner confirming the exact request. Check
 	// owner round trips directly so a stale local reply cannot pass on timing.
@@ -420,6 +446,7 @@ func TestPinnedGateway(t *testing.T) {
 	grant["calendar_identities"] = []string{other}
 	config["devices"] = []row{grant}
 	save()
+	calVersion.Add(1)
 	block.Store(true)
 	slow, err := http.NewRequest("GET", origin+"/protonsync/calendar-2/"+digest("sample")+".ics", nil)
 	must(err)
@@ -594,8 +621,8 @@ func TestPinnedGateway(t *testing.T) {
 	metadata, e := io.ReadAll(response.Body)
 	response.Body.Close()
 	must(e)
-	if response.StatusCode != 207 || !strings.Contains(string(metadata), "Proton Contacts") || !strings.Contains(string(metadata), "503 Service Unavailable") || strings.Contains(string(metadata), "https://protonsync.invalid/sync/") || calls.Load() != during {
-		t.Fatal("cold discovery must return only static collection data")
+	if response.StatusCode != 207 || !strings.Contains(string(metadata), "Proton Contacts") || strings.Contains(string(metadata), "503 Service Unavailable") || !strings.Contains(string(metadata), "https://protonsync.invalid/sync/") || calls.Load() != during {
+		t.Fatal("busy discovery must reuse the last verified contact token")
 	}
 	close(bulkRelease)
 	full := <-bulkResult
@@ -2222,12 +2249,31 @@ func TestActivatedFamilyDAV(t *testing.T) {
 			must(e)
 			q.Header.Set("Authorization", auth)
 			q.Header.Set("Depth", "0")
+			if path == "/protonsync/" && probe.method == "PROPFIND" {
+				q.Header.Set("Depth", "1")
+			}
 			start := time.Now()
 			res, e := fast.Do(q)
 			if e != nil {
 				t.Fatal("discovery blocked behind contacts", path, e)
 			}
+			xml, err := io.ReadAll(res.Body)
 			res.Body.Close()
+			must(err)
+			if probe.method == "PROPFIND" {
+				want := 1
+				if path == "/protonsync/" {
+					want = 2
+				}
+				if bytes.Contains(xml, []byte("503 Service Unavailable")) {
+					t.Fatal("warm discovery returned an unavailable property")
+				}
+				for _, prop := range []string{"<D:sync-token>", "<D:getetag>", "<CS:getctag>"} {
+					if bytes.Count(xml, []byte(prop)) != want {
+						t.Fatal("wrong warm token count", path, prop, string(xml))
+					}
+				}
+			}
 			if res.StatusCode != probe.status {
 				t.Fatal("discovery status", path, res.StatusCode)
 			}

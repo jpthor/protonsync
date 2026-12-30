@@ -275,7 +275,7 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
     }
     // A fresh index is mandatory. Repeated reads cannot extend the lifetime
     // of an unchanged card, or turn a revision match into a REPORT lease.
-    let expires=if a.contact_cache.bodies_until>now {a.contact_cache.bodies_until} else {now+300000000000}
+    let expires=if a.contact_cache.bodies_until>now {a.contact_cache.bodies_until} else {now+1800000000000}
     let next=ContactCache {until:now+5000000000,bodies_until:expires}
     let size=0u64
     let reused=false

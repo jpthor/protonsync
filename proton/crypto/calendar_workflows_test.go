@@ -17,6 +17,10 @@ func TestCalendarWorkflows(t *testing.T) {
 	if list == nil {
 		t.Fatal("calendar list")
 	}
+	version, _ := list["dav_generation"].(string)
+	if len(version) != 64 || call("list_calendars", record{"supports_pins": true})["dav_generation"] != version {
+		t.Fatal("missing or unstable owner generation")
+	}
 	pins := list["identities"].(map[string]any)
 	if len(pins) != 2 || pins["default"] == pins["calendar-1"] {
 		t.Fatal("calendar isolation")
@@ -42,6 +46,9 @@ func TestCalendarWorkflows(t *testing.T) {
 	reply := record{"event_id": handle, "attendee": sender, "snapshot": get["snapshot"], "response": "accepted"}
 	if r := call("rsvp_event", reply); r["verified"] != true || r["verification_scope"] != "attendee_calendar" || r["organizer_delivery_verified"] != false {
 		t.Fatal("idempotent RSVP", r)
+	}
+	if call("list_calendars", record{"supports_pins": true})["dav_generation"] == version {
+		t.Fatal("RSVP did not retire the DAV generation")
 	}
 	member["Status"] = 2
 	write("event.json", record{"Code": 1000, "Event": event})

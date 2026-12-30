@@ -37,6 +37,13 @@ fn publish_scan_cache(mut index:Store,work:ScanWork) {
     if work.submitted {
         index.caches.retain(|cache| cache.name!=work.health.name)
     } else if work.published is .Some(cache) {publish_cache(mut index,cache)}
+    else if work.health.phase=="retrying" {
+        // Keep history for reconciliation. A failed scan withdraws the
+        // validators and any permission to reuse event data.
+        for cache in mut index.caches {
+            if cache.name==work.health.name {cache.verified=0;cache.refresh=false}
+        }
+    }
 }
 
 // Publication and releasing the collection reservation share the same mutex.

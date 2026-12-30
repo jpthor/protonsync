@@ -65,6 +65,7 @@ struct Account {
     bootstrap_calendar: str = "",
     contact_cache: ContactCache = ContactCache {},
     scan_budget: u64 = 10000000000,
+    calendar_version:u64=0,
     scan_gap:u64=250000000,
     scan_next:u64=0,
     scan_listener:i32=-1,
@@ -212,6 +213,7 @@ fn bind_identity(mut a: Account, user: HttpReply) -> bool needs { ProtonCurl } {
             a.addresses = items.encode()
             a.bootstrap = ""
             a.bootstrap_calendar = ""
+            a.calendar_version+=1
             a.contact_cache = ContactCache {}
             return true
         }
