@@ -12,8 +12,14 @@ export const JOIN_MESSAGES = {
     expired: 'This sign-in timed out. Confirm the invited address to start again.',
     proof: 'Sign-in did not finish. Check the password and try again.',
     verify: 'Sign-in could not continue. Confirm the invited address to start again.',
-    password: 'Incorrect Proton password — double-check you\'re using your Proton account login password and try again.'
+    password: 'Incorrect Proton password — double-check you\'re using your Proton account login password and try again.',
+    publish: 'Could not finish connecting this account. Try Approve again. If it keeps failing, contact the server operator.'
 };
+
+export function noticeForApprove(response) {
+    if (!response || response.step !== 'approve' || !response.retry) return null;
+    return JOIN_MESSAGES.publish;
+}
 
 export function joinCode(value) {
     const n = Number(value);
@@ -161,6 +167,8 @@ export function createJoinSession(initial = {}) {
                 nonce = liveNonce(response.nonce);
                 return {screen: 'sign'};
             }
+            const approveNotice = noticeForApprove(response);
+            if (approveNotice) return {screen: 'choices', notice: approveNotice};
             return {screen: response && response.step};
         }
     };

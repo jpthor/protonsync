@@ -5,7 +5,7 @@ import { Api } from '@protontech/crypto/proxy/endpoint/api.ts';
 import { getSrp, computeKeyPassword } from '@protontech/crypto/srp';
 import { createHumanVerify } from './human-verify.js';
 import {
-    JOIN_MESSAGES, dropStore, liveNonce, loadJoinState, noticeForBegin, noticeForRetry, persistPayload, requestBody, writeStore
+    JOIN_MESSAGES, dropStore, liveNonce, loadJoinState, noticeForApprove, noticeForBegin, noticeForRetry, persistPayload, requestBody, writeStore
 } from './join-flow.js';
 
 const el = id => document.getElementById(id);
@@ -299,6 +299,11 @@ async function advance(r) {
             if (r.retry) notice(friendly.unlock);
             break;
         case 'approve':
+            if (r.retry) {
+                show('choices', setupLink?'2 / 3 · Permissions':'Permissions');
+                notice(noticeForApprove(r) || JOIN_MESSAGES.publish);
+                break;
+            }
             canSend=r.send===true;
             el('send').parentElement.hidden=!canSend;
             el('verified').textContent=r.address;

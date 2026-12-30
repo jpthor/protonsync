@@ -116,8 +116,97 @@ priv fn join_write(path:str,data:str,group:bool) -> bool needs {std.os.Libc} fai
     true
 }
 
+fn join_publish_error() -> str {r#"{"step":"approve","retry":true,"reason":"publish"}"#}
+
+fn join_publish_fail(reason:str) -> str needs {std.sys.Stdio} {
+    std.sys.Stdio.eprintln("web-join publish failure reason=$reason")
+    join_publish_error()
+}
+
+priv fn join_list_names(path:str) -> Option<Vec<str>> needs {std.os.Libc} {
+    let dir=std.os.DirFd.open_dir_nofollow(path) ?? return .None
+    defer dir.close_quiet()
+    let items=dir.list_dir() ?? return .None
+    let names:Vec<str>=[]
+    for entry in items {
+        if entry.name=="." || entry.name==".." {continue}
+        names.push(entry.name.clone())
+    }
+    .Some(move names)
+}
+
+priv fn join_drop_stage(path:str) needs {std.os.Libc} {
+    if path=="" || !(std.os.exists(path) ?? false) {return}
+    let .Some(names)=join_list_names(path) else {return}
+    for name in names {std.os.unlink_quiet("$path/$name")}
+    std.os.rmdir(path) ?? {}
+}
+
+priv fn join_sweep_orphans(home:str) needs {std.os.Libc} {
+    let parent=std.path.normalize("$home/..")
+    let .Some(names)=join_list_names(parent) else {return}
+    for name in names {
+        if name.starts_with(".join.blood-tmp-") {join_drop_stage("$parent/$name")}
+    }
+}
+
+priv fn join_enrollment_name(name:str) -> bool {
+    name=="policy.json" || name=="worker.json" || name=="config.json" ||
+        name=="pending-agent" || name=="pending-worker" || name=="iphone-profile" ||
+        name=="calendar-labels.json" || name.starts_with("protonlite-session.")
+}
+
+priv fn join_leftover_name(name:str) -> bool {
+    name=="adapter.identity" || name=="protonlite.lock"
+}
+
+// "absent", "ready", "used" or "blocked". Ready means the directory is
+// missing, empty, or holds only leftover non-enrollment files.
+priv fn join_home_status(home:str) -> str needs {std.os.Libc,PrivateOwner} {
+    if !(std.os.exists(home) ?? true) {return "absent"}
+    let .Some(dir)=owner_directory(home) else {return "blocked"}
+    dir.close_quiet()
+    let .Some(names)=join_list_names(home) else {return "blocked"}
+    if names.is_empty() {return "ready"}
+    for name in names {
+        if join_enrollment_name(name) {return "used"}
+        if !join_leftover_name(name) {return "blocked"}
+        if name=="adapter.identity" && private_profile("$home/adapter.identity")=="" {return "blocked"}
+    }
+    "ready"
+}
+
+priv fn join_restore_home(home:str,identity:str,lock:str) needs {std.os.Libc} {
+    if !(std.os.exists(home) ?? false) {
+        if !(try {std.os.mkdir(home,0o700)?;true} catch {_=>false}) {return}
+    }
+    if identity!="" {let _=join_write("$home/adapter.identity",identity,false) ?? false}
+    if lock!="" {let _=join_write("$home/protonlite.lock",lock,false) ?? false}
+}
+
+// Replace a leftover auth directory without dropping adapter.identity.
+priv fn join_commit_home(stage:str,home:str) -> bool needs {std.os.Libc,PrivateOwner} {
+    let status=join_home_status(home)
+    if status=="absent" {return try {std.os.rename(stage,home)?;true} catch {_=>false}}
+    if status!="ready" {return false}
+    let identity=if (std.os.exists("$home/adapter.identity") ?? false) {private_profile("$home/adapter.identity")} else {""}
+    let lock=if (std.os.exists("$home/protonlite.lock") ?? false) {private_profile("$home/protonlite.lock")} else {""}
+    if (std.os.exists("$home/adapter.identity") ?? false) && identity=="" {return false}
+    if identity!="" && !(join_write("$stage/adapter.identity",identity,false) ?? false) {return false}
+    if lock!="" && !(join_write("$stage/protonlite.lock",lock,false) ?? false) {return false}
+    let .Some(names)=join_list_names(home) else {return false}
+    for name in names {std.os.unlink_quiet("$home/$name")}
+    if !(try {std.os.rmdir(home)?;true} catch {_=>false}) {
+        join_restore_home(home,identity,lock)
+        return false
+    }
+    if try {std.os.rename(stage,home)?;true} catch {_=>false} {return true}
+    join_restore_home(home,identity,lock)
+    false
+}
+
 fn join_approve(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
-    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Env,PrivateOwner,Vault,ProtonCurl} fails {std.os.Errno} {
+    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Env,std.sys.Stdio,PrivateOwner,Vault,ProtonCurl} fails {std.os.Errno} {
     if !owner_fields(req,["action","nonce","ticket","permissions","calendars","consent","receipt"]) || !provider_bool(req,"consent") {return ""}
     let g=join_grant(req,s.inventory) ?? return ""
     if g.email_setup {
@@ -133,8 +222,8 @@ fn join_approve(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
         }
         digest=s.commitment.clone()
     } else if req.get("receipt").is_some() {return ""}
-    let files=enrollment_files(join_profile(site,s,g),"",site.uid,owner_nonce()?) ?? return ""
-    let a=account_config(files.policy) ?? return ""
+    let files=enrollment_files(join_profile(site,s,g),"",site.uid,owner_nonce()?) ?? return join_publish_fail("profile")
+    let a=account_config(files.policy) ?? return join_publish_fail("profile")
     a.uid=s.a.uid.clone()
     a.username=s.a.username.clone()
     a.refresh=s.a.refresh.clone()
@@ -142,26 +231,41 @@ fn join_approve(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
     a.pass=s.a.pass.clone()
     a.users=s.a.users.clone()
     a.addresses=s.a.addresses.clone()
-    if !approved_inventory(a) {return ""}
+    if !approved_inventory(a) {return join_publish_fail("inventory")}
+    let access="${site.base}/access"
+    if std.os.exists("${site.home}/policy.json")? || std.os.exists("$access/current")? {return r#"{"step":"used"}"#}
+    join_sweep_orphans(site.home)
+    let home_status=join_home_status(site.home)
+    if home_status=="used" {return r#"{"step":"used"}"#}
+    if home_status=="blocked" {return join_publish_fail("blocked")}
     let expiry=now+7776000
     let out="{\"step\":\"done\",\"username\":${quoted(site.label)},\"dav\":\"https://${site.dav}\",\"mcp\":\"https://${site.mcp}/mcp/${site.label}\""
     let stage=std.os.temp_dir(std.path.normalize("${site.home}/.."),"join")?
-    let dir=owner_directory(stage) ?? return ""
+    let published=false
+    let granted=false
+    defer {
+        if !published {
+            join_drop_stage(stage)
+            if granted {
+                std.os.unlink_quiet("$access/worker.json")
+                std.os.unlink_quiet("$access/current")
+            }
+        }
+    }
+    let dir=owner_directory(stage) ?? return join_publish_fail("stage")
     defer dir.close_quiet()
     a.store=SessionStore {dir:dir.raw_fd(),fingerprint:site.fp.clone()}
-    let access="${site.base}/access"
-    if std.os.exists("${site.home}/policy.json")? || std.os.exists("$access/current")? {return ""}
-    if !publish_profile(stage,files) || !session_save(a,"enroll") {return ""}
+    if !publish_profile(stage,files) || !session_save(a,"enroll") {return join_publish_fail("session")}
     if g.iphone || g.android {
-        let (config,credentials)=join_dav(site,s,a,g,now.to_i64()) ?? return ""
-        if !join_write("$stage/config.json",config,false)? {return ""}
+        let (config,credentials)=join_dav(site,s,a,g,now.to_i64()) ?? return join_publish_fail("dav")
+        if !join_write("$stage/config.json",config,false)? {return join_publish_fail("dav")}
         if g.iphone {
             s.profile=owner_nonce()?
             // Render once so both copies have identical account UUIDs.
             let xml=iphone_xml(site,g.phone_calendar)
-            if xml=="" {return ""}
+            if xml=="" {return join_publish_fail("profile")}
             let grant="${fixture_digest(s.profile)}|${now+900}|$xml"
-            if !join_write("$stage/iphone-profile",grant,false)? {return ""}
+            if !join_write("$stage/iphone-profile",grant,false)? {return join_publish_fail("profile")}
             out.push(",\"iphone_profile\":true")
             if iphone_signing_ready() {out.push(",\"signed\":true")}
         }
@@ -172,17 +276,19 @@ fn join_approve(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
         let deadline=now+259200
         let pending="v1|$deadline|${join_link_hash(site,link)}|${fixture_digest(files.worker)}"
         if !join_write("$stage/pending-worker",files.worker,false)? ||
-           !join_write("$stage/pending-agent",pending,false)? {return ""}
+           !join_write("$stage/pending-agent",pending,false)? {return join_publish_fail("pending")}
         s.bot_link="https://${site.auth}/connect.txt#${site.label}.$link"
         out.push(",\"bot_link\":${quoted(s.bot_link)},\"claim_until\":$deadline")
     } else if g.agent {
         let grant="v1|$expiry|${fixture_digest(files.worker)}|$digest\n"
-        if !join_write("$access/worker.json",files.worker,true)? || !join_write("$access/current",grant,true)? {return ""}
+        if !join_write("$access/worker.json",files.worker,true)? || !join_write("$access/current",grant,true)? {return join_publish_fail("access")}
+        granted=true
         out.push(",\"paired\":true,\"expires\":$expiry")
     }
     std.os.sync_dir(access)?
     std.os.sync_dir(stage)?
-    std.os.rename(stage,site.home)?
+    if !join_commit_home(stage,site.home) {return join_publish_fail("commit")}
+    published=true
     s.email_setup=g.email_setup
     if g.email_setup {out.push(",\"email_setup\":true")}
     s.step="done"
