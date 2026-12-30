@@ -9,7 +9,7 @@ trap 'rm -rf "$d"' EXIT
 mkdir "$d/proton"
 cp -R proton/{authenticated,blood,crypto,vmdb,vmhttp,transport} "$d/proton/"
 mkdir "$d/dav-blood"
-cp dav-blood/{package.lock,calendar.blood,timezone.blood,vcard.blood} "$d/dav-blood/"
+cp dav-blood/{package.lock,calendar.blood,client_event.blood,timezone.blood,vcard.blood} "$d/dav-blood/"
 # Use the mock owner for session storage, enrollment and all other services.
 # Link its HTTP calls to a test-only copy of the actual transport.
 cd "$d/proton"
