@@ -10,7 +10,7 @@ activation are separate. Use the migration option for an existing systemd connec
 
 The browser bundle also requires Node.js 20+ and npm during build. No Node runtime is required on the deployed server.
 
-Use Blood 0.0.22, Go 1.25+ with cgo and the Clang AddressSanitizer runtime.
+Use Blood 0.0.27, Go 1.25+ with cgo and the Clang AddressSanitizer runtime.
 On Ubuntu 24.04 install `build-essential libssl-dev openssl sqlite3 clang-18 libclang-rt-18-dev`.
 Blood HTTP frames requests and responses over verified OpenSSL connections.
 The build does not need curl source archives or a source repository.

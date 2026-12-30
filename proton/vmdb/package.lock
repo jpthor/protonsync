@@ -4,11 +4,11 @@ Lock {
       name: "bsqlite"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.22"
-      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
-      hash: "blake3:d9664b3cf23238c2b819a8b9f39324137f4204a72578e28e9c3a67285454ae14"
+      ref: "refs/tags/v0.0.27"
+      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
+      hash: "blake3:2efa0aa280537bdc16c08d437444bd610e8262826a9e2dcc91fa6765959d2169"
       path: "pkg/bsqlite"
-      caps: [.Clock, .Fs, .Stdio]
+      caps: [.Clock, .Fs, .Random, .Stdio]
     }
   ]
 }

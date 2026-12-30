@@ -19,16 +19,19 @@ runs:
     - uses: actions/cache@v5
       with:
         path: ${{ inputs.runner-temp }}/blood-dist
-        key: blood-bin-v0.0.22-${{ inputs.arch }}-${{ inputs.sha }}
+        key: blood-bin-v0.0.27-${{ inputs.arch }}-${{ inputs.sha }}
     - uses: actions/cache@v5
       with:
+        # Fresh source archives and temporary package directories have unique workspace stores.
         path: |
-          ~/.cache/blood
-          ~/.local/state/blood
-        key: blood-cache-v0.0.22-${{ inputs.arch }}-${{ inputs.part }}-${{ github.sha }}
+          ~/.cache/blood/objs
+          ~/.cache/blood/v1/pkgs
+          ~/.cache/blood/k2-std
+          ~/.cache/blood/toolchain
+        key: blood-cache-v0.0.27-${{ inputs.arch }}-${{ inputs.part }}-${{ github.sha }}
         restore-keys: |
-          blood-cache-v0.0.22-${{ inputs.arch }}-${{ inputs.part }}-
-          blood-cache-v0.0.22-${{ inputs.arch }}-
+          blood-cache-v0.0.27-${{ inputs.arch }}-${{ inputs.part }}-
+          blood-cache-v0.0.27-${{ inputs.arch }}-
     - uses: actions/cache@v5
       if: inputs.part == 'clients' || inputs.part == 'issuer'
       with:
@@ -52,9 +55,9 @@ runs:
         fi
         if (( ${#missing[@]} )); then sudo apt-get install -y "${missing[@]}"; fi
         mkdir -p "${{ inputs.runner-temp }}/blood" "${{ inputs.runner-temp }}/blood-dist"
-        tarball="${{ inputs.runner-temp }}/blood-dist/blood-0.0.22-linux-${{ inputs.arch }}.tar.gz"
+        tarball="${{ inputs.runner-temp }}/blood-dist/blood-0.0.27-linux-${{ inputs.arch }}.tar.gz"
         if [[ ! -f $tarball ]]; then
-          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-${{ inputs.arch }}.tar.gz -o "$tarball"
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.27/blood-0.0.27-linux-${{ inputs.arch }}.tar.gz -o "$tarball"
         fi
         echo "${{ inputs.sha }}  $tarball" | sha256sum --check
         tar -xzf "$tarball" -C "${{ inputs.runner-temp }}/blood"

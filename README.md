@@ -1,6 +1,6 @@
 # ProtonSync
 
-[![Written in Blood 0.0.22](https://img.shields.io/badge/written%20in-Blood%200.0.22-dc1f3a?style=flat-square)](https://blood-lang.org)
+[![Written in Blood 0.0.27](https://img.shields.io/badge/written%20in-Blood%200.0.27-dc1f3a?style=flat-square)](https://blood-lang.org)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](LICENSE)
 
 ProtonSync connects a local MCP client to Proton Mail, Calendar, Contacts
@@ -38,7 +38,7 @@ for reviewed membership changes.
 
 Run `native/export-source.sh` in a Git checkout to create a source archive
 from HEAD. The [CI workflow](.github/workflows/blood.yml) builds and tests
-the archive on Linux ARM64 and x86-64. Never run installation tests on a
+the archive on Ubuntu 24.04 x86-64. Never run installation tests on a
 host containing real accounts.
 
 The [legacy reference](https://github.com/jpthor/protonsync/tree/1952659)

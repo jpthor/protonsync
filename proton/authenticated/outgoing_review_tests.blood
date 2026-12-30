@@ -1,0 +1,38 @@
+namespace proton
+
+@derive(Copy, Eq, Hash)
+struct ScheduleState { send:bool=false, content:bool=false, schedule:bool=false }
+@derive(Copy)
+enum ScheduleAction { Send, Read, Schedule }
+struct ScheduleModel {}
+impl verify.Model<ScheduleState, ScheduleAction> for ScheduleModel {
+    fn init(_m: Self, mut out: Vec<ScheduleState>) { out.push(ScheduleState {}) }
+    fn actions(_m: Self, _s: ScheduleState, mut out: Vec<ScheduleAction>) {
+        out.push(.Send)
+        out.push(.Read)
+        out.push(.Schedule)
+    }
+    fn step(_m: Self, state: ScheduleState, action: ScheduleAction) -> Option<ScheduleState> {
+        let next=state
+        match action {
+            .Send => { next.send=!state.send }
+            .Read => { next.content=!state.content }
+            .Schedule => { next.schedule=!state.schedule }
+        }
+        .Some(next)
+    }
+    fn check(_m: Self, s: ScheduleState, mut broken: Vec<verify.FailureId>) {
+        let grants: Vec<str> = ["draft"]
+        if s.send { grants.push("send") }
+        if s.content { grants.push("content") }
+        if s.schedule { grants.push("schedule") }
+        if outgoing_allowed(grants,[],"schedule_email")!=(s.send && s.schedule) ||
+           outgoing_allowed(grants,[],"reply_all")!=(s.send && s.content) {
+            broken.push(verify.FailureId.invariant("permission",.Custom("recipient operation exceeded authorization")))
+        }
+    }
+}
+test "scheduling and reply-all respect independent mail grants" {
+    let graph=verify.spec<ScheduleModel,ScheduleState,ScheduleAction>(ScheduleModel {}).explore(verify.ExploreOptions {})
+    assert graph.is_exhausted() && graph.states_len()==8 && graph.generated_edges()==24
+}

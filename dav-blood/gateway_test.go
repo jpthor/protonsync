@@ -66,7 +66,10 @@ func TestPinnedGateway(t *testing.T) {
 	var deleted, conflict, bulk, block, throttle atomic.Bool
 	entered, release := make(chan struct{}), make(chan struct{})
 	bulkEntered, bulkRelease := make(chan struct{}), make(chan struct{})
-	var pauseBulk atomic.Bool
+	var pauseBulk, restarting atomic.Bool
+	restartReady := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(restartReady) })
+	defer resume()
 	var calls atomic.Int32
 	answers := make(chan func(any, row) row, 2)
 	done := make(chan struct{})
@@ -86,6 +89,9 @@ func TestPinnedGateway(t *testing.T) {
 				if json.NewDecoder(conn).Decode(&frame) != nil || len(frame) != 3 || frame[0] != key {
 					t.Error("unexpected fixture request")
 					return
+				}
+				if restarting.Load() {
+					<-restartReady
 				}
 				a, ok := frame[2].(row)
 				if !ok {
@@ -646,8 +652,14 @@ func TestPinnedGateway(t *testing.T) {
 	if strings.Contains(string(data), profile.BasicAuth.Password) || strings.Contains(string(data), auth) || !strings.Contains(string(data), `"pending_until":0`) {
 		t.Fatal("invalid pairing state")
 	}
+	// The new gateway can finish a background scan before the management
+	// process starts. Hold the synthetic owner until we exercise the old
+	// checkpoint against the new instance, then let normal scans proceed.
+	restarting.Store(true)
 	launch()
 	manage(false, "--health")
+	manage(false, "--report-health", metrics.Instance)
+	resume()
 	call("GET", url, "", 404)
 	call("PROPFIND", "/protonsync/", "", 207)
 	manage(true, "--device-calendars", "phone")

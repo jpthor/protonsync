@@ -7,7 +7,7 @@ have been tested.
 
 ## Build and run the synthetic mode
 
-With Blood 0.0.22 on PATH, from the repository root run
+With Blood 0.0.27 on PATH, from the repository root run
 
 ```sh
 (cd dav-blood && blood check && blood test --release && blood test --asan && blood test --seeds 2000 && blood build --release -o davpilot)

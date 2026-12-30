@@ -1,0 +1,37 @@
+namespace proton
+
+@derive(Copy, Eq, Hash)
+struct RuleState { pending: bool = false, stale: bool = false, expired: bool = false, invalid: bool = false }
+@derive(Copy)
+enum RuleEvent { Preview, Changed, Expire, Confirm, Mismatch }
+struct RuleModel {}
+impl verify.Model<RuleState, RuleEvent> for RuleModel {
+    fn init(_m: Self, mut out: Vec<RuleState>) { out.push(RuleState {}) }
+    fn actions(_m: Self, _s: RuleState, mut out: Vec<RuleEvent>) {
+        out.push(.Preview)
+        out.push(.Changed)
+        out.push(.Expire)
+        out.push(.Confirm)
+        out.push(.Mismatch)
+    }
+    fn step(_m: Self, state: RuleState, action: RuleEvent) -> Option<RuleState> {
+        let next = state
+        if action is .Preview { return .Some(RuleState { pending:true }) }
+        if action is .Changed { next.stale=true; return .Some(next) }
+        if action is .Expire { next.expired=true; return .Some(next) }
+        let token=std.text.repeat("a",64)
+        let snapshot=std.text.repeat("b",64)
+        let previous=if state.pending { RuleReview { token:token.clone(),snapshot:snapshot.clone(),until:2 } } else { RuleReview {} }
+        let matched=action is .Confirm
+        let allowed=review_valid(previous,if state.expired {2} else {1},
+            if matched {token.clone()} else {snapshot.clone()}, if state.stale {token.clone()} else {snapshot.clone()})
+        .Some(RuleState { invalid:allowed!=(state.pending && matched && !state.stale && !state.expired) })
+    }
+    fn check(_m: Self, state: RuleState, mut broken: Vec<verify.FailureId>) {
+        if state.invalid { broken.push(verify.FailureId.invariant("review",.Custom("filter approval escaped its snapshot"))) }
+    }
+}
+test "filter approval binds a single live rule and destination snapshot" {
+    let graph=verify.spec<RuleModel,RuleState,RuleEvent>(RuleModel {}).explore(verify.ExploreOptions {})
+    assert graph.is_exhausted() && graph.states_len()==8 && graph.generated_edges()==40
+}
