@@ -131,8 +131,10 @@ install -d "/etc/systemd/system/psdav-$label.service.d"
 printf '[Service]\nExecStart=\nExecStart=/bin/false\n' > "/etc/systemd/system/psdav-$label.service.d/fail.conf"
 systemctl daemon-reload
 systemctl stop "psdav-$label.service" || true
+# Each probe deliberately targets a broken service. Retrying Caddy's 502
+# would add 1+2+4+8+16 seconds per probe and mask the activation burst.
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do
-    http dav .well-known/carddav -H "Authorization: $auth" -o /dev/null -w '%{http_code}' >/dev/null || true
+    http dav .well-known/carddav --retry 0 -H "Authorization: $auth" -o /dev/null -w '%{http_code}' >/dev/null || true
 done
 systemctl is-failed --quiet "psdav-$label.socket" || systemctl is-failed --quiet "psdav-$label.service"
 rm -f "/etc/systemd/system/psdav-$label.service.d/fail.conf"

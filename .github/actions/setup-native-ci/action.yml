@@ -28,15 +28,6 @@ runs:
           blood-cache-v0.0.22-${{ inputs.arch }}-
     - uses: actions/cache@v4
       with:
-        path: |
-          ~/go/pkg/mod
-          ~/.cache/go-build
-        key: go-cache-${{ inputs.arch }}-${{ hashFiles('proton/crypto/go.mod', 'proton/crypto/go.sum') }}-${{ github.sha }}
-        restore-keys: |
-          go-cache-${{ inputs.arch }}-${{ hashFiles('proton/crypto/go.mod', 'proton/crypto/go.sum') }}-
-          go-cache-${{ inputs.arch }}-
-    - uses: actions/cache@v4
-      with:
         path: ~/.ccache
         key: ccache-${{ inputs.arch }}-${{ github.sha }}
         restore-keys: |

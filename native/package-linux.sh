@@ -86,14 +86,20 @@ build_aliases() {
 
 # Check the shared static libraries first. Their sanitizer suites contend for
 # CPU and memory, and later owner builds reuse the verified archives.
+unset PROTONSYNC_VERIFIED_LIB_DIR
 start_job vmdb proton/vmdb/build.sh --check
 start_job vmhttp proton/vmhttp/build.sh --check
 wait_jobs
-export PROTONSYNC_SKIP_LIB_RECHECK=1
+export PROTONSYNC_VERIFIED_LIB_DIR="$PWD/proton/build"
 
 start_job worker build_worker
 pid_worker=$job_last_pid
 start_job dav build_dav
+# Start the longest pipeline as soon as its worker is verified. The other
+# slot can drain the shorter builds while the mock and release owners build.
+wait_pids "$pid_worker"
+start_job auth build_auth
+start_job aliases build_aliases
 start_job container native/build-container.sh "$PWD/$root/libexec/protonsync-container"
 start_job installer native/build-installer.sh "$PWD/$root/install"
 start_job alias-fixture build_alias_fixture
@@ -102,11 +108,6 @@ start_job tools build_tools
 start_job relay native/build-relay.sh "$PWD/$root/protonsync-mcp"
 start_job portal native/portal/build.sh "$PWD/$root/portal"
 
-# Auth and aliases need the worker. Keep each pipeline serial so mock tests
-# still run against the same binaries as before.
-wait_pids "$pid_worker"
-start_job auth build_auth
-start_job aliases build_aliases
 wait_jobs
 
 # DAV crypto fixtures need the mock owner and the gateway binary.
