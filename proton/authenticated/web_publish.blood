@@ -142,6 +142,44 @@ priv fn join_drop_stage(path:str) needs {std.os.Libc} {
     std.os.rmdir(path) ?? {}
 }
 
+priv fn join_prev_dir(home:str) -> str {
+    "${std.path.normalize("$home/..")}/.join.blood-prev"
+}
+
+priv fn join_copy_leftover(src:str,dst:str,name:str) needs {std.os.Libc,PrivateOwner} {
+    if !(std.os.exists("$src/$name") ?? false) || (std.os.exists("$dst/$name") ?? false) {return}
+    let data=private_profile("$src/$name")
+    if data!="" || name=="protonlite.lock" {let _=join_write("$dst/$name",data,false) ?? false}
+}
+
+// Restore adapter.identity from an interrupted replacement before any sweep.
+priv fn join_recover_home(home:str) needs {std.os.Libc,PrivateOwner} {
+    let parent=std.path.normalize("$home/..")
+    let prev=join_prev_dir(home)
+    if std.os.exists(prev) ?? false {
+        if !(std.os.exists(home) ?? false) {
+            let _=try {std.os.rename(prev,home)?;true} catch {_=>false}
+        } else if join_home_status(home)=="used" {
+            join_drop_stage(prev)
+        } else {
+            join_copy_leftover(prev,home,"adapter.identity")
+            join_copy_leftover(prev,home,"protonlite.lock")
+            join_drop_stage(prev)
+        }
+    }
+    let .Some(names)=join_list_names(parent) else {return}
+    for name in names {
+        if !name.starts_with(".join.blood-tmp-") {continue}
+        let stage="$parent/$name"
+        if !(std.os.exists("$stage/adapter.identity") ?? false) {continue}
+        if !(std.os.exists(home) ?? false) {
+            if !(try {std.os.mkdir(home,0o700)?;true} catch {_=>false}) {continue}
+        }
+        join_copy_leftover(stage,home,"adapter.identity")
+        join_copy_leftover(stage,home,"protonlite.lock")
+    }
+}
+
 priv fn join_sweep_orphans(home:str) needs {std.os.Libc} {
     let parent=std.path.normalize("$home/..")
     let .Some(names)=join_list_names(parent) else {return}
@@ -176,14 +214,6 @@ priv fn join_home_status(home:str) -> str needs {std.os.Libc,PrivateOwner} {
     "ready"
 }
 
-priv fn join_restore_home(home:str,identity:str,lock:str) needs {std.os.Libc} {
-    if !(std.os.exists(home) ?? false) {
-        if !(try {std.os.mkdir(home,0o700)?;true} catch {_=>false}) {return}
-    }
-    if identity!="" {let _=join_write("$home/adapter.identity",identity,false) ?? false}
-    if lock!="" {let _=join_write("$home/protonlite.lock",lock,false) ?? false}
-}
-
 // Replace a leftover auth directory without dropping adapter.identity.
 priv fn join_commit_home(stage:str,home:str) -> bool needs {std.os.Libc,PrivateOwner} {
     let status=join_home_status(home)
@@ -194,14 +224,15 @@ priv fn join_commit_home(stage:str,home:str) -> bool needs {std.os.Libc,PrivateO
     if (std.os.exists("$home/adapter.identity") ?? false) && identity=="" {return false}
     if identity!="" && !(join_write("$stage/adapter.identity",identity,false) ?? false) {return false}
     if lock!="" && !(join_write("$stage/protonlite.lock",lock,false) ?? false) {return false}
-    let .Some(names)=join_list_names(home) else {return false}
-    for name in names {std.os.unlink_quiet("$home/$name")}
-    if !(try {std.os.rmdir(home)?;true} catch {_=>false}) {
-        join_restore_home(home,identity,lock)
-        return false
+    let prev=join_prev_dir(home)
+    if std.os.exists(prev) ?? true {return false}
+    // Keep the previous directory intact until the staged home is in place.
+    if !(try {std.os.rename(home,prev)?;true} catch {_=>false}) {return false}
+    if try {std.os.rename(stage,home)?;true} catch {_=>false} {
+        join_drop_stage(prev)
+        return true
     }
-    if try {std.os.rename(stage,home)?;true} catch {_=>false} {return true}
-    join_restore_home(home,identity,lock)
+    let _=try {std.os.rename(prev,home)?;true} catch {_=>false}
     false
 }
 
@@ -233,6 +264,7 @@ fn join_approve(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
     a.addresses=s.a.addresses.clone()
     if !approved_inventory(a) {return join_publish_fail("inventory")}
     let access="${site.base}/access"
+    join_recover_home(site.home)
     if std.os.exists("${site.home}/policy.json")? || std.os.exists("$access/current")? {return r#"{"step":"used"}"#}
     join_sweep_orphans(site.home)
     let home_status=join_home_status(site.home)
@@ -281,8 +313,8 @@ fn join_approve(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
         out.push(",\"bot_link\":${quoted(s.bot_link)},\"claim_until\":$deadline")
     } else if g.agent {
         let grant="v1|$expiry|${fixture_digest(files.worker)}|$digest\n"
-        if !join_write("$access/worker.json",files.worker,true)? || !join_write("$access/current",grant,true)? {return join_publish_fail("access")}
         granted=true
+        if !join_write("$access/worker.json",files.worker,true)? || !join_write("$access/current",grant,true)? {return join_publish_fail("access")}
         out.push(",\"paired\":true,\"expires\":$expiry")
     }
     std.os.sync_dir(access)?
