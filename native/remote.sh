@@ -50,8 +50,15 @@ load_config() {
 setting() { jq -er --arg name "$1" '.[$name]' <<< "$config"; }
 optional_setting() { jq -r --arg name "$1" '.[$name] // empty' <<< "$config"; }
 sign_group=protonsync-sign
-runtime_sign_cert=/run/protonsync-remote/profile-sign.crt
-runtime_sign_key=/run/protonsync-remote/profile-sign.key
+runtime_dir=/run/protonsync-remote
+runtime_sign_cert=$runtime_dir/profile-sign.crt
+runtime_sign_key=$runtime_dir/profile-sign.key
+runtime_sign_extra=$runtime_sign_cert.extra
+runtime_sign_gen=$runtime_dir/profile-sign.generation
+runtime_sign_store=$runtime_dir/sign
+runtime_sign_lock=$runtime_dir/profile-sign.lock
+sign_warn_seconds=$((21 * 24 * 3600))
+sign_member_changed=0
 profile_sign_sources() {
     local cert key
     cert=${PROTONSYNC_PROFILE_SIGN_CERT:-$(optional_setting profile_sign_cert)}
@@ -60,36 +67,212 @@ profile_sign_sources() {
     [[ -n $cert && -n $key ]] || die "Configure both profile signing certificate and key"
     printf '%s\n%s\n' "$cert" "$key"
 }
-sync_profile_sign() {
-    local cert key sources
-    rm -f "$runtime_sign_cert" "$runtime_sign_key" "$runtime_sign_cert.extra"
-    if ! sources=$(profile_sign_sources); then return 0; fi
-    cert=${sources%%$'\n'*}
-    key=${sources#*$'\n'}
-    command -v openssl >/dev/null || die "Install openssl to sign iPhone profiles"
-    [[ $cert == /* && $key == /* && $cert != *..* && $key != *..* ]] || die "Invalid profile signing paths"
-    [[ -f $cert && ! -L $cert && -f $key && ! -L $key ]] || die "Profile signing files must be regular files"
+profile_sign_configured() { profile_sign_sources >/dev/null; }
+ensure_profile_sign_group() {
+    profile_sign_configured || return 0
     getent group "$sign_group" >/dev/null || groupadd --system "$sign_group"
-    install -m644 -o root -g root "$cert" "$runtime_sign_cert.tmp"
-    install -m640 -o root -g "$sign_group" "$key" "$runtime_sign_key.tmp"
-    mv -fT "$runtime_sign_cert.tmp" "$runtime_sign_cert"
-    mv -fT "$runtime_sign_key.tmp" "$runtime_sign_key"
-    awk 'BEGIN{n=0} /BEGIN CERTIFICATE/{n++} n>1{print}' "$runtime_sign_cert" > "$runtime_sign_cert.extra.tmp"
-    if [[ -s $runtime_sign_cert.extra.tmp ]]; then
-        chmod 644 "$runtime_sign_cert.extra.tmp"
-        mv -fT "$runtime_sign_cert.extra.tmp" "$runtime_sign_cert.extra"
-    else
-        rm -f "$runtime_sign_cert.extra.tmp"
+}
+profile_sign_digest() { sha256sum "$1" | cut -d' ' -f1; }
+validate_profile_sign_pair() {
+    local cert=$1 key=$2 cert_pub key_pub
+    [[ $cert == /* && $key == /* && $cert != *..* && $key != *..* ]] || return 1
+    [[ -f $cert && ! -L $cert && -f $key && ! -L $key ]] || return 1
+    command -v openssl >/dev/null || return 1
+    openssl x509 -in "$cert" -noout -checkend 0 >/dev/null 2>&1 || return 1
+    cert_pub=$(openssl x509 -in "$cert" -noout -pubkey 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | cut -d' ' -f1) || return 1
+    key_pub=$(openssl pkey -in "$key" -pubout -outform DER 2>/dev/null | sha256sum | cut -d' ' -f1) || return 1
+    [[ -n $cert_pub && $cert_pub == "$key_pub" ]]
+}
+profile_sign_seconds_left() {
+    local end epoch
+    end=$(openssl x509 -in "$1" -noout -enddate 2>/dev/null | sed 's/^notAfter=//') || return 1
+    [[ -n $end ]] || return 1
+    epoch=$(date -u -d "$end" +%s 2>/dev/null) || return 1
+    printf '%s\n' "$((epoch - $(date +%s)))"
+}
+warn_profile_sign_expiry() {
+    local cert=$1 left days
+    [[ -f $cert && ! -L $cert ]] || return 0
+    left=$(profile_sign_seconds_left "$cert") || return 0
+    if (( left <= 0 )); then
+        echo "Profile signing certificate has expired" >&2
+    elif (( left < sign_warn_seconds )); then
+        days=$(( (left + 86399) / 86400 ))
+        echo "Profile signing certificate expires in ${days} days" >&2
     fi
 }
+remove_profile_sign_runtime() {
+    rm -f "$runtime_sign_cert" "$runtime_sign_key" "$runtime_sign_extra" "$runtime_sign_gen" \
+        "$runtime_sign_cert.tmp" "$runtime_sign_key.tmp" "$runtime_sign_extra.tmp" "$runtime_sign_gen.tmp"
+    rm -rf "$runtime_sign_store"
+}
+current_profile_sign_generation() {
+    local gen
+    [[ -f $runtime_sign_gen && ! -L $runtime_sign_gen ]] || return 1
+    gen=$(tr -d ' \n' < "$runtime_sign_gen")
+    [[ $gen =~ ^[1-9][0-9]{0,8}$ ]] || return 1
+    printf '%s\n' "$gen"
+}
+install_profile_sign_generation() {
+    local cert=$1 key=$2 gen=$3 dest=$runtime_sign_store/$3
+    install -d -m755 "$runtime_sign_store" "$dest"
+    install -m644 -o root -g root "$cert" "$dest/profile-sign.crt.tmp"
+    install -m640 -o root -g "$sign_group" "$key" "$dest/profile-sign.key.tmp"
+    mv -fT "$dest/profile-sign.crt.tmp" "$dest/profile-sign.crt"
+    mv -fT "$dest/profile-sign.key.tmp" "$dest/profile-sign.key"
+    awk 'BEGIN{n=0} /BEGIN CERTIFICATE/{n++} n>1{print}' "$dest/profile-sign.crt" > "$dest/profile-sign.crt.extra.tmp"
+    if [[ -s $dest/profile-sign.crt.extra.tmp ]]; then
+        chmod 644 "$dest/profile-sign.crt.extra.tmp"
+        mv -fT "$dest/profile-sign.crt.extra.tmp" "$dest/profile-sign.crt.extra"
+    else
+        rm -f "$dest/profile-sign.crt.extra.tmp" "$dest/profile-sign.crt.extra"
+    fi
+}
+publish_profile_sign_legacy() {
+    local gen=$1
+    install -m644 -o root -g root "$runtime_sign_store/$gen/profile-sign.crt" "$runtime_sign_cert.tmp"
+    install -m640 -o root -g "$sign_group" "$runtime_sign_store/$gen/profile-sign.key" "$runtime_sign_key.tmp"
+    mv -fT "$runtime_sign_cert.tmp" "$runtime_sign_cert"
+    mv -fT "$runtime_sign_key.tmp" "$runtime_sign_key"
+    if [[ -f $runtime_sign_store/$gen/profile-sign.crt.extra && ! -L $runtime_sign_store/$gen/profile-sign.crt.extra ]]; then
+        install -m644 -o root -g root "$runtime_sign_store/$gen/profile-sign.crt.extra" "$runtime_sign_extra.tmp"
+        mv -fT "$runtime_sign_extra.tmp" "$runtime_sign_extra"
+    else
+        rm -f "$runtime_sign_extra" "$runtime_sign_extra.tmp"
+    fi
+}
+prune_profile_sign_generations() {
+    local keep=$1 dir name
+    [[ -d $runtime_sign_store && ! -L $runtime_sign_store ]] || return 0
+    for dir in "$runtime_sign_store"/*; do
+        [[ -d $dir && ! -L $dir ]] || continue
+        name=${dir##*/}
+        [[ $name =~ ^[1-9][0-9]{0,8}$ ]] || continue
+        if (( name + 2 < keep )); then rm -rf "$dir"; fi
+    done
+}
+refresh_profile_sign() {
+    local mode=${1:-refresh} sources cert key current next
+    if ! sources=$(profile_sign_sources); then
+        if [[ $mode == startup ]]; then remove_profile_sign_runtime; fi
+        return 0
+    fi
+    cert=${sources%%$'\n'*}
+    key=${sources#*$'\n'}
+    [[ $cert == /* && $key == /* && $cert != *..* && $key != *..* ]] || {
+        [[ $mode == startup ]] && die "Invalid profile signing paths"
+        echo "Profile signing refresh skipped: certificate or key is invalid" >&2
+        return 0
+    }
+    if [[ ! -d $runtime_dir ]]; then
+        [[ $mode == startup ]] && die "Missing runtime directory"
+        return 0
+    fi
+    command -v openssl >/dev/null || {
+        [[ $mode == startup ]] && die "Install openssl to sign iPhone profiles"
+        echo "Profile signing refresh skipped: openssl is unavailable" >&2
+        return 0
+    }
+    ensure_profile_sign_group
+    exec 8>"$runtime_sign_lock"
+    flock -w 30 8
+    if ! validate_profile_sign_pair "$cert" "$key"; then
+        if [[ $mode == startup ]] && [[ ! -f $runtime_sign_cert || -L $runtime_sign_cert ]]; then
+            exec 8>&-
+            die "Profile signing certificate or key is invalid"
+        fi
+        echo "Profile signing refresh skipped: certificate or key is invalid" >&2
+        warn_profile_sign_expiry "$runtime_sign_cert"
+        exec 8>&-
+        return 0
+    fi
+    if [[ -f $runtime_sign_cert && -f $runtime_sign_key && ! -L $runtime_sign_cert && ! -L $runtime_sign_key ]] &&
+        [[ $(profile_sign_digest "$cert") == $(profile_sign_digest "$runtime_sign_cert") ]] &&
+        [[ $(profile_sign_digest "$key") == $(profile_sign_digest "$runtime_sign_key") ]]; then
+        warn_profile_sign_expiry "$runtime_sign_cert"
+        exec 8>&-
+        return 0
+    fi
+    current=$(current_profile_sign_generation || true)
+    [[ $current =~ ^[1-9][0-9]{0,8}$ ]] || current=0
+    next=$((current + 1))
+    install_profile_sign_generation "$cert" "$key" "$next"
+    printf '%s\n' "$next" > "$runtime_sign_gen.tmp"
+    chmod 644 "$runtime_sign_gen.tmp"
+    mv -fT "$runtime_sign_gen.tmp" "$runtime_sign_gen"
+    publish_profile_sign_legacy "$next"
+    prune_profile_sign_generations "$next"
+    warn_profile_sign_expiry "$runtime_sign_cert"
+    exec 8>&-
+}
+sync_profile_sign() { refresh_profile_sign startup; }
 allow_profile_sign() {
     local owner=$1
+    sign_member_changed=0
     getent group "$sign_group" >/dev/null || return 0
-    id -nG "$owner" | grep -qw "$sign_group" || usermod -aG "$sign_group" "$owner"
+    if ! id -nG "$owner" | grep -qw "$sign_group"; then
+        usermod -aG "$sign_group" "$owner"
+        sign_member_changed=1
+    fi
+}
+reconcile_profile_sign_members() {
+    local restart=${1:-} record label owner
+    profile_sign_configured || return 0
+    ensure_profile_sign_group
+    for record in "$etc"/ready/family-*; do
+        [[ -f $record ]] || continue
+        label=${record##*/}
+        [[ $label =~ ^family-[0-9a-f]{16}$ ]] || continue
+        owner=pso-$label
+        id "$owner" >/dev/null 2>&1 || continue
+        allow_profile_sign "$owner"
+        if (( sign_member_changed )) && [[ $restart == restart ]] &&
+            systemctl is-active --quiet "psjoin-$label.service"; then
+            systemctl try-restart "psjoin-$label.service"
+        fi
+    done
+}
+restart_profile_sign_joins() {
+    local record label
+    profile_sign_configured || return 0
+    for record in "$etc"/ready/family-*; do
+        [[ -f $record ]] || continue
+        label=${record##*/}
+        [[ $label =~ ^family-[0-9a-f]{16}$ ]] || continue
+        if systemctl is-active --quiet "psjoin-$label.service"; then
+            systemctl try-restart "psjoin-$label.service"
+        fi
+    done
 }
 append_profile_sign_env() {
     [[ -f $runtime_sign_cert && -f $runtime_sign_key ]] || return 0
     printf 'PROTONSYNC_PROFILE_SIGN_CERT=%s\nPROTONSYNC_PROFILE_SIGN_KEY=%s\n' "$runtime_sign_cert" "$runtime_sign_key"
+}
+report_profile_sign_status() {
+    local left end state
+    if [[ -z ${config:-} && -f $etc/remote.yaml ]]; then
+        load_config "$etc/remote.yaml"
+    fi
+    if [[ -z ${config:-} ]] || ! profile_sign_configured; then
+        echo "profile_sign=off"
+        return 0
+    fi
+    if [[ ! -f $runtime_sign_cert || -L $runtime_sign_cert || ! -f $runtime_sign_key || -L $runtime_sign_key ]]; then
+        echo "profile_sign=unavailable"
+        return 0
+    fi
+    left=$(profile_sign_seconds_left "$runtime_sign_cert" || true)
+    end=$(openssl x509 -in "$runtime_sign_cert" -noout -enddate 2>/dev/null | sed 's/^notAfter=//')
+    if [[ -z $left || -z $end ]]; then
+        echo "profile_sign=unavailable"
+        return 0
+    fi
+    if (( left <= 0 )); then state=expired
+    elif (( left < sign_warn_seconds )); then state=expiring
+    else state=ready
+    fi
+    printf 'profile_sign=%s expires=%s\n' "$state" "$end"
+    warn_profile_sign_expiry "$runtime_sign_cert"
 }
 require_key() {
     [[ $(setting issuer_public_key) != pending ]] || die "Pin the issuer public key first"
@@ -374,6 +557,8 @@ UNIT
 }
 reconcile() {
     local list label pin expires
+    refresh_profile_sign refresh
+    reconcile_profile_sign_members restart
     list=$(timeout 15s runuser -u psr-family -- env -i PROTONSYNC_DAV_FAMILY_DIR="$base/receiver" \
         "$bin/protonsync-auth" --family-tickets | head -c 2049)
     [[ ${#list} -le 2048 ]] || die "Oversize queue"
@@ -451,6 +636,7 @@ upgrade() {
         fi
     done
     systemctl restart psr-config.service
+    reconcile_profile_sign_members restart
     systemctl start psr-family.service
     caddy validate --config /etc/caddy/Caddyfile >/dev/null
     systemctl reload caddy
@@ -538,6 +724,7 @@ If checks fail, preserve existing access and report the failed step.
 GUIDE
     mv -f "$bin/portal/connect.txt.tmp" "$bin/portal/connect.txt"
     sync_profile_sign
+    reconcile_profile_sign_members
     render worker > /run/protonsync-remote/worker.env
     append_profile_sign_env >> /run/protonsync-remote/worker.env
     render receiver | runuser -u psr-family -- /bin/bash -ec '
@@ -627,6 +814,8 @@ apply() {
     require_key
     write_units
     systemctl daemon-reload
+    ensure_profile_sign_group
+    reconcile_profile_sign_members
     for record in "$etc"/ready/family-*; do
         [[ -f $record ]] || continue
         label=${record##*/}
@@ -637,6 +826,8 @@ apply() {
         worker "$label" "$(id -u "pso-$label")"
     done
     systemctl restart psr-config.service
+    reconcile_profile_sign_members
+    restart_profile_sign_joins
     systemctl start psr-family.service
     systemctl restart psr-sync.timer
     for record in "$etc"/ready/family-*; do
@@ -654,20 +845,26 @@ status() {
         label=${record##*/}
         printf '%s owner=pso-%s worker_uid=%s adapter=%s\n' "$label" "$label" "$(id -u "psr-$label")" "$(systemctl is-active "pso-$label.service")"
     done
+    report_profile_sign_status
 }
-case ${1:-} in
-    check) load_config "${2:-}"; require_key; exit 0 ;;
-    render) load_config "${3:-}"; render "${2:-}"; exit 0 ;;
-esac
-[[ $EUID == 0 && -d /run/systemd/system ]] || die "Requires Linux systemd and root"
-if [[ ${1:-} == startup ]]; then startup; exit 0; fi
-exec 9>/run/protonsync-remote.lock
-flock -w 30 9
-case ${1:-} in
-    upgrade) upgrade ;;
-    install) setup "${2:-}" ;;
-    reconcile) load_config "$etc/remote.yaml"; require_key; reconcile ;;
-    apply) apply ;;
-    status) status ;;
-    *) die "Usage: remote.sh install FILE.yaml | upgrade | check FILE.yaml | render TARGET FILE.yaml | apply | status | reconcile" ;;
-esac
+remote_main() {
+    case ${1:-} in
+        check) load_config "${2:-}"; require_key; exit 0 ;;
+        render) load_config "${3:-}"; render "${2:-}"; exit 0 ;;
+    esac
+    [[ $EUID == 0 && -d /run/systemd/system ]] || die "Requires Linux systemd and root"
+    if [[ ${1:-} == startup ]]; then startup; exit 0; fi
+    exec 9>/run/protonsync-remote.lock
+    flock -w 30 9
+    case ${1:-} in
+        upgrade) upgrade ;;
+        install) setup "${2:-}" ;;
+        reconcile) load_config "$etc/remote.yaml"; require_key; reconcile ;;
+        apply) apply ;;
+        status) status ;;
+        *) die "Usage: remote.sh install FILE.yaml | upgrade | check FILE.yaml | render TARGET FILE.yaml | apply | status | reconcile" ;;
+    esac
+}
+if [[ ${BASH_SOURCE[0]-} == "$0" ]]; then
+    remote_main "$@"
+fi

@@ -47,7 +47,10 @@ supplied as `PROTONSYNC_PROFILE_SIGN_CERT` and `PROTONSYNC_PROFILE_SIGN_KEY`.
 At startup the installer copies those files into a root-owned runtime
 bundle. Enrollment processes can read the copy; they never receive Caddy's
 private certificate store. Leave both unset to keep serving unsigned
-profiles.
+profiles. After TLS renewal, `remote.sh reconcile` validates the configured
+pair and replaces the runtime bundle. `remote.sh status` reports signing
+state and certificate expiry. A warning is logged when the certificate is
+near expiry or signing falls back to an unsigned profile.
 
 ## Prepare the issuer once
 
@@ -326,6 +329,8 @@ For changes, back up the YAML, drain requests and validate the edited file
 with `sudo /opt/protonsync-remote/remote.sh check /etc/protonsync-remote/remote.yaml`.
 Use `sudo /opt/protonsync-remote/remote.sh apply` in a maintenance window to
 refresh generated units, socket concurrency, timer and proxy settings.
+A single apply also creates the signing group when profile signing is first
+configured and adds existing join users before those workers are restarted.
 Review any changes to the separate issuer, browser and Caddy site blocks
 before applying. Do not change the auth origin on an enrolled installation.
 Signed receipts and the receiver ledger are bound to it. A change of MCP

@@ -248,7 +248,7 @@ fn join_claim(site:JoinSite,req:std.json.DocNode,now:u64) -> str
 // One self-addressed message, explicitly selected at approval. The signing
 // identity is scoped to this terminating web process, never to the worker.
 fn join_setup_email(site:JoinSite,mut s:JoinState)
-    needs {std.sys.Random,std.sys.Clock,std.os.Libc,std.sys.Env,std.sys.Process,PrivateOwner,Vault,ProtonCurl} {
+    needs {std.sys.Random,std.sys.Clock,std.os.Libc,std.sys.Env,std.sys.Process,std.sys.Stdio,PrivateOwner,Vault,ProtonCurl} {
     let address=s.a.address.clone()
     if !family_agent_address(address) || site.label!="family-${fixture_digest(address)[0..16]}" {return}
     let xml=""
@@ -256,6 +256,10 @@ fn join_setup_email(site:JoinSite,mut s:JoinState)
     if s.profile!="" {
         xml=iphone_profile(site,s.profile)
         if xml!="" {
+            let payload=iphone_payload_bytes(xml)
+            if iphone_signing_configured() && (payload.len()<=32 || payload.view_of()[0]!=0x30) {
+                std.sys.Stdio.eprintln("iPhone profile signing failed; serving an unsigned profile")
+            }
             body.push("Open ProtonSync.mobileconfig on your iPhone. In Settings, tap Profile Downloaded → Install. Check the profile lists ${site.dav}. Use the iPhone password from your ProtonSync setup screen when asked.\n\n")
         }
     }
