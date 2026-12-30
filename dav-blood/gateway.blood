@@ -216,7 +216,10 @@ priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store
         }
         health.error="inventory"
     }
+    // Fixed stage names keep provider data and event handles out of health.
+    if !card {health.error="calendar_identity"}
     if !pinned(conn, cfg, card) { return false }
+    if !card {health.error="calendar_list"}
     let handles: Vec<str> = []
     let key = if card { "contact_id" } else { "event_id" }
     loop {
@@ -245,13 +248,17 @@ priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store
         if !again { break }
     }
     let size = 0u64
+    if !card {health.error="calendar_event"}
     for handle in handles {
         let .Some(item) = read_record(conn, cfg, card, handle) else { return false }
         if !card && !overlaps(Window { start: cfg.start.clone(), end: cfg.end.clone() },item.window) { continue }
         size += item.body.len()
         if size > 1048576 || !collect_item(mut snapshot,item) {return false}
     }
-    pinned(conn, cfg, card)
+    if !card {health.error="calendar_recheck"}
+    if !pinned(conn, cfg, card) {return false}
+    health.error=""
+    true
 }
 
 // Retain only hashed names, representation hashes and a bounded delta log
@@ -426,7 +433,7 @@ fn gateway_request(mut pending:Pending,mut index: Store, request: Request, body:
         if !known {index.health.push(CollectionHealth {name:index.tracked.clone()})}
         let parent=if card {"/protonsync/contacts/"} else {"/protonsync/$alias/"}
         if !writing {
-            if cached_collection(index,index.tracked) is .Some(cache) && !cache.complete {
+            if cached_collection(index,index.tracked) is .Some(cache) && !cache.complete && !cache.rebuilding {
                 restore_cache(mut snapshot,cache,parent)
                 return dispatch(mut snapshot,req,body)
             }
@@ -476,6 +483,17 @@ struct ScanWork {
 }
 struct Pending { tenant:u64=0, job:Option<ScanWork> = .None }
 
+fn recovering(work:ScanWork) -> bool {
+    if work.published is .Some(cache) {return cache.rebuilding}
+    false
+}
+
+fn scan_advanced(work:ScanWork) -> bool {
+    let .Some(cache)=work.published else {return false}
+    let .Some(old)=work.prior_cache else {return true}
+    cache.complete || cache.cursor>old.cursor || cache.items.len()>old.items.len()
+}
+
 fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.Libc} {
     let unavailable=response("503 Service Unavailable","Retry-After: 1\r\n","",false)
     let cfg=work.cfg
@@ -497,6 +515,10 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     if work.prior_cache is .Some(prior) && !prior.complete {validation.cursor=prior.cursor}
     work.health.error=""
     if !inventory(conn,cfg,card,mut snapshot,mut unavailable,mut validation,mut work.health) {
+        if !card {
+            if std.perf.now_ns()>=deadline {work.health.error.push("_timeout")}
+            return response("503 Service Unavailable","Retry-After: 30\r\n","",false)
+        }
         if work.health.error=="timeout" {
             return response("503 Service Unavailable","Retry-After: 1\r\n","",false)
         }
@@ -524,20 +546,44 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     if saved && persisted=="" {return unavailable}
     if !apply_names(mut snapshot,history,parent) { return unavailable }
     prefer_committed(mut snapshot,history,parent)
+    // A resumed owner's last batch alone is not the complete address book.
+    // Require its authoritative membership list before inferring deletions.
+    if work.prior_cache is .Some(prior) && prior.rebuilding && validation.complete && !validation.prune {
+        return unavailable
+    }
     if !validation.complete || validation.prune {
         if writing && !validation.complete {return response("503 Service Unavailable","Retry-After: 1\r\n","",false)}
+        let rebuilding=saved
+        let previous=0u64
         if work.prior_cache is .Some(prior) {
+            rebuilding=prior.rebuilding
+            previous=prior.cursor
             merge_partial(mut snapshot,prior,parent)
-        } else if saved && !validation.complete {
-            let present=Set.new<str>()
-            for item in snapshot.items {if item.parent==parent {let _=present.insert(item.href.clone())}}
-            for old in history.items {
-                if old.parent==parent && !present.contains(old.href) {
-                    return response("503 Service Unavailable","Retry-After: 1\r\n","",false)
-                }
-            }
         }
-        if validation.prune {reconcile_members(mut snapshot,parent,validation.uids.clone())}
+        if snapshot_cards_count(snapshot,parent)>CONTACT_LIMIT || snapshot_bytes(snapshot,parent)>CONTACT_BYTES {
+            work.health.error="size_limit"
+            return unavailable
+        }
+        if rebuilding && !validation.complete {
+            // Even a subset containing all saved rows can be unsafe. Older
+            // gateways may have recorded deletions for the missing batches.
+            // Never replay those tombstones until the owner finishes.
+            if validation.cursor>previous && validation.cursor<=CONTACT_LIMIT {
+                let stage=cache_from_snapshot_cursor(snapshot,parent,work.health.name,false,validation.cursor)
+                stage.rebuilding=true
+                work.published=.Some(move stage)
+                work.health.phase="syncing"
+                work.health.retry=0
+            }
+            return unavailable
+        }
+        if validation.prune {
+            reconcile_members(mut snapshot,parent,validation.uids.clone())
+            // A changed page order must not turn a missing body into a deletion.
+            let known=Set.new<str>()
+            for item in snapshot.items {if item.parent==parent {let _=known.insert(item.uid.clone())}}
+            for uid in validation.uids {if !known.contains(uid) {return unavailable}}
+        }
     }
     scanned(mut work.health,snapshot,parent,std.time.wall_ns()/1000000000)
     if !validation.complete {

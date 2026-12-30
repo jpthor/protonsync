@@ -32,6 +32,7 @@ struct Store {
 struct CollectionCache {
     name:str="",
     complete:bool=false,
+    rebuilding:bool=false,
     epoch:u64=0,
     items:Vec<Item>=[],
     journal:Vec<Change>=[],

@@ -499,8 +499,11 @@ Old, foreign or invalid tokens require an initial sync.
 
 ## Limits
 
-The configured server has four workers on one loopback socket and allows up to three
-independent collection scans. The standalone server also enforces the lower
+The configured loopback and enrolled socket-activated gateways each have
+four HTTP workers and allow up to three independent collection scans.
+A family service stays up during requests and active scans. Client traffic
+and background progress reset its two-minute idle timer. Failed retries
+without progress do not keep an unused service running indefinitely. The standalone server also enforces the lower
 limit when `max_parallel` is below three. An overlapping scan for the same
 account and collection or reaching the scan limit returns 503 with `Retry-After`.
 Collection OPTIONS requests never require an owner scan. During a scan,
@@ -509,7 +512,17 @@ can still discover static properties without waiting for the owner. Calendar
 collections scan independently of a large contact export. After the first
 contact batch is cached, CardDAV publishes those records with an advancing
 sync token and withholds deletions until the full scan completes. A contact
-chunk that made forward progress resumes immediately.
+chunk that made forward progress resumes immediately. After a restart,
+the gateway rebuilds contact bodies in memory from successive batches.
+It preserves the existing checkpoint and returns 503 with a one-second
+retry interval until the owner confirms the final membership. This also
+protects phones from replaying incorrect deletions recorded by older builds.
+For calendar failures, the health error identifies the failing step.
+`calendar_identity` is the initial identity check, `calendar_list` is event
+listing, `calendar_event` is reading or rendering an event, and
+`calendar_recheck` is the final identity check. A `_timeout` suffix means
+the gateway exhausted its 30-second budget at that step. This includes
+time spent waiting for the account process.
 The HTTP read and write deadlines are five seconds each. Headers are
 limited to 16 KiB and request bodies to 64 KiB. The synthetic store accepts up to
 128 resources across both collections and 1 MiB per collection. The

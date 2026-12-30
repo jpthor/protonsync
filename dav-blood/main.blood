@@ -136,15 +136,19 @@ priv fn serve_activated(server:std.os.Fd,mut index:Store) -> u8 needs {std.tasks
         std.sys.stat_nlink(st)!=1 {return 3}
     std.os.flock(lock,.ExclusiveNonBlocking)?
     if !start_health(mut index)? {return 3}
-    let gate=std.sync.Mutex.new(ServerState {store:index.clone(),family:FamilyState {}})
+    // Match the TCP listener's bounded parallelism. A slow owner RPC must
+    // leave capacity for discovery and requests to other collections.
+    std.os.set_nonblocking(server)?
+    let gate=std.sync.Mutex.new(ServerState {store:index.clone(),family:FamilyState {},idle_until:std.perf.now_ns()+IDLE_NS})
     scope {
         let w=fork {warmer(gate)}
-        loop {
-            if std.os.term_poll(server.borrow().raw_fd(),std.os.POLLIN,120000)<=0 {break}
-            let client=std.os.unix_accept(server) ?? break
-            let _=serve(move client,gate) ?? false
-        }
-        gate.with {mut s=>s.stop=true}
+        let a=fork {activated_listener(server,gate)}
+        let b=fork {activated_listener(server,gate)}
+        let c=fork {activated_listener(server,gate)}
+        activated_listener(server,gate)
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b)
+        std.tasks.Task.join_ok(move c)
         std.tasks.Task.join_ok(move w)
     }
     let _=std.sync.Mutex.into_inner(move gate)
@@ -220,6 +224,43 @@ struct ServerState {
     stop:bool=false,
     warm_skip:Map<str,i64> = Map.new<str,i64>(),
     pending:bool = false,
+    idle_until:u64=0,serving:u64=0,
+}
+
+priv const IDLE_NS:u64=120000000000
+
+// One idle deadline for the entire activated service. Only client traffic
+// and advancing background scans renew it, never a failed retry loop.
+fn activated_idle(mut s:ServerState,now:u64) -> bool {
+    if s.serving==0 && s.warming.is_empty() && now>=s.idle_until {s.stop=true}
+    s.stop
+}
+
+priv fn activated_listener(server:std.os.Fd,gate:std.sync.Mutex<ServerState>) needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
+    loop {
+        if (gate.with {mut s=>activated_idle(mut s,std.perf.now_ns())}) {break}
+        if std.os.term_poll(server.borrow().raw_fd(),std.os.POLLIN,1000)<=0 {continue}
+        // Another listener may win the accept after poll. Never block on it.
+        let client=std.os.unix_accept(server) ?? continue
+        gate.with {mut s=>s.serving+=1}
+        let _=serve(move client,gate) ?? false
+        gate.with {mut s=>
+            s.serving-=1
+            s.idle_until=std.perf.now_ns()+IDLE_NS
+        }
+    }
+}
+
+test "activated listeners share a deadline and never retire an active request" {
+    let s=ServerState {store:empty_store(1),family:FamilyState {},idle_until:100,serving:1}
+    assert !activated_idle(mut s,101)
+    s.serving=0
+    let _=s.warming.insert("0:contacts")
+    assert !activated_idle(mut s,102)
+    let _=s.warming.remove("0:contacts")
+    s.idle_until=200
+    assert !activated_idle(mut s,199)
+    assert activated_idle(mut s,200)
 }
 
 fn listener(server:std.os.Fd,gate:std.sync.Mutex<ServerState>) needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
@@ -268,7 +309,7 @@ fn begin_scan(mut s:ServerState,req:Request,body:str) -> (str,Pending) needs {st
         }
         let mutating=job.writing || job.req.method=="PUT" || job.req.method=="DELETE"
         if (s.warming.contains(key) || s.active.contains(key)) && !mutating {
-            if cached_collection(if s.family.gateways.is_empty() {s.store.clone()} else {s.family.gateways[p.tenant].clone()}, job.health.name) is .Some(cache) && !cache.complete {
+            if job.prior_cache is .Some(cache) && !cache.complete && !cache.rebuilding {
                 let snapshot=job.snapshot.clone()
                 restore_cache(mut snapshot,cache,if job.card {"/protonsync/contacts/"} else {"/protonsync/${job.alias}/"})
                 return (dispatch(mut snapshot,job.req,body),Pending {})
@@ -309,6 +350,7 @@ fn warm_name(store:Store,cfg:Config,now:i64,skip:Map<str,i64>,tenant:u64) -> str
 }
 
 fn begin_warm(mut s:ServerState) -> Pending needs {std.os.Libc,std.sys.Clock} {
+    if s.idle_until!=0 && activated_idle(mut s,std.perf.now_ns()) {return Pending {}}
     if s.family.gateways.is_empty() {
         return warm_store(mut s,0,true)
     }
@@ -325,6 +367,8 @@ fn warm_store(mut s:ServerState,tenant:u64,single:bool) -> Pending needs {std.os
     let epoch=if single {s.store.epoch} else {s.family.gateways[tenant].epoch}
     let raw=private_config(dir) ?? return pending
     let .Some(cfg)=parse_config(raw) else {return pending}
+    let expected=if single {s.store.binding_id.clone()} else {s.family.gateways[tenant].binding_id.clone()}
+    if binding(cfg)!=expected {return pending}
     let now=std.time.wall_ns()/1000000000
     let name=if single {warm_name(s.store,cfg,now,s.warm_skip,tenant)} else {warm_name(s.family.gateways[tenant],cfg,now,s.warm_skip,tenant)}
     if name=="" {return pending}
@@ -368,19 +412,22 @@ fn warmer(gate:std.sync.Mutex<ServerState>) needs {std.sys.Random,std.sys.Clock,
 fn warm_tick(gate:std.sync.Mutex<ServerState>) -> bool needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
     let p=gate.with {mut s=>begin_warm(mut s)}
     let .Some(work)=p.job else {return false}
+    let before=work.health.step
     let reply=scan_request(mut work,"")
     let status=std.num.parse_u64(reply[9..12]) ?? 500
     let now=std.time.wall_ns()/1000000000
-    if status==503 || status==429 {scan_failure(mut work.health,reply,now)}
+    let progress=work.health.step>before || scan_advanced(work)
+    if (status==503 || status==429) && !recovering(work) {scan_failure(mut work.health,reply,now)}
     let key="${p.tenant}:${work.health.name}"
     gate.with {mut s=>
         let _=s.warming.remove(key)
         let _=s.active.remove(key)
-        if status!=207 && status!=200 {s.warm_skip.insert(key.clone(),now+1)}
+        if progress && s.idle_until!=0 {s.idle_until=std.perf.now_ns()+IDLE_NS}
+        if status!=207 && status!=200 && !recovering(work) {s.warm_skip.insert(key.clone(),now+1)}
         if s.family.gateways.is_empty() {complete_scan(mut s.store,work)}
         else {complete_scan(mut s.family.gateways[p.tenant],work)}
     }
-    status==207 || status==200
+    status==207 || status==200 || recovering(work)
 }
 
 fn metadata_only(req:Request,collection:str) -> bool {
@@ -444,7 +491,7 @@ fn handle_request(gate:std.sync.Mutex<ServerState>,req:Request,body:str) -> str 
     let reply=scan_request(mut work,body)
     let status=std.num.parse_u64(reply[9..12]) ?? 500
     let now=std.time.wall_ns()/1000000000
-    if status==503 || status==429 {scan_failure(mut work.health,reply,now)}
+    if (status==503 || status==429) && !recovering(work) {scan_failure(mut work.health,reply,now)}
     activity(mut work.health,req.method,req.path,status,now)
     let key="${p.tenant}:${work.health.name}"
     gate.with {mut s=>

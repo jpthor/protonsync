@@ -43,6 +43,18 @@ fn local_running(dir:str,uid:u32) -> bool needs {std.os.Libc} fails {std.os.Errn
     } catch {std.os.Errno {code}=>code==std.os.EAGAIN}
 }
 
+// Never copy arbitrary strings from a health file into operator output.
+fn public_scan_error(value:str) -> str {
+    for stage in ["calendar_identity","calendar_list","calendar_event","calendar_recheck"] {
+        if value==stage || value=="${stage}_timeout" {return value.clone()}
+    }
+    match value {
+        "" | "inventory" | "timeout" | "rate-limit" | "connector" | "size_limit" |
+        "count_limit" | "payload_limit" | "empty_card" | "parse_error" => value.clone(),
+        _ => "inventory",
+    }
+}
+
 fn local_health(raw:str) -> str {
     let doc=std.json.Doc.parse(raw) ?? return ""
     if doc.is_empty() || !pin(field(doc.root(),"instance")) {return ""}
@@ -56,7 +68,9 @@ fn local_health(raw:str) -> str {
         let phase=field(row.value,"phase")
         if phase!="loading" && phase!="ready" && phase!="retrying" && phase!="quarantine" && phase!="syncing" {return ""}
         let fields:Vec<str>=["\"phase\":\"$phase\""]
-        for name in ["records","scan","report","write","retry","blocked","groups","failed"] {
+        let error=public_scan_error(field(row.value,"error"))
+        fields.push("\"error\":\"$error\"")
+        for name in ["records","scan","report","write","retry","blocked","groups","failed","step","pages"] {
             let .Some(value)=row.value.get(name) else {return ""}
             let n=value.as_u64() ?? return ""
             fields.push("\"$name\":$n")
@@ -117,4 +131,13 @@ fn checked_health(dir:str,uid:u32,expected:str) -> str needs {std.os.Libc} fails
     let doc=std.json.Doc.parse(raw) ?? return ""
     if doc.is_empty() || field(doc.root(),"instance")!=marker || !local_running(dir,uid)? || private_file(dir,"instance.json",256)?!=before {return ""}
     local_health(raw)
+}
+
+test "only fixed calendar failure stages reach the public health summary" {
+    let state=CollectionHealth {name:"default",phase:"retrying",error:"calendar_event_timeout"}
+    let marker=std.text.repeat("a",64)
+    assert local_health(health_record([state.clone()],marker)).contains("calendar_event_timeout")
+    state.error="private-id"
+    let summary=local_health(health_record([state],marker))
+    assert summary.contains("inventory") && !summary.contains("private-id")
 }

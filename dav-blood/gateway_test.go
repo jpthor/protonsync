@@ -1716,6 +1716,12 @@ func TestRestartIncompleteInventoryKeepsCheckpoint(t *testing.T) {
 	card := func(uid string) string {
 		return "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:Fixture Contact\r\nEND:VCARD\r\n"
 	}
+	const count = 2439
+	cards, uids := make([]string, count), make([]string, count)
+	for i := range cards {
+		uids[i] = fmt.Sprintf("person-%d", i)
+		cards[i] = card(uids[i])
+	}
 	config := map[string]any{
 		"uid": os.Geteuid(), "socket": path, "address": "mock@example.invalid", "token": key,
 		"account_identity": account, "calendar_identity": base,
@@ -1728,7 +1734,9 @@ func TestRestartIncompleteInventoryKeepsCheckpoint(t *testing.T) {
 	server, err := net.Listen("unix", path)
 	must(err)
 	defer server.Close()
-	var incomplete atomic.Bool
+	var incomplete, finish, shrink atomic.Bool
+	reached := make(chan struct{})
+	var once sync.Once
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -1760,15 +1768,35 @@ func TestRestartIncompleteInventoryKeepsCheckpoint(t *testing.T) {
 						resp = nil
 					}
 				case "contact_snapshot":
-					if incomplete.Load() {
-						resp["cards"] = []string{card("keep")}
-						resp["complete"] = false
-						resp["page"] = 1
-						resp["pages"] = 2
-					} else {
-						resp["cards"] = []string{card("keep"), card("gone")}
+					offset, end := 0, count
+					if shrink.Load() {
+						// Reproduce the committed state of the old gateway after
+						// it mistook a 550-row partial scan for a complete result.
+						resp["cards"] = cards[:550]
 						resp["complete"] = true
-						resp["uids"] = []string{"keep", "gone"}
+						resp["uids"] = uids[:550]
+						break
+					}
+					if incomplete.Load() {
+						offset = int(frame[2].(map[string]any)["offset"].(float64))
+						if offset < 0 || offset > count {
+							t.Error("bad resume offset", offset)
+							return
+						}
+						end = min(offset+50, count)
+						if offset >= 550 && !finish.Load() {
+							once.Do(func() { close(reached) })
+							end = offset
+						}
+					}
+					resp["cards"] = cards[offset:end]
+					resp["complete"] = end == count
+					resp["offset"] = offset
+					resp["next"] = end
+					resp["page"] = end/50 + 1
+					resp["pages"] = (count + 49) / 50
+					if end == count {
+						resp["uids"] = uids
 					}
 				default:
 					resp = nil
@@ -1791,9 +1819,9 @@ func TestRestartIncompleteInventoryKeepsCheckpoint(t *testing.T) {
 		return cmd, fmt.Sprintf("http://127.0.0.1:%d", port)
 	}
 	syncBody := `<sync-collection xmlns="DAV:"><sync-token/><sync-level>1</sync-level><prop><getetag/></prop></sync-collection>`
-	report := func(origin string) (int, string, string) {
+	report := func(origin string, token string) (int, string, string) {
 		t.Helper()
-		req, e := http.NewRequest("REPORT", origin+"/protonsync/contacts/", strings.NewReader(syncBody))
+		req, e := http.NewRequest("REPORT", origin+"/protonsync/contacts/", strings.NewReader(strings.Replace(syncBody, "<sync-token/>", "<sync-token>"+token+"</sync-token>", 1)))
 		must(e)
 		req.Header.Set("Authorization", auth)
 		resp, e := http.DefaultClient.Do(req)
@@ -1802,6 +1830,15 @@ func TestRestartIncompleteInventoryKeepsCheckpoint(t *testing.T) {
 		body, e := io.ReadAll(resp.Body)
 		must(e)
 		return resp.StatusCode, string(body), resp.Header.Get("Retry-After")
+	}
+	tokenOf := func(body string) string {
+		t.Helper()
+		_, rest, ok := strings.Cut(body, "<D:sync-token>")
+		if !ok {
+			t.Fatal("missing sync token")
+		}
+		token, _, _ := strings.Cut(rest, "</D:sync-token>")
+		return token
 	}
 	waitReady := func() {
 		t.Helper()
@@ -1817,7 +1854,7 @@ func TestRestartIncompleteInventoryKeepsCheckpoint(t *testing.T) {
 						Records int
 					}
 				}
-				if json.Unmarshal(health, &metrics) == nil && metrics.Collections["contacts"].Phase == "ready" && metrics.Collections["contacts"].Records == 2 {
+				if json.Unmarshal(health, &metrics) == nil && metrics.Collections["contacts"].Phase == "ready" && metrics.Collections["contacts"].Records == count {
 					return
 				}
 			}
@@ -1828,30 +1865,63 @@ func TestRestartIncompleteInventoryKeepsCheckpoint(t *testing.T) {
 	cmd, origin := start()
 	defer func() { cmd.Process.Kill(); cmd.Wait() }()
 	waitReady()
-	status, body, _ := report(origin)
-	if status != 207 || !strings.Contains(body, digest("keep")+".vcf") || !strings.Contains(body, digest("gone")+".vcf") {
-		t.Fatal("initial snapshot missing contacts", status, body)
+	status, body, _ := report(origin, "")
+	if status != 207 || strings.Count(body, ".vcf</D:href>") != count || strings.Contains(body, "404 Not Found") {
+		t.Fatal("initial snapshot missing contacts", status, strings.Count(body, ".vcf</D:href>"))
 	}
+	original := tokenOf(body)
+	shrink.Store(true)
+	status, body, _ = report(origin, original)
+	if status != 207 || strings.Count(body, "404 Not Found") != 1889 {
+		t.Fatal("failed to seed small checkpoint", status)
+	}
+	shrunken := tokenOf(body)
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
+	shrink.Store(false)
 	incomplete.Store(true)
 	cmd, origin = start()
 	deadline := time.Now().Add(3 * time.Second)
 	var lastStatus int
 	var lastBody, lastRetry string
 	for time.Now().Before(deadline) {
-		lastStatus, lastBody, lastRetry = report(origin)
+		lastStatus, lastBody, lastRetry = report(origin, original)
 		if lastStatus == 503 {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	if lastStatus != 503 || lastRetry != "1" || strings.Contains(lastBody, "404 Not Found") {
-		t.Fatal("restart published an incomplete inventory over the saved checkpoint", lastStatus, lastRetry, lastBody)
+		t.Fatal("restart published an incomplete inventory over the saved checkpoint", lastStatus, lastRetry, strings.Count(lastBody, "404 Not Found"))
 	}
-	status, body, _ = report(origin)
-	if status == 207 && strings.Contains(body, "404 Not Found") {
+	status, body, _ = report(origin, "")
+	if status != 503 || strings.Contains(body, "404 Not Found") {
 		t.Fatal("incomplete restart emitted a deletion", body)
+	}
+	// Crossing the previously committed row count must not publish old tombstones.
+	select {
+	case <-reached:
+	case <-time.After(4 * time.Second):
+		t.Fatal("resume cursor did not reach previous checkpoint")
+	}
+	status, body, _ = report(origin, original)
+	if status != 503 || strings.Contains(body, "404 Not Found") {
+		t.Fatal("replayed old deletion before authoritative scan", status)
+	}
+	finish.Store(true)
+	waitReady()
+	status, body, _ = report(origin, shrunken)
+	if status != 207 || strings.Count(body, ".vcf</D:href>") != 1889 || strings.Contains(body, "404 Not Found") {
+		t.Fatal("expected all missing contacts to be added back", status, strings.Count(body, ".vcf</D:href>"))
+	}
+	// A client whose token predates the incident must see no deletions.
+	status, body, _ = report(origin, original)
+	if status != 207 || strings.Contains(body, "404 Not Found") {
+		t.Fatal("replayed old deletion after recovery", status)
+	}
+	status, body, _ = report(origin, "")
+	if status != 207 || strings.Count(body, ".vcf</D:href>") != count || strings.Contains(body, "404 Not Found") {
+		t.Fatal("recovered snapshot missing contacts", status, strings.Count(body, ".vcf</D:href>"))
 	}
 }
 
@@ -2025,6 +2095,136 @@ func TestActivatedFamilyDAV(t *testing.T) {
 		must(err)
 		return res
 	}
+
+	t.Run("discovery during blocked contact report", func(t *testing.T) {
+		dir, e := os.MkdirTemp("/tmp", "dav-load-")
+		must(e)
+		defer os.RemoveAll(dir)
+		path := filepath.Join(dir, "owner.sock")
+		owner, e := net.Listen("unix", path)
+		must(e)
+		defer owner.Close()
+		account, calendar := digest("owner"), digest("calendar")
+		auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("guest:"+rand.Text()+rand.Text()))
+		cfg := map[string]any{
+			"uid": os.Geteuid(), "socket": path, "address": "mock@example.invalid",
+			"token": digest("key"), "account_identity": account, "calendar_identity": calendar,
+			"start": "20261224T000000Z", "end": "20261225T000000Z",
+			"devices": []map[string]any{{"authorization_sha256": digest(auth), "scope": "all"}},
+		}
+		data, e := json.Marshal(cfg)
+		must(e)
+		must(os.WriteFile(filepath.Join(dir, "config.json"), data, 0600))
+		entered, release := make(chan struct{}), make(chan struct{})
+		var unblock sync.Once
+		resume := func() { unblock.Do(func() { close(release) }) }
+		defer resume()
+		var failList atomic.Bool
+		go func() {
+			snapshots := 0
+			for {
+				c, err := owner.Accept()
+				if err != nil {
+					return
+				}
+				c.SetDeadline(time.Now().Add(5 * time.Second))
+				var frame []any
+				if json.NewDecoder(c).Decode(&frame) != nil || len(frame) != 3 {
+					c.Close()
+					return
+				}
+				result := map[string]any{"account_identity": account}
+				switch frame[1] {
+				case "list_calendars":
+					result["identities"] = map[string]string{"default": calendar}
+				case "bound_calendar":
+					if failList.Load() {
+						result = nil
+						break
+					}
+					result["items"] = []any{}
+					result["more"] = false
+				case "contact_snapshot":
+					snapshots++
+					if snapshots == 2 {
+						close(entered)
+						<-release
+					}
+					result["cards"] = []string{}
+					result["complete"] = true
+				default:
+					result = nil
+				}
+				json.NewEncoder(c).Encode(result)
+				c.Close()
+			}
+		}()
+		_, sock, _ := startActivated(dir)
+		client := unixClient(sock)
+		deadline := time.Now().Add(4 * time.Second)
+		for {
+			health, _ := os.ReadFile(filepath.Join(dir, "health.json"))
+			if bytes.Contains(health, []byte(`"contacts":{"phase":"ready"`)) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("warmup failed", string(health))
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		req, e := http.NewRequest("REPORT", "http://localhost/protonsync/contacts/", strings.NewReader(`<sync-collection xmlns="DAV:"><sync-token/><sync-level>1</sync-level><prop><getetag/></prop></sync-collection>`))
+		must(e)
+		req.Header.Set("Authorization", auth)
+		go func() {
+			res, err := client.Do(req)
+			if err == nil {
+				res.Body.Close()
+			}
+		}()
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("REPORT never entered owner")
+		}
+		fast := unixClient(sock)
+		fast.Timeout = time.Second
+		for _, probe := range []struct {
+			method, path string
+			status       int
+		}{
+			{"OPTIONS", "/protonsync/", 200}, {"PROPFIND", "/protonsync/", 207}, {"PROPFIND", "/protonsync/default/", 207},
+		} {
+			path := probe.path
+			q, e := http.NewRequest(probe.method, "http://localhost"+path, nil)
+			must(e)
+			q.Header.Set("Authorization", auth)
+			q.Header.Set("Depth", "0")
+			start := time.Now()
+			res, e := fast.Do(q)
+			if e != nil {
+				t.Fatal("discovery blocked behind contacts", path, e)
+			}
+			res.Body.Close()
+			if res.StatusCode != probe.status {
+				t.Fatal("discovery status", path, res.StatusCode)
+			}
+			t.Log(probe.method, path, time.Since(start))
+		}
+		resume()
+		failList.Store(true)
+		q, e := http.NewRequest("PROPFIND", "http://localhost/protonsync/default/", nil)
+		must(e)
+		q.Header.Set("Authorization", auth)
+		q.Header.Set("Depth", "1")
+		res, e := client.Do(q)
+		must(e)
+		res.Body.Close()
+		health, e := os.ReadFile(filepath.Join(dir, "health.json"))
+		must(e)
+		if res.StatusCode != 503 || !bytes.Contains(health, []byte(`"error":"calendar_list"`)) {
+			t.Fatal("calendar inventory failure not attributed to listing", res.StatusCode, string(health))
+		}
+	})
 
 	missing := filepath.Join(t.TempDir(), "absent")
 	cmd, sock, stderr := startActivated(missing)
