@@ -12,12 +12,13 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.L
         if args.len()==1 && args[0]=="--web-join" {return web_join() ?? 3}
         let login=args.len()==1 && (args[0]=="--login" || args[0]=="--renew-login")
         let inspect=owner_inspection(args)
+        let family=!args.is_empty() && args[0]=="--family-access"
         let candidate=args.len()==3 && args[0]=="--dav-candidate"
         let remote=args.len()==1 && args[0]=="--serve-agent"
         let dav_server=args.len()==1 && args[0]=="--serve-dav"
         if !args.is_empty() {
             if !owner_private_process() || std.sys.Env.var("PROTONSYNC_AUTH_ENROLL").is_some() { return 2 }
-            if !login && !inspect && !candidate && !dav_server && !remote {
+            if !login && !inspect && !family && !candidate && !dav_server && !remote {
                 let dir=std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? ""
                 return if prepare_owner(args,dir) { 0 } else { 2 }
             }
@@ -25,9 +26,16 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.L
         let home=std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? ""
         let directory=owner_directory(home) ?? return 2
         defer directory.close_quiet()
+        // A read-only review may run while the agent owns the session lock.
+        // Every mutation revalidates the exact snapshot under both locks.
+        if family && args.len()==3 && args[1]=="preview" {
+            return family_access(home,session_policy(directory),args) ?? 3
+        }
         let lock=session_lock(directory) ?? return 2
         defer std.os.close_quiet(move lock)
         let raw=session_policy(directory)
+        if family {return family_access(home,raw,args) ?? 3}
+        if std.os.exists("$home/family-access.pending") ?? true {return 2}
         let fp=session_fingerprint(raw) ?? return 2
         let .Some(account) = account_config(raw) else { return 2 }
         if remote && (account.worker_uid==0 || !account.mail || !family_agent_address(account.address)) {return 2}

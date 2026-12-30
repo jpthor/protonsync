@@ -373,12 +373,17 @@ fn join_claim(site:JoinSite,req:std.json.DocNode,now:u64) -> str
     let link=provider_string(req,"link")
     let digest=provider_string(req,"digest")
     if !join_hex(link) || !join_hex(digest) {return ""}
+    // Serialize redemption with the owner's in-place permission review.
+    let access="${site.base}/access"
+    let lock=std.os.open(access,std.os.O_RDONLY|std.os.o_directory()|std.os.o_nofollow()|std.os.O_CLOEXEC,0)?
+    defer std.os.close(move lock)?
+    std.os.flock(lock,.ExclusiveNonBlocking)?
+    if std.os.exists("${site.home}/family-access.pending")? {return ""}
     let pending="${site.home}/pending-agent"
     let fields=private_profile(pending).split("|")
     if fields.len()!=4 || fields[0]!="v1" || !std.crypto.ct_eq(fields[2],join_link_hash(site,link)) {return ""}
     let until=std.num.parse_u64(fields[1]) ?? return ""
     if until<=now || until-now>259200 {return ""}
-    let access="${site.base}/access"
     let path="${site.home}/pending-worker"
     let worker=private_profile(path)
     if worker=="" || fixture_digest(worker)!=fields[3] || std.os.exists("$access/current")? ||

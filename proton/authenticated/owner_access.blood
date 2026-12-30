@@ -38,12 +38,18 @@ priv fn access_policy(a:Account,raw:str,op:str,request:str) -> Option<str> {
 
 priv fn write_access_file(dir:str,name:str,before:str,data:str) -> bool
         needs {std.os.Libc,PrivateOwner,std.sys.Random} fails {std.os.Errno} {
+    replace_access_file(dir,name,before,data,false)?
+}
+
+fn replace_access_file(dir:str,name:str,before:str,data:str,group:bool) -> bool
+        needs {std.os.Libc,PrivateOwner,std.sys.Random} fails {std.os.Errno} {
     if data.len()>=65536 {return false}
     let nonce=owner_nonce()?
     let temp="$dir/.access-$nonce"
     let fd=std.os.open(temp,std.os.O_CREAT | std.os.O_WRONLY | std.os.O_EXCL | std.os.O_CLOEXEC,0o600)?
     defer std.os.unlink_quiet(temp)
     defer std.os.close(move fd)?
+    if group {std.os.fchmod(fd.borrow().raw_fd(),0o640)?}
     let bytes=std.bytes.of_str(data)
     std.os.write_all(fd,bytes)?
     std.os.sync(fd)?
@@ -52,7 +58,7 @@ priv fn write_access_file(dir:str,name:str,before:str,data:str) -> bool
         std.os.link(temp,path)?
         std.os.unlink(temp)?
     } else {
-        if !std.crypto.ct_eq(private_profile(path),before) {return false}
+        if !std.crypto.ct_eq(owner_profile(path,group),before) {return false}
         std.os.rename(temp,path)?
     }
     std.os.sync_dir(dir)?

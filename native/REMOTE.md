@@ -330,6 +330,84 @@ activate the approved policy. The helper refuses to replace a different
 account. Older open sessions may still require browser confirmation.
 Never request the connection file or expose it to a shared bot.
 
+## Upgrade one existing family member's MCP permissions
+
+This is an owner operation for older web enrollments that already selected
+Mail, Contacts, Calendar and Drive and have approved sending addresses.
+No MCP tool or web request can authorize this change. Obtain the account
+owner's approval for the exact address, bot and permission additions.
+The upgrade is offline and leaves native MCP, phone access, sync state,
+calendar selection, Drive root, senders and existing restrictions intact.
+
+Use the verified protonsync-auth executable from the same release for
+the commands, the member's owner service and its web join service. Use
+the actual member address, verified family label and installed binary path.
+A preview can run while the member is online. It displays only the pairing
+state, the additions and a review digest. It never prints a credential.
+
+```bash
+address=alex@example.invalid
+label="family-$(printf %s "$address" | sha256sum | cut -c1-16)"
+owner=pso-$label
+auth=/opt/protonsync-remote/protonsync-auth
+family_access() {
+    sudo -u "$owner" -- env -i PATH=/usr/bin:/bin HOME="/home/$owner" \
+        PROTONSYNC_AUTH_DIR="/home/$owner/.local/share/protonsync-auth" \
+        "$auth" --family-access "$1" "$address" "${@:2}"
+}
+family_access preview
+```
+
+A review adds missing system folders, mail content, drafts, sending,
+organization, folder operations, attachments and clearing Trash and Spam.
+It enables Drive browsing, download, upload, file edits and tree writes,
+contact details, creation, editing and groups, and calendar creation,
+editing and deletion of events and RSVP. This is the four-service web
+enrollment preset. It does not add mail rules or scheduling, calendar
+administration, Drive sharing or ACL permissions. Granting access never
+authorizes sending mail or clearing folders on the owner's behalf.
+
+- For `paired`, verify the intended bot can already connect to this family
+  endpoint. Use `apply` with the exact review digest. The pairing and its
+  expiration stay fixed.
+- For `unclaimed`, prefer having the intended bot redeem the original link
+  first. Check the connection and preview again. A change in pairing invalidates
+  the earlier review. Only if the owner explicitly approves extending the
+  **unused link itself**, substitute `apply-unclaimed` for `apply`. Anyone
+  holding that link can claim the broader access once before the original
+  deadline. The command never issues a link or pairs a bot by itself.
+- For `unchanged`, no migration is needed. If the link or pairing has
+  expired, the files disagree or a service is absent, stop and investigate.
+  Never edit the permission files by hand or reset the member.
+
+Drain the member's requests. Quiesce its psr, psjoin and psdav sockets
+and services, any accepted workers and the pso path and service. Verify
+the access directory is owned by the member with the matching psr group
+and mode 2750. Take a private consistent backup of the member's policy,
+worker snapshots, pairing state and unit overrides preserving file metadata.
+Keep these services stopped until commit or rollback. Recheck the review
+against the approved additions. Use the same review value for each step.
+
+```bash
+family_access apply "$review"
+family_access commit "$review"
+family_access preview
+```
+
+Expect `staged`, `finished` and a review with state `unchanged`. On interruption
+run preview again. If it returns `staged`, recover the review value from that
+output and run `family_access rollback "$review"` before retrying. Rollback
+accepts only the original and proposed file versions. If it fails, preserve
+the journal and investigate offline. A committed upgrade requires the
+consistent pre-change backup for rollback. Never restore a consumed link
+or a revoked pairing.
+
+Restore the original activation state, starting the owner before DAV.
+Check the actual family MCP endpoint with tools/list and capabilities
+with `{"check_services":true}`. Confirm all four services and the expected
+operations. Verify DAV counts and sync tokens separately. A native MCP
+check cannot verify the remote worker.
+
 ## Operations
 
 

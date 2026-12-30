@@ -18,10 +18,18 @@ priv fn owner_stat(st:std.sys.CStat,dir:bool) -> bool needs {PrivateOwner} {
 }
 
 fn private_profile(path:str) -> str needs {PrivateOwner,std.os.Libc} {
+    owner_profile(path,false)
+}
+
+fn owner_profile(path:str,group:bool) -> str needs {PrivateOwner,std.os.Libc} {
     if !path.starts_with("/") || path.len()>=4096 || path.contains("\x00") {return ""}
     let fd=std.os.open(path,std.os.O_RDONLY|std.os.o_nofollow()|std.os.O_NONBLOCK|std.os.O_CLOEXEC,0) ?? return ""
     defer std.os.close_quiet(move fd)
-    if !owner_stat(fd.fstat() ?? return "",false) {return ""}
+    let st=fd.fstat() ?? return ""
+    if group {
+        if !owner_identity() || std.sys.stat_uid(st)!=PrivateOwner.euid() ||
+            std.sys.stat_mode(st)!=0o100640 || std.sys.stat_nlink(st)!=1 {return ""}
+    } else if !owner_stat(st,false) {return ""}
     let data=std.bytes.Bytes.zeroed(65536)
     let used=0u64
     while used<data.len() {

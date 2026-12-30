@@ -1,0 +1,171 @@
+namespace proton
+
+// One explicitly selected web member. No new setup links,
+// password changes, new services, paths, senders or device permissions.
+struct FamilyChange {
+    original:str, policy:str, worker:str, next:str, current:str, grant:str,
+    review:str, additions:str, pending:bool,
+}
+
+priv fn family_add(have:Vec<str>,want:Vec<str>,mut fields:Vec<str>,mut changes:Vec<str>,key:str) {
+    let values=have.clone()
+    let added:Vec<str>=[]
+    for item in want {
+        if !values.contains(item) {values.push(item.clone());added.push(item.clone())}
+    }
+    fields.push("\"$key\":${std.json.encode(values)}")
+    if !added.is_empty() {changes.push("\"$key\":${std.json.encode(added)}")}
+}
+
+priv fn family_change(raw:str,current:str,address:str,uid:u64,now:i64,rollback:bool,pending:bool) -> Option<FamilyChange> {
+    let a=account_config(raw) ?? return .None
+    if session_fingerprint(raw).is_none() || a.address!=address || !family_agent_address(address) ||
+       a.worker_uid==0 || a.worker_uid==uid || !a.mail || a.senders.is_empty() || !a.grants.contains("content") ||
+       !a.worker_contacts || !a.contact_access || !a.worker_calendar || a.calendar=="" ||
+       a.drive_root=="" || !a.drive_grants.contains("tree") {return .None}
+    let worker=worker_handoff(a,uid)
+    let parts=current.trim().split("|")
+    if parts.len()!=4 || parts[0]!="v1" || !join_hex(parts[2]) || !join_hex(parts[3]) {return .None}
+    let expiry=std.num.parse_i64(parts[1]) ?? return .None
+    let window=if pending {259200i64} else {7776000i64}
+    let canonical="v1|$expiry|${parts[2]}|${parts[3]}"
+    if !pending {canonical.push("\n")}
+    if !std.crypto.ct_eq(current,canonical) || now<=0 ||
+        (!rollback && (expiry<=now || expiry>now+window)) {return .None}
+    let bound=if pending {3u64} else {2u64}
+    if !std.crypto.ct_eq(parts[bound],fixture_digest(worker)) {return .None}
+
+    // Preserve existing narrower Drive roots, calendar IDs and any separately
+    // approved administrative capabilities. Only add the web read/write set.
+    let doc=obj(raw)
+    let fields:Vec<str>=[]
+    let changes:Vec<str>=[]
+    let replace:Vec<str>=["folders","grants","contact_grants","drive_grants","worker_event_create",
+        "worker_event_edit","worker_event_delete","worker_rsvp"]
+    let it=doc.root().fields()
+    while it.next(doc.root()) is .Some(pair) {
+        if !replace.contains(pair.key_str()) {fields.push("${quoted(pair.key_str())}:${pair.value.encode()}")}
+    }
+    family_add(a.folders,["INBOX","Sent","Drafts","Archive","Trash","Spam"],mut fields,mut changes,"folders")
+    family_add(a.grants,["content","organize","folders","attachments","empty_trash","empty_spam","send","draft"],mut fields,mut changes,"grants")
+    family_add(a.contact_grants,["contact_details","contact_create","contact_edit","groups"],mut fields,mut changes,"contact_grants")
+    family_add(a.drive_grants,["tree","download","upload","file_edit","tree_write"],mut fields,mut changes,"drive_grants")
+    for key in ["worker_event_create","worker_event_edit","worker_event_delete","worker_rsvp"] {
+        fields.push("\"$key\":true")
+        if !provider_bool(doc.root(),key) {changes.push("\"$key\":true")}
+    }
+    let policy="{${std.text.join(fields,",")}}"
+    let updated=account_config(policy) ?? return .None
+    let next=worker_handoff(updated,uid)
+    let grant=if pending {"v1|$expiry|${parts[2]}|${fixture_digest(next)}"}
+        else {"v1|$expiry|${fixture_digest(next)}|${parts[3]}\n"}
+    let review=fixture_digest("family-rw-v1|$pending|${fixture_digest(raw)}|${fixture_digest(current)}|${fixture_digest(policy)}|${fixture_digest(grant)}")
+    .Some(FamilyChange {original:raw.clone(),policy:move policy,worker:move worker,next:move next,
+        current:current.clone(),grant:move grant,review:move review,pending:pending,additions:"{${std.text.join(changes,",")}}"})
+}
+
+// Check all four files before touching even one. Recovery accepts only
+// the exact before and after images of this journal, never a new pairing.
+struct AccessImage {dir:str,name:str,before:str,after:str,group:bool=false}
+
+priv fn family_images(home:str,access:str,c:FamilyChange) -> Vec<AccessImage> {
+    let dir=if c.pending {home.clone()} else {access.clone()}
+    [
+        AccessImage {dir:home.clone(),name:"policy.json",before:c.original.clone(),after:c.policy.clone()},
+        AccessImage {dir:home.clone(),name:"worker.json",before:c.worker.clone(),after:c.next.clone()},
+        AccessImage {dir:dir.clone(),name:if c.pending {"pending-worker"} else {"worker.json"},
+            before:c.worker.clone(),after:c.next.clone(),group:!c.pending},
+        AccessImage {dir:move dir,name:if c.pending {"pending-agent"} else {"current"},
+            before:c.current.clone(),after:c.grant.clone(),group:!c.pending},
+    ]
+}
+
+priv fn family_matches(images:Vec<AccessImage>,old:bool,new:bool) -> bool needs {PrivateOwner,std.os.Libc} {
+    for image in images {
+        let data=owner_profile("${image.dir}/${image.name}",image.group)
+        if !(old && std.crypto.ct_eq(data,image.before)) && !(new && std.crypto.ct_eq(data,image.after)) {return false}
+    }
+    true
+}
+
+priv fn family_install(images:Vec<AccessImage>,revert:bool) -> bool
+        needs {PrivateOwner,std.os.Libc,std.sys.Random} fails {std.os.Errno} {
+    if !family_matches(images,true,revert) {return false}
+    // Publish the binding last. The remote worker rejects a mismatched hash.
+    for image in images {
+        if revert {
+            if std.crypto.ct_eq(owner_profile("${image.dir}/${image.name}",image.group),image.before) {continue}
+            if !replace_access_file(image.dir,image.name,image.after,image.before,image.group)? {return false}
+        } else if !replace_access_file(image.dir,image.name,image.before,image.after,image.group)? {return false}
+    }
+    family_matches(images,revert,!revert)
+}
+
+fn family_access(home:str,raw:str,args:Vec<str>) -> u8
+        needs {PrivateOwner,std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Stdio} fails {std.os.Errno} {
+    if args.len()<3 {return 2}
+    let op=args[1]
+    let preview=op=="preview"
+    let rollback=op=="rollback"
+    let finish=rollback || op=="commit"
+    if (preview && args.len()!=3) || (!preview && (args.len()!=4 || (!finish && op!="apply" && op!="apply-unclaimed"))) {return 2}
+    let address=args[2]
+    let hash=fixture_digest(filter_fold(address))
+    let label="family-${hash[0..16]}"
+    let uid=(std.os.current_euid() ?? return 2).to_u64()
+    let fixture=PrivateOwner.fixture()==1
+    let access="/var/lib/protonsync-remote/$label/access"
+    if fixture {
+        if !home.starts_with("/tmp/") {return 2}
+        access=std.path.normalize("$home/../test/access")
+    } else if home!="/home/pso-$label/.local/share/protonsync-auth" {return 2}
+    if !std.crypto.ct_eq(private_profile("$home/policy.json"),raw) || raw=="" {return 2}
+    let fd=std.os.open(access,std.os.O_RDONLY|std.os.o_directory()|std.os.o_nofollow()|std.os.O_CLOEXEC,0)?
+    defer std.os.close(move fd)?
+    let st=fd.fstat()?
+    if std.sys.stat_uid(st).to_u64()!=uid ||
+        std.sys.stat_mode(st)!=(if fixture {0o040700} else {0o042750}) {return 2}
+    std.os.flock(fd,.ExclusiveNonBlocking)?
+    if std.os.exists("$home/access.pending")? {return 2}
+    let pending=std.os.exists("$home/pending-agent")?
+    if pending!=std.os.exists("$home/pending-worker")? || pending==std.os.exists("$access/current")? ||
+        pending==std.os.exists("$access/worker.json")? || std.os.exists("$home/pending-agent.used")? {return 2}
+    // Never extend an outstanding link with the ordinary paired-bot command.
+    if !preview && !finish && pending!=(op=="apply-unclaimed") {return 2}
+    let pairing=if pending {"unclaimed"} else {"paired"}
+    let journal="$home/family-access.pending"
+    let staged=std.os.exists(journal)?
+    if !preview && staged!=finish {return 2}
+    let old=raw.clone()
+    let current=if pending {private_profile("$home/pending-agent")} else {owner_profile("$access/current",true)}
+    if staged {
+        let saved=obj(private_profile(journal))
+        if saved.is_empty() {return 2}
+        old=provider_string(saved.root(),"policy")
+        current=provider_string(saved.root(),"current")
+    }
+    let now=std.time.wall_ns()/1000000000
+    let change=family_change(old,current,address,uid,now,rollback,pending) ?? return 2
+    let images=family_images(home,access,change)
+    if !family_matches(images,true,staged) {return 2}
+    if preview {
+        let state=if staged {"staged"} else if change.additions=="{}" {"unchanged"} else {"review"}
+        std.sys.Stdio.write_out("{\"state\":\"$state\",\"pairing\":\"$pairing\",\"add\":${change.additions},\"review\":\"${change.review}\"}\n") ?? return 3
+        return 0
+    }
+    if !std.crypto.ct_eq(args[3],change.review) || change.additions=="{}" {return 2}
+    if !finish {
+        let data="{\"policy\":${quoted(old)},\"current\":${quoted(current)}}"
+        if !replace_access_file(home,"family-access.pending","",data,false)? {return 3}
+        if !family_install(images,false)? {return 3}
+        std.sys.Stdio.write_out("staged\n") ?? return 3
+        return 0
+    }
+    if rollback {
+        if !family_install(images,true)? {return 3}
+    } else if !family_matches(images,false,true) {return 2}
+    std.os.unlink(journal)?
+    std.os.sync_dir(home)?
+    std.sys.Stdio.write_out("finished\n") ?? return 3
+    0
+}
