@@ -1,10 +1,10 @@
 namespace davpilot
 
 // A single bounded response per tenant. Never persist card bodies or device
-// credentials. The owner validates each conditional request and can withdraw
-// its lease even before expiry. Only addressbook-query populates this slot.
+// credentials. Only addressbook-query stores a reply. A multiget may
+// reuse a confirmed collection, but must render its own projection.
 struct ReportCache {
-    query:str="",lease:str="",checkpoint:str="",reply:str="",until:u64=0,
+    config:str="",query:str="",lease:str="",checkpoint:str="",reply:str="",until:u64=0,
 }
 
 struct ReportValidation {

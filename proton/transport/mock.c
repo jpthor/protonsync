@@ -137,7 +137,9 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
             if(len>=sizeof url) return 0;
             memcpy(url,route,len);
             url[len]=0;
-            if(sscanf(url,"/contacts/v4/contacts?Page=%u&PageSize=500",&page)!=1 || page>32) return 0;
+            unsigned size=0;
+            if(sscanf(url,"/contacts/v4/contacts?Page=%u&PageSize=%u",&page,&size)!=2 || page>32 ||
+               (size!=100 && size!=500 && size!=1000)) return 0;
             snprintf(index_name,sizeof index_name,"index%u",page);
             file=index_name;
         }

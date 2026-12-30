@@ -65,6 +65,10 @@ struct Account {
     bootstrap_calendar: str = "",
     contact_cache: ContactCache = ContactCache {},
     scan_budget: u64 = 10000000000,
+    scan_gap:u64=250000000,
+    scan_next:u64=0,
+    scan_listener:i32=-1,
+    sync_resume:u64=0,
     seed: str = "",
     fetch_error:str = "",
     handle_index: Map<str,str> = Map.new<str,str>(),
@@ -233,10 +237,23 @@ fn rotate(mut a: Account) -> bool needs { Vault, ProtonCurl, std.sys.Random } {
 
 fn fetch(mut a: Account, route: str) -> str needs { Vault, ProtonCurl, std.sys.Random } {
     if a.failed { return "" }
+    // One owner serves all paired devices. A throttle on either DAV
+    // service pauses both, without sleeping through a client deadline.
+    let sync=route.starts_with("/contacts/") || route.starts_with("/calendar/")
+    let now=std.perf.now_ns()
+    if sync && now<a.sync_resume {
+        a.fetch_error=read_failure(HttpReply {status:429,retry_after:(a.sync_resume-now+999999999)/1000000000})
+        return ""
+    }
     let res = proton_get(a.uid,a.access,route)
     if res.status == 401 {
         if !rotate(mut a) { return "" }
         res = proton_get(a.uid,a.access,route)
+    }
+    if sync && res.status==429 {
+        let delay=if res.retry_after==std.u64.MAX || res.retry_after==0 {60u64} else {std.num.min(res.retry_after,86400)}
+        a.sync_resume=std.perf.now_ns()+delay*1000000000
+        res.retry_after=delay
     }
     if route.starts_with("/core/v4/addresses/canonical?") && res.status==200 {
         let result=obj(res.body)

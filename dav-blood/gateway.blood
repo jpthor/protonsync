@@ -511,6 +511,14 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     let key=checkpoint_key(cfg,parent,card)
     let query=report_key(req,raw,body)
     let validation=ReportValidation {}
+    // Many phones request small, disjoint groups of hrefs back-to-back.
+    // Revalidate the complete collection with the owner for each group.
+    let multi=query!="" && properties(body).operation=="A:addressbook-multiget"
+    if multi && work.prior.lease!="" && work.prior.config==digest(raw) && started<work.prior.until {
+        if work.prior_cache is .Some(cache) && cache.complete && !cache.rebuilding {
+            validation.sent=work.prior.lease.clone()
+        }
+    }
     if report_matches(work.prior,query,started) {validation.sent=work.prior.lease.clone()}
     if work.prior_cache is .Some(prior) && !prior.complete {validation.cursor=prior.cursor}
     work.health.error=""
@@ -535,8 +543,16 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
         // The owner could have blocked while the checkpoint was changed
         // or the lease elapsed. No cached response can cover either event.
         let ledger=private_file(work.dir,"sync-$key.json",CHECKPOINT_BYTES) ?? return unavailable
-        if ledger=="" || digest(ledger)!=work.prior.checkpoint ||
-           !report_matches(work.prior,query,std.perf.now_ns()) {return unavailable}
+        let now=std.perf.now_ns()
+        if ledger=="" || digest(ledger)!=work.prior.checkpoint || now>=work.prior.until {return unavailable}
+        if multi {
+            let .Some(cache)=work.prior_cache else {return unavailable}
+            restore_cache(mut snapshot,cache,parent)
+            let reply=dispatch(mut snapshot,req,body)
+            if reply.starts_with("HTTP/1.1 207 ") {work.next=work.prior.clone()}
+            return reply
+        }
+        if !report_matches(work.prior,query,now) {return unavailable}
         work.next=work.prior.clone()
         return work.prior.reply.clone()
     }
@@ -623,10 +639,13 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     let reply=dispatch(mut snapshot,req,body)
     work.snapshot=snapshot.clone()
     work.published=.Some(cache_from_snapshot_cursor(snapshot,parent,work.health.name,validation.complete,validation.cursor))
-    if query!="" && validation.complete && validation.issued!="" && reply.len()<=CHECKPOINT_BYTES && reply.starts_with("HTTP/1.1 207 ") &&
-       properties(body).operation=="A:addressbook-query" {
-        work.next=ReportCache {query:move query,lease:move validation.issued,reply:reply.clone(),
+    if card && validation.complete && validation.issued!="" && reply.starts_with("HTTP/1.1 207 ") {
+        work.next=ReportCache {config:digest(raw),lease:move validation.issued,
             checkpoint:digest(persisted),until:started+5000000000}
+        if query!="" && !multi && reply.len()<=CHECKPOINT_BYTES && properties(body).operation=="A:addressbook-query" {
+            work.next.query=move query
+            work.next.reply=reply.clone()
+        }
     }
     reply
 }

@@ -375,6 +375,12 @@ fn warm_store(mut s:ServerState,tenant:u64,single:bool) -> Pending needs {std.os
     let key="$tenant:$name"
     let limit=if s.family.gateways.is_empty() {3u64} else {std.num.min(3,s.family.site.parallel)}
     if s.active.len()>=limit || s.active.contains(key) || s.warming.contains(key) {return pending}
+    // A calendar scan needs multiple calls to this same serial owner.
+    // Leave it the socket between calls, without stalling other tenants.
+    if name=="contacts" && s.active.len()>0 {
+        let health=if single {s.store.health.clone()} else {s.family.gateways[tenant].health.clone()}
+        for h in health {if s.active.contains("$tenant:${h.name}") {return pending}}
+    }
     let _=s.warming.insert(key.clone())
     let _=s.active.insert(key.clone())
     let card=name=="contacts"
@@ -621,8 +627,9 @@ fn parse_request(headers: str) -> Request {
             for b in std.bytes.of_str(value) {
                 if b < 48 || b > 57 { return bad }
             }
-            req.length = std.num.parse_u64(value) ?? 65537
-            if req.length > 65536 { return Request { error: "413 Content Too Large" } }
+            let limit=if req.method=="REPORT" {327680u64} else {65536u64}
+            req.length = std.num.parse_u64(value) ?? (limit+1)
+            if req.length > limit { return Request { error: "413 Content Too Large" } }
         } else if key == "transfer-encoding" || key == "expect" { return bad }
     }
     req
@@ -644,4 +651,12 @@ test "ambiguous HTTP framing fails before dispatch" {
         "Content-Length: -1", "Content-Length: 65537", " Authorization: foo"] {
         assert parse_request("$base$header").error != ""
     }
+}
+
+test "only REPORT accepts a larger bounded body" {
+    assert parse_request("REPORT / HTTP/1.1\r\nContent-Length: 327680").error==""
+    for length in ["327681","18446744073709551616"] {
+        assert parse_request("REPORT / HTTP/1.1\r\nContent-Length: $length").error=="413 Content Too Large"
+    }
+    assert parse_request("PUT / HTTP/1.1\r\nContent-Length: 65537").error=="413 Content Too Large"
 }

@@ -30,7 +30,7 @@ fn contact_failure(raw:str,writing:bool) -> str {
         let wait=60u64
         if row.get("retry_after") is .Some(delay) {
             let n=delay.as_u64() ?? 60
-            if n<=300 {wait=if n==0 {1u64} else {n}}
+            if n<=86400 {wait=if n==0 {1u64} else {n}}
         }
         return response("429 Too Many Requests","Retry-After: $wait\r\n","",false)
     }
@@ -92,7 +92,7 @@ priv fn submission_reply(raw: str, creating: bool) -> str {
 test "DAV contact failures expose only bounded retry signals and never acknowledge ambiguity" {
     let limited=contact_failure(r#"{"contact_error":"APIError","http":429,"retry_after":53,"private":"secret"}"#,false)
     assert limited.starts_with("HTTP/1.1 429 ") && limited.contains("Retry-After: 53\r\n") && !limited.contains("secret")
-    for value in ["301","-5","null",r#""1\r\nInjected""#] {
+    for value in ["86401","-5","null",r#""1\r\nInjected""#] {
         let reply=submission_reply("{\"contact_error\":\"APIError\",\"http\":429,\"retry_after\":$value}",true)
         assert reply.contains("Retry-After: 60\r\n") && !reply.contains("Injected")
     }

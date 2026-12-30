@@ -205,18 +205,18 @@ priv fn multistatus(req: Request, body: str, store: Store, target: Item) -> str 
         }
         xml.push("<D:sync-token>${target.token}</D:sync-token>")
     } else if props.operation.ends_with("-multiget") {
+        let children=Map.new<str,u64>()
+        for i in 0..store.items.len() {
+            if store.items[i].parent==req.path {children.insert(store.items[i].href.clone(),i)}
+        }
         for href in props.hrefs {
-            let found = for item in store.items {
-                if item.parent == req.path && item.href == href {
-                    let row=multistatus_row(item,props,req) ?? return error_reply("507 Insufficient Storage")
-                    if xml.len()+row.len()>33554432 {return error_reply("507 Insufficient Storage")}
-                    xml.push(row)
-                    break true
-                }
-            } else { false }
-            if !found {
-                xml.push("<D:response><D:href>${escape_xml(href)}</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>")
+            let row=if children.lookup(href) is .Some(i) {
+                multistatus_row(store.items[i],props,req) ?? return error_reply("507 Insufficient Storage")
+            } else {
+                "<D:response><D:href>${escape_xml(href)}</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>"
             }
+            if xml.len()+row.len()>33554432 {return error_reply("507 Insufficient Storage")}
+            xml.push(row)
         }
     } else {
         for item in store.items {

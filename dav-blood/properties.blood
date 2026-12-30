@@ -160,7 +160,7 @@ fn properties(raw: str) -> Selection {
                 if !query_value(mut result,content) {return Selection {}}
             } else if value.contains("&") {return Selection {}}
             else if open.name == "D:href" && stack.len() == 1 {
-                if value == "" || result.hrefs.len() >= 64 { return Selection {} }
+                if value == "" || result.hrefs.len() >= 1000 { return Selection {} }
                 result.hrefs.push(value.clone())
             } else if open.name == "D:sync-token" && stack.len() == 1 {
                 result.token = value.clone()

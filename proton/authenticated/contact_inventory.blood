@@ -4,7 +4,7 @@ namespace proton
 // 16,384 contacts and 64 MiB of card bodies cover 3,000–10,000+ records.
 priv const CONTACT_LIMIT: u64 = 16384
 priv const CONTACT_BYTES: u64 = 67108864
-priv const INDEX_PAGES: u64 = 33
+priv const INDEX_PAGES: u64 = 17
 
 // The index defines membership. Bulk export is an unordered source of bodies,
 // may repeat contacts with multiple emails, and may omit phone-only contacts.
@@ -27,7 +27,7 @@ fn inventory_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
         a.contact_cache.report_lease=""
         return result
     }
-    if resumable_scan(a.contact_cache,std.perf.now_ns()) {
+    if resumable_scan(a.contact_cache,std.perf.now_ns()) && a.contact_cache.scan_generation==fixture_digest(a.access) {
         a.contact_cache.report_lease=""
         return result
     }
@@ -92,6 +92,10 @@ priv fn fail_scan(mut a:Account,kind:str) -> Option<CardInventory> {
 }
 
 priv fn save_scan(mut a:Account,generation:str,ids:Vec<str>,revisions:Map<str,str>,exported:Map<str,str>,ready_ids:Vec<str>,ready_bodies:Vec<str>,page:u64,total:u64,bulk_size:u64) {
+    // A new partial set must never inherit a previous delivery's
+    // complete flag. Only the final pass can authorize removals.
+    a.contact_cache.ready_complete=false
+    a.contact_cache.ready_until=0
     a.contact_cache.scan_generation=generation.clone()
     a.contact_cache.scan_ids=ids.clone()
     a.contact_cache.scan_exported=exported.clone()
@@ -129,13 +133,12 @@ priv fn exported_size(exported:Map<str,str>,ids:Vec<str>) -> u64 {
     size
 }
 
-priv fn remember_ready(mut ready_ids:Vec<str>,mut ready_bodies:Vec<str>,id:str,body:str) {
-    for i in 0..ready_ids.len() {
-        if ready_ids[i]==id {
-            ready_bodies[i]=body.clone()
-            return
-        }
+priv fn remember_ready(mut positions:Map<str,u64>,mut ready_ids:Vec<str>,mut ready_bodies:Vec<str>,id:str,body:str) {
+    if positions.lookup(id) is .Some(i) {
+        ready_bodies[i]=body.clone()
+        return
     }
+    positions.insert(id.clone(),ready_ids.len())
     ready_ids.push(id.clone())
     ready_bodies.push(body.clone())
 }
@@ -158,6 +161,15 @@ priv fn abort_scan(mut a:Account,generation:str,ids:Vec<str>,revisions:Map<str,s
     .Some(move partial)
 }
 
+// Space inventory reads per account, including page boundaries and fallback
+// lookups. No parallel requests. A slow fetch already consumes its interval.
+priv fn scan_fetch(mut a:Account,route:str) -> str needs {Vault,ProtonCurl,std.sys.Random} {
+    let now=std.perf.now_ns()
+    if a.scan_next>now && now>=a.sync_resume {ProtonCurl.wait_ms((a.scan_next-now+999999)/1000000)}
+    a.scan_next=std.perf.now_ns()+a.scan_gap
+    fetch(mut a,route)
+}
+
 priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInventory> needs {Vault,ProtonCurl,std.sys.Random} {
     let generation=fixture_digest(a.access)
     let seen=Set.new<str>()
@@ -173,7 +185,7 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
             if !writing {a.fetch_error=scan_timeout(page+1,INDEX_PAGES)}
             return .None
         }
-        let list=obj(fetch(mut a,"/contacts/v4/contacts?Page=$page&PageSize=500"))
+        let list=obj(scan_fetch(mut a,"/contacts/v4/contacts?Page=$page&PageSize=1000"))
         if list.is_empty() {
             // Keep the original provider error and leave any export checkpoint intact.
             if a.fetch_error=="" {return fail_scan(mut a,"parse_error")}
@@ -183,7 +195,7 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
         let n=unsigned_arg(list.root(),"Total",CONTACT_LIMIT+1)
         if n>CONTACT_LIMIT {return fail_scan(mut a,"count_limit")}
         if (page>0 && total!=n) || !rows.is_array() || n<cards.ids.len() ||
-            rows.len()!=std.num.min(n-cards.ids.len(),500) {return fail_scan(mut a,"parse_error")}
+            rows.len()!=std.num.min(n-cards.ids.len(),1000) {return fail_scan(mut a,"parse_error")}
         total=n
         let it=rows.elems()
         while it.next(rows) is .Some(row) {
@@ -194,7 +206,7 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
             let reusable=false
             if total>=50 && !writing && (unsigned_arg(row,"ModifyTime",0)>0 || unsigned_arg(row,"UpdateTime",0)>0) {
                 let key="rev:${fixture_digest(row.encode())}"
-                reusable=a.contact_cache.until>now && a.contact_cache.bodies.lookup(key).is_some()
+                reusable=a.contact_cache.bodies_until>now && a.contact_cache.bodies.lookup(key).is_some()
                 revisions.insert(id.clone(),move key)
             }
             if !reusable {missing+=1}
@@ -206,6 +218,7 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
     let bulk=total>=50 && missing>=(total+49)/50
     let pages=if bulk {(total+49)/50} else {0u64}
     let exported=Map.new<str,str>()
+    let positions=Map.new<str,u64>()
     let ready_ids:Vec<str>=[]
     let ready_bodies:Vec<str>=[]
     let bulk_size=0u64
@@ -219,11 +232,11 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
         if bulk_size>CONTACT_BYTES {return fail_scan(mut a,"size_limit")}
         for id in a.contact_cache.scan_ready_ids {
             let body=exported.get(id) ?? ""
-            if body!="" {remember_ready(mut ready_ids,mut ready_bodies,id.clone(),body)}
+            if body!="" {remember_ready(mut positions,mut ready_ids,mut ready_bodies,id.clone(),body)}
         }
         for id in cards.ids {
             let body=exported.get(id) ?? ""
-            if body!="" {remember_ready(mut ready_ids,mut ready_bodies,id.clone(),body)}
+            if body!="" {remember_ready(mut positions,mut ready_ids,mut ready_bodies,id.clone(),body)}
         }
     }
     if bulk {
@@ -231,7 +244,7 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
             if std.perf.now_ns()>=deadline {
                 return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),ready_ids.clone(),ready_bodies.clone(),page,total,bulk_size,pages,writing,true)
             }
-            let doc=obj(fetch(mut a,"/contacts/v4/contacts/export?Page=$page&PageSize=50"))
+            let doc=obj(scan_fetch(mut a,"/contacts/v4/contacts/export?Page=$page&PageSize=50"))
             if doc.is_empty() {
                 if !writing {
                     return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),ready_ids.clone(),ready_bodies.clone(),page,total,bulk_size,pages,writing,false)
@@ -249,20 +262,21 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
                 if (exported.get(id) ?? body)!=body {return fail_scan(mut a,"parse_error")}
                 if exported.lookup(id).is_none() {bulk_size+=body.len()}
                 if bulk_size>CONTACT_BYTES {return fail_scan(mut a,"size_limit")}
-                remember_ready(mut ready_ids,mut ready_bodies,id.clone(),body.clone())
+                remember_ready(mut positions,mut ready_ids,mut ready_bodies,id.clone(),body.clone())
                 exported.insert(id.clone(),move body)
             }
-            if !writing {
-                save_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),ready_ids.clone(),ready_bodies.clone(),page+1,total,bulk_size)
-            }
-            if std.perf.now_ns()>=deadline {
+            // Hand the serialized socket back to a queued calendar request
+            // at a page boundary. Don't re-read the index for every card.
+            if std.perf.now_ns()>=deadline || (!writing && page+1<pages && page+1-start>=4 && ProtonCurl.queued(a.scan_listener)) {
                 return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),ready_ids.clone(),ready_bodies.clone(),page+1,total,bulk_size,pages,writing,true)
             }
             if rows.len()<50 {break}
         }
     }
-    let until=if a.contact_cache.until>now {a.contact_cache.until} else {now+5000000000}
-    let next=ContactCache {until}
+    // A fresh index is mandatory. Repeated reads cannot extend the lifetime
+    // of an unchanged card, or turn a revision match into a REPORT lease.
+    let expires=if a.contact_cache.bodies_until>now {a.contact_cache.bodies_until} else {now+300000000000}
+    let next=ContactCache {until:now+5000000000,bodies_until:expires}
     let size=0u64
     let reused=false
     let fetched=0u64
@@ -274,12 +288,13 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
         }
         let key=revisions.get(id) ?? ""
         let body=exported.get(id) ?? ""
-        if !bulk && key!="" {
+        if !bulk && body=="" && key!="" {
             body=cached_card(a.contact_cache,key,std.perf.now_ns())
             if body!="" {reused=true}
         }
-        if body=="" {
-            let raw=fetch(mut a,"/contacts/v4/contacts/$id")
+        let looked_up=body==""
+        if looked_up {
+            let raw=scan_fetch(mut a,"/contacts/v4/contacts/$id")
             if raw=="" {
                 if !writing {
                     return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),ready_ids.clone(),ready_bodies.clone(),pages,total,bulk_size,pages,writing,false)
@@ -296,25 +311,27 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
         size+=body.len()
         if size>CONTACT_BYTES {return fail_scan(mut a,"size_limit")}
         if key!="" {next.bodies.insert(key.clone(),body.clone())}
-        remember_ready(mut ready_ids,mut ready_bodies,id.clone(),body.clone())
+        remember_ready(mut positions,mut ready_ids,mut ready_bodies,id.clone(),body.clone())
         kept_ids.push(id.clone())
         kept_bodies.push(move body)
-        fetched+=1
-        if !writing && fetched%50==0 {
-            save_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),ready_ids.clone(),ready_bodies.clone(),pages,total,bulk_size)
+        if looked_up {fetched+=1}
+        if looked_up && !writing && fetched%4==0 && kept_ids.len()<total && ProtonCurl.queued(a.scan_listener) {
+            return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),ready_ids.clone(),ready_bodies.clone(),pages,total,bulk_size,pages,writing,true)
         }
     }
     let finished=std.perf.now_ns()
     if a.failed || generation!=fixture_digest(a.access) || finished>=deadline ||
-        (reused && finished>=a.contact_cache.until) {
+        (reused && finished>=a.contact_cache.bodies_until) {
         if !writing && finished>=deadline {
             return abort_scan(mut a,generation,cards.ids.clone(),freshness.clone(),exported.clone(),ready_ids.clone(),ready_bodies.clone(),pages,total,bulk_size,pages,writing,true)
         }
         return fail_scan(mut a,"parse_error")
     }
     if !writing {
-        next.scan_ready_ids=ready_ids.clone()
-        next.scan_ready_bodies=ready_bodies.clone()
+        // Preserve arrival order across the partial-to-complete transition.
+        // Export order can differ from the authoritative index order.
+        kept_ids=move ready_ids
+        kept_bodies=move ready_bodies
         a.contact_cache=move next
     }
     cards.ids=move kept_ids
@@ -346,11 +363,20 @@ test "partial contact scans stay resumable without becoming a report cache" {
     assert reuse_saved(saved,prior,current,["a"]).lookup("a").is_none()
     current.insert("a","rev1")
     assert (reuse_saved(saved,prior,current,["a"]).get("a") ?? "")=="old"
+    let positions=Map.new<str,u64>()
     let ready_ids:Vec<str>=[]
     let ready_bodies:Vec<str>=[]
-    remember_ready(mut ready_ids,mut ready_bodies,"b","card-b")
+    remember_ready(mut positions,mut ready_ids,mut ready_bodies,"b","card-b")
     let partial=collect_exported(ready_ids,ready_bodies,1,4)
     assert !partial.complete && partial.bodies.len()==1 && partial.page==2 && partial.pages==4
-    remember_ready(mut ready_ids,mut ready_bodies,"b","card-b2")
+    remember_ready(mut positions,mut ready_ids,mut ready_bodies,"b","card-b2")
     assert ready_bodies.len()==1 && ready_bodies[0]=="card-b2"
+}
+
+test "a partial refresh retires completed delivery and conditional reads" {
+    let a=Account {token:"",expected:"id",calendar:"",address:"",contact_access:true,mail:false,blocked:[]}
+    a.contact_cache=ContactCache {ready_complete:true,ready_until:100,until:100,report_lease:"old"}
+    save_scan(mut a,"gen",["id"],Map.new<str,str>(),Map.new<str,str>(),["id"],["card"],1,60,4)
+    assert !a.contact_cache.ready_complete && a.contact_cache.ready_until==0
+    assert !current_report(a.contact_cache,"old",1)
 }

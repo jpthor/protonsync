@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestContactRevisionRecovery(t *testing.T) {
@@ -72,16 +73,20 @@ func TestContactRevisionRecovery(t *testing.T) {
 	write("contact.json", record{"Code": 1000, "Contact": card("entry0", "Restored")})
 	check("Restored")
 	status := dir + "/index0.json.status"
-	if err := os.WriteFile(status, []byte("429 53"), 0600); err != nil {
+	if err := os.WriteFile(status, []byte("429 1"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	delete(args, "report_lease")
-	if r := call("contact_snapshot", args); r["http"] != float64(429) || r["retry_after"] != float64(53) || r["cards"] != nil {
+	if r := call("contact_snapshot", args); r["http"] != float64(429) || r["retry_after"] != float64(1) || r["cards"] != nil {
 		t.Fatal("throttle lost or stale body")
 	}
 	if err := os.Remove(status); err != nil {
 		t.Fatal(err)
 	}
+	if r := call("contact_snapshot", args); r["http"] != float64(429) || r["cards"] != nil {
+		t.Fatal("owner ignored rate limit after upstream recovered")
+	}
+	time.Sleep(1050 * time.Millisecond)
 	// Identical revisions cannot resurrect pre-failure bodies.
 	rows[0] = card("entry0", "Recovered")
 	write("bulk0.json", record{"Code": 1000, "Contacts": rows[:50]})

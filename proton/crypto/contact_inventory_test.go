@@ -4,12 +4,15 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBulkContacts(t *testing.T) {
@@ -29,8 +32,8 @@ func TestBulkContacts(t *testing.T) {
 			export = append(export, row)
 		}
 	}
-	for i := 0; i < count; i += 500 {
-		write(fmt.Sprintf("index%d.json", i/500), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+500, count)]})
+	for i := 0; i < count; i += 1000 {
+		write(fmt.Sprintf("index%d.json", i/1000), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+1000, count)]})
 	}
 	for i, j := 0, len(export)-1; i < j; i, j = i+1, j-1 {
 		export[i], export[j] = export[j], export[i]
@@ -39,7 +42,18 @@ func TestBulkContacts(t *testing.T) {
 	for i := 0; i < len(export); i += 50 {
 		write(fmt.Sprintf("bulk%d.json", i/50), record{"Code": 1000, "Contacts": export[i:min(i+50, len(export))]})
 	}
-	result := completeSnapshot(t, call, args)
+	batches := 0
+	result := completeSnapshot(t, func(op string, req record) record {
+		batches++
+		r := call(op, req)
+		if batches < 3 && (r["complete"] != false || r["next"] != float64(batches*1000)) {
+			t.Fatal("expected 1,000 contacts in each full local batch", batches, r["next"])
+		}
+		return r
+	}, args)
+	if batches != 3 {
+		t.Fatal("unexpected number of local batches", batches)
+	}
 	items := result["cards"].([]any)
 	if len(items) != count || !snapshotHas(items, "UID:c0000") || !snapshotHas(items, "UID:c2968") {
 		t.Fatal("wrong inventory order")
@@ -48,7 +62,7 @@ func TestBulkContacts(t *testing.T) {
 	if r := call("contact_snapshot", args); snapshotReady(r) {
 		t.Fatal("accepted conflicting export")
 	}
-	write("index1.json", record{"Code": 1000, "Total": count + 1, "Contacts": index[500:1000]})
+	write("index1.json", record{"Code": 1000, "Total": count + 1, "Contacts": index[1000:2000]})
 	if r := call("contact_snapshot", args); snapshotReady(r) {
 		t.Fatal("accepted changing index")
 	}
@@ -69,8 +83,12 @@ func TestContactScanResume(t *testing.T) {
 		body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + id + "\r\nFN:Example\r\nTEL:tel:+15550100\r\nEND:VCARD\r\n"
 		export = append(export, record{"ID": id, "Cards": []record{{"Data": body, "Type": 0}}})
 	}
-	for i := 0; i < count; i += 500 {
-		write(fmt.Sprintf("index%d.json", i/500), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+500, count)]})
+	// Export order is independent of membership order, including the final page.
+	for i, j := 0, len(export)-1; i < j; i, j = i+1, j-1 {
+		export[i], export[j] = export[j], export[i]
+	}
+	for i := 0; i < count; i += 1000 {
+		write(fmt.Sprintf("index%d.json", i/1000), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+1000, count)]})
 	}
 	for i := 0; i < len(export); i += 50 {
 		write(fmt.Sprintf("bulk%d.json", i/50), record{"Code": 1000, "Contacts": export[i:min(i+50, len(export))]})
@@ -139,8 +157,8 @@ func TestContactScanRevisionResume(t *testing.T) {
 		export = append(export, card(id, "Initial"))
 	}
 	list := func() {
-		for i := 0; i < count; i += 500 {
-			write(fmt.Sprintf("index%d.json", i/500), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+500, count)]})
+		for i := 0; i < count; i += 1000 {
+			write(fmt.Sprintf("index%d.json", i/1000), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+1000, count)]})
 		}
 	}
 	list()
@@ -306,16 +324,20 @@ func TestLargeContactSnapshotBatches(t *testing.T) {
 	if total <= 5*1024*1024 {
 		t.Fatal("fixture did not exceed 5 MiB", total)
 	}
-	for i := 0; i < count; i += 500 {
-		write(fmt.Sprintf("index%d.json", i/500), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+500, count)]})
+	for i := 0; i < count; i += 1000 {
+		write(fmt.Sprintf("index%d.json", i/1000), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+1000, count)]})
 	}
 	for i := 0; i < len(export); i += 50 {
 		write(fmt.Sprintf("bulk%d.json", i/50), record{"Code": 1000, "Contacts": export[i:min(i+50, len(export))]})
 	}
 	first := call("contact_snapshot", record{"address": args["address"], "account_identity": pin, "offset": 0})
 	cards, _ := first["cards"].([]any)
-	if first["complete"] != false || len(cards) == 0 || len(cards) > 50 {
-		t.Fatal("large snapshot did not return a bounded batch", first)
+	size := 0
+	for _, c := range cards {
+		size += len(c.(string))
+	}
+	if first["complete"] != false || len(cards) <= 50 || len(cards) > 1000 || size > 1<<20 {
+		t.Fatal("large snapshot did not return a bounded batch", len(cards), size)
 	}
 	result := completeSnapshot(t, call, args)
 	items := result["cards"].([]any)
@@ -396,8 +418,8 @@ func TestContactIndexFailureKeepsExportCheckpoint(t *testing.T) {
 		body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + id + "\r\nFN:Example\r\nTEL:tel:+15550100\r\nEND:VCARD\r\n"
 		export = append(export, record{"ID": id, "Cards": []record{{"Data": body, "Type": 0}}})
 	}
-	for i := 0; i < count; i += 500 {
-		write(fmt.Sprintf("index%d.json", i/500), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+500, count)]})
+	for i := 0; i < count; i += 1000 {
+		write(fmt.Sprintf("index%d.json", i/1000), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+1000, count)]})
 	}
 	for i := 0; i < len(export); i += 50 {
 		write(fmt.Sprintf("bulk%d.json", i/50), record{"Code": 1000, "Contacts": export[i:min(i+50, len(export))]})
@@ -426,16 +448,20 @@ func TestContactIndexFailureKeepsExportCheckpoint(t *testing.T) {
 	if len(before) == 0 {
 		t.Fatal("first scan exported no pages", first)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "index1.json.status"), []byte("429 53"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "index1.json.status"), []byte("429 1"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	failed := call("contact_snapshot", args)
-	if failed["http"] != float64(429) || failed["retry_after"] != float64(53) || failed["contact_error"] != "APIError" {
+	if failed["http"] != float64(429) || failed["retry_after"] != float64(1) || failed["contact_error"] != "APIError" {
 		t.Fatal("index failure lost the provider retry", failed)
 	}
 	if err := os.Remove(filepath.Join(dir, "index1.json.status")); err != nil {
 		t.Fatal(err)
 	}
+	if r := call("contact_snapshot", args); r["http"] != float64(429) || len(readPages()) != len(before) {
+		t.Fatal("retry reached provider during cooldown")
+	}
+	time.Sleep(1050 * time.Millisecond)
 	_ = call("contact_snapshot", args)
 	after := readPages()
 	if len(after) <= len(before) {
@@ -461,8 +487,8 @@ func TestContactExportFailureKeepsProviderRetry(t *testing.T) {
 		body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + id + "\r\nFN:Example\r\nTEL:tel:+15550100\r\nEND:VCARD\r\n"
 		export = append(export, record{"ID": id, "Cards": []record{{"Data": body, "Type": 0}}})
 	}
-	for i := 0; i < count; i += 500 {
-		write(fmt.Sprintf("index%d.json", i/500), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+500, count)]})
+	for i := 0; i < count; i += 1000 {
+		write(fmt.Sprintf("index%d.json", i/1000), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+1000, count)]})
 	}
 	for i := 0; i < len(export); i += 50 {
 		write(fmt.Sprintf("bulk%d.json", i/50), record{"Code": 1000, "Contacts": export[i:min(i+50, len(export))]})
@@ -510,8 +536,8 @@ func TestContactResumeKeepsCurrentExportBody(t *testing.T) {
 		write(id+".json", record{"Code": 1000, "Contact": card(id, "Initial")})
 	}
 	list := func() {
-		for i := 0; i < count; i += 500 {
-			write(fmt.Sprintf("index%d.json", i/500), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+500, count)]})
+		for i := 0; i < count; i += 1000 {
+			write(fmt.Sprintf("index%d.json", i/1000), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+1000, count)]})
 		}
 	}
 	list()
@@ -547,5 +573,59 @@ func TestContactResumeKeepsCurrentExportBody(t *testing.T) {
 	items, _ := result["cards"].([]any)
 	if !snapshotReady(result) || len(items) != count || !snapshotHas(items, "FN:Changed\r\n") {
 		t.Fatal("resume discarded a body fetched during the current export", result)
+	}
+}
+
+func TestContactExportYieldsToQueuedCalendar(t *testing.T) {
+	t.Setenv("VM_EXPORT_DELAY_MS", "50")
+	t.Setenv("VM_BULK_CAPTURE", "1")
+	dir, write, call := startDriveFixture(t, record{"contacts": true, "calendar_id": "primary", "worker_calendar": true})
+	write("calendars.json", record{"Code": 1000, "Calendars": []record{{"ID": "primary"}}})
+	var index, cards []record
+	for i := 0; i < 1000; i++ {
+		id := fmt.Sprintf("c%04d", i)
+		index = append(index, record{"ID": id, "ModifyTime": 1})
+		body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + id + "\r\nFN:Example\r\nEND:VCARD\r\n"
+		cards = append(cards, record{"ID": id, "Cards": []record{{"Data": body, "Type": 0}}})
+	}
+	write("index0.json", record{"Code": 1000, "Total": len(index), "Contacts": index})
+	for i := 0; i < len(cards); i += 50 {
+		write(fmt.Sprintf("bulk%d.json", i/50), record{"Code": 1000, "Contacts": cards[i : i+50]})
+	}
+	pin := fmt.Sprintf("%x", sha256.Sum256([]byte(`["account","fixture-owner"]`)))
+	args := record{"address": "fixture@example.invalid", "account_identity": pin, "offset": 0}
+	conn := fixture[net.Conn](t)(net.DialTimeout("unix", filepath.Join(dir, "socket"), time.Second))
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(8 * time.Second))
+	if err := json.NewEncoder(conn).Encode([]any{strings.Repeat("a", 64), "contact_snapshot", args}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "bulk.pages")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("export did not start")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Drain the contact reply concurrently so the owner can accept the calendar socket.
+	var first record
+	decoded := make(chan error, 1)
+	go func() { decoded <- json.NewDecoder(conn).Decode(&first) }()
+	if call("list_calendars", record{"supports_pins": true}) == nil {
+		t.Fatal("calendar failed while exporting contacts")
+	}
+	if err := <-decoded; err != nil {
+		t.Fatal(err)
+	}
+	if first["complete"] != false || first["next"] == nil || first["uids"] != nil {
+		t.Fatal("export did not yield safely")
+	}
+	args["offset"] = first["next"]
+	last := call("contact_snapshot", args)
+	if !snapshotReady(last) || len(last["uids"].([]any)) != 1000 || len(first["cards"].([]any))+len(last["cards"].([]any)) != 1000 {
+		t.Fatal("incomplete resume")
 	}
 }

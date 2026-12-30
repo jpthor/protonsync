@@ -44,7 +44,7 @@ fn read_failure(reply:HttpReply) -> str {
         if code<1000000 && code!=1000 && code!=1001 {info.push(",\"code\":$code")}
     }
     if reply.status>=400 && reply.status<=599 {info.push(",\"http\":${reply.status}")}
-    if reply.status==429 && reply.retry_after<=300 {info.push(",\"retry_after\":${reply.retry_after}")}
+    if reply.status==429 && reply.retry_after<=86400 {info.push(",\"retry_after\":${reply.retry_after}")}
     "{$info}"
 }
 

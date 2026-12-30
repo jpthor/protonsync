@@ -228,6 +228,7 @@ fn opened_resource(mut a: Account, raw: str, id: str, event: bool) -> str needs 
 // Account re-binding clears the map, including on a token refresh.
 struct ContactCache {
     report_lease:str="",
+    bodies_until:u64=0,
     until: u64 = 0,
     bodies: Map<str,str> = Map.new<str,str>(),
     // Incomplete bulk export pages survive a per-request deadline so the
@@ -250,7 +251,7 @@ struct ContactCache {
 }
 
 // A conditional DAV query may reuse the latest successful snapshot only.
-// The same fixed deadline governs both rendered cards and the query lease.
+// The five-second lease is independent of the revision cache.
 // A fresh scan, local mutation, account rebind or scan failure retires it.
 fn current_report(cache:ContactCache,lease:str,now:u64) -> bool {
     now<cache.until && cache.report_lease!="" && std.crypto.ct_eq(cache.report_lease,lease)
@@ -270,7 +271,7 @@ test "contact REPORT leases never outlive their original inventory" {
 }
 
 fn cached_card(cache: ContactCache, key: str, now: u64) -> str {
-    if now >= cache.until { return "" }
+    if now >= cache.bodies_until { return "" }
     cache.bodies.get(key) ?? ""
 }
 
@@ -280,7 +281,7 @@ fn contact_scan_budget(a:Account) -> u64 {
     10000000000
 }
 
-priv const SNAPSHOT_BATCH: u64 = 50
+priv const SNAPSHOT_BATCH: u64 = 1000
 priv const SNAPSHOT_BATCH_BYTES: u64 = 1048576
 priv const SNAPSHOT_FRAME: u64 = 8388608
 
@@ -324,22 +325,19 @@ priv fn contact_snapshot(mut a: Account, account: str, offset: u64, sliced: bool
             return "{\"contact_error\":\"parse_error\"}"
         }
         cards=found
-        let ready_ids=if cards.complete {cards.ids.clone()} else {a.contact_cache.scan_ready_ids.clone()}
-        let ready_bodies=if cards.complete {cards.bodies.clone()} else {cards.bodies.clone()}
         if cards.complete {
-            a.contact_cache.scan_ready_ids=ready_ids.clone()
-            a.contact_cache.scan_ready_bodies=ready_bodies.clone()
+            a.contact_cache.scan_ready_ids=cards.ids.clone()
+            a.contact_cache.scan_ready_bodies=cards.bodies.clone()
             a.contact_cache.ready_complete=true
             a.contact_cache.ready_until=std.perf.now_ns()+600000000000
         }
     }
-    let ready_bodies=cards.bodies.clone()
+    let ready_bodies=move cards.bodies
     let requested=if sliced {offset} else {a.contact_cache.deliver_at}
     // A refresh can rebuild the ready list more slowly than the caller
     // cursor. Keep the requested offset instead of rewinding to zero.
     let start=if requested>ready_bodies.len() {ready_bodies.len()} else {requested}
-    let batched=sliced || ready_bodies.len()>SNAPSHOT_BATCH
-    let delivered=if batched {snapshot_slice(ready_bodies.clone(),start)} else {(ready_bodies.clone(),ready_bodies.len())}
+    let delivered=snapshot_slice(ready_bodies,start)
     let batch=delivered.0
     let next=delivered.1
     let done=cards.complete && next>=ready_bodies.len()
@@ -362,7 +360,7 @@ priv fn contact_snapshot(mut a: Account, account: str, offset: u64, sliced: bool
 }
 
 test "cached decryption requires identical source and unexpired generation" {
-    let cache = ContactCache { until: 101 }
+    let cache = ContactCache { bodies_until: 101 }
     cache.bodies.insert("source","plaintext")
     assert cached_card(cache,"source",100) == "plaintext"
     assert cached_card(cache,"other",100) == ""

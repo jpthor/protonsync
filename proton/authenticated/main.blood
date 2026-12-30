@@ -53,6 +53,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.L
         account.seed = owner_nonce() ?? { return 3 }
         if !bind_session(mut account) { return 3 }
         if PrivateOwner.fixture()==1 {
+            account.scan_gap=0
             if std.sys.Env.var("VM_CONTACT_SCAN_NS") is .Some(text) {
                 let budget=std.num.parse_u64(text) ?? 0
                 if budget>0 && budget<=30000000000 {account.scan_budget=budget}
@@ -94,6 +95,7 @@ priv fn listen_account(mut a: Account, dir: str,remote:bool) -> u8 needs { std.o
     if current=="" {return 2}
     defer release_adapter(path,uid,a.expected,current)
     record_adapter(marker,current)?
+    a.scan_listener=listener.borrow().raw_fd()
     while !a.failed {
         let client = std.os.unix_accept(listener)?
         defer std.os.close(move client)?

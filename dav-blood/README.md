@@ -119,7 +119,9 @@ snapshot with its pin in one socket round trip. Calendar scans and older
 fixture owners use separate pin checks before and after the scan.
 The gateway bounds a complete scan to 30 seconds. The native owner supports
 up to 16,384 contacts and 64 MiB of card bodies. Snapshot replies hand off
-bounded batches of newly fetched cards so each IPC payload stays small.
+up to 1,000 cards or 1 MiB of card bodies at a time. Large records and
+in-progress scans can produce smaller batches. Phones choose how many
+resources to request.
 Each calendar is limited to 128 events and 1 MiB of bodies.
 A complete contact index defines membership. Bulk exports provide the cards,
 and individual reads recover omitted records such as phone-only contacts.
@@ -134,7 +136,11 @@ the same device, permissions, configuration, depth, query bytes and sync
 checkpoint. The gateway checks the owner over the private socket on every
 request. The owner can confirm the previous inventory for at most five
 seconds from the start of the scan. Hits never extend that deadline.
-An external contact edit may take that long to appear in a repeated query.
+For a burst of CardDAV multigets the same owner confirmation can authorize
+reuse of a complete in-memory collection with an unchanged configuration
+and checkpoint. Each request still authenticates independently, checks
+its grant and renders its own requested properties and hrefs.
+An external contact edit may take up to five seconds to appear in this window.
 Local contact mutations, a new scan, account changes and failed scans
 invalidate reuse. The gateway never writes response bodies to disk.
 An expired response can remain allocated while the gateway is idle.
@@ -328,12 +334,21 @@ An interruption after redemption may require revoking the grant and
 repeating pairing. Only exercise this flow on a trusted test setup.
 
 On a full snapshot the native owner reads the contact index. It can
-reuse rendered vCards for up to five seconds when the indexed revision
-or complete source response matches. A confirmed repeat query within
-that window skips remote reads. The next successful snapshot replaces
-the set. Rebinding the account clears it. Data can remain allocated
+reuse rendered vCards for up to five minutes when the indexed revision
+or complete source response matches. Hits do not extend that expiry.
+Only the separate five-second confirmation above can skip the index.
+The next successful snapshot replaces the set. Rebinding the account clears it. Data can remain allocated
 during idle periods. Missing, invalid or changed records encountered
 during a scan cannot fall back to an old vCard.
+
+Inventory reads follow the [Proton web client defaults](https://github.com/ProtonMail/WebClients/blob/main/packages/shared/lib/api/contacts.ts)
+of 1,000 metadata rows and 50 contacts per bulk export page. The account
+process spaces contact inventory requests at least 250 ms apart and yields
+between groups of pages when another client is waiting. A 429 on a contact
+or calendar fetch pauses both services' provider reads in that process for
+the indicated delay (up to a day, with 60 seconds for an absent or zero
+delay). Avoid restarting the owner during cooldown. Separate accounts
+on one IP can still encounter upstream limits. Stagger initial imports.
 
 ### Opt-in contact mutations
 
@@ -524,7 +539,8 @@ listing, `calendar_event` is reading or rendering an event, and
 the gateway exhausted its 30-second budget at that step. This includes
 time spent waiting for the account process.
 The HTTP read and write deadlines are five seconds each. Headers are
-limited to 16 KiB and request bodies to 64 KiB. The synthetic store accepts up to
+limited to 16 KiB. REPORT bodies are limited to 320 KiB and other bodies
+to 64 KiB. The synthetic store accepts up to
 128 resources across both collections and 1 MiB per collection. The
 parser accepts a subset of HTTP, XML, vCard and iCalendar. It rejects
 chunked requests, DTDs, XML entities, scheduling and nested calendar
@@ -548,7 +564,7 @@ PROPFIND supports named properties, `propname`, `allprop` and `include`.
 Unscanned collections report unavailable change tokens in a 503 property
 status. REPORT supports address book and VEVENT property and parameter
 filters, text and absence tests, CardDAV `anyof` and `allof`, partial field
-selection and up to 64 direct-child multiget hrefs. Partial responses keep
+selection and up to 1,000 direct-child multiget hrefs. Partial responses keep
 the stored vCard version. For recurring calendars, [CalDAV expansion](https://www.rfc-editor.org/rfc/rfc4791.html#section-9.6.5)
 uses a bounded UTC window, applies exceptions and detached instances, and
 preserves the original resource ETag. The limits are 4,096 ordinary

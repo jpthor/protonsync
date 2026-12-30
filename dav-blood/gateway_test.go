@@ -304,6 +304,13 @@ func TestPinnedGateway(t *testing.T) {
 	if !strings.Contains(first, "Fixture Contact") || report(query, true, confirmed, 207) != first {
 		t.Fatal("warm report differs from cold inventory")
 	}
+	const get = `<C:addressbook-multiget xmlns:C="urn:ietf:params:xml:ns:carddav" xmlns:D="DAV:"><D:prop><C:address-data/></D:prop><D:href>`
+	const endGet = `</D:href></C:addressbook-multiget>`
+	found := report(get+collection+digest("person")+".vcf"+endGet, true, confirmed, 207)
+	missing := report(get+collection+"absent.vcf"+endGet, true, confirmed, 207)
+	if !strings.Contains(found, "Fixture Contact") || strings.Contains(missing, "Fixture Contact") || !strings.Contains(missing, "404 Not Found") {
+		t.Fatal("multiget failed to render the current hrefs from the confirmed inventory")
+	}
 	// An unchanged collection can retain a valid checkpoint whose exact
 	// bytes differ from a fresh encoding (e.g. a different source order).
 	original, err := os.ReadFile(ledger)
@@ -595,14 +602,18 @@ func TestPinnedGateway(t *testing.T) {
 	if strings.Count(full, ".vcf</D:href>") != 2969 {
 		t.Fatal("bulk inventory truncated")
 	}
-	hrefs := ""
-	for i := 0; i < 50; i++ {
-		hrefs += "<D:href>" + contacts + digest(fmt.Sprintf("person-%d", i)) + ".vcf</D:href>"
+	var rows strings.Builder
+	for i := 0; i < 1000; i++ {
+		rows.WriteString("<D:href>" + contacts + digest(fmt.Sprintf("person-%d", i)) + ".vcf</D:href>")
 	}
+	hrefs := rows.String()
 	multi := call("REPORT", contacts, `<C:addressbook-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav"><D:prop><D:getetag/><C:address-data/></D:prop>`+hrefs+"</C:addressbook-multiget>", 207)
-	if strings.Count(multi, "BEGIN:VCARD") != 50 {
+	if len(hrefs) <= 65536 || strings.Count(multi, "BEGIN:VCARD") != 1000 {
 		t.Fatal("phone multiget failed after delayed response")
 	}
+	prefix := `<C:addressbook-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav"><D:prop><D:getetag/></D:prop>`
+	call("REPORT", contacts, prefix+hrefs+"<D:href>"+contacts+"extra.vcf</D:href></C:addressbook-multiget>", 400)
+	call("REPORT", contacts, prefix+hrefs[:strings.LastIndex(hrefs, "<D:href>")]+"<D:href>/protonsync/default/event.ics</D:href></C:addressbook-multiget>", 403)
 	bulk.Store(false)
 	sync("contacts", "", 207)
 	grant["calendar_identities"] = []string{base}

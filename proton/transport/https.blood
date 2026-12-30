@@ -12,6 +12,8 @@ extern service ProtonIO {
 }
 
 service ProtonCurl {
+    fn wait_ms(ms:u64);
+    fn queued(fd:i32)->bool;
     fn drive(uid:str,token:str,method:str,target:str,body:[u8],mut out:std.bytes.Bytes)->u64;
     fn post_invite(origin:str,proof:str)->str;
     fn upload_mail(uid:[u8],access:[u8],data:[u8],mut output:[u8])->u64;
@@ -27,7 +29,9 @@ fn close_session(slot:std.sync.Shared<std.sync.Mutex<HttpState>>) needs {ProtonI
 
 // Each owner has its own bounded idle TLS socket. An overflow handoff and
 // its consuming read keep exclusive ownership, without a retry.
-layer HttpSession: ProtonCurl needs {ProtonIO,std.os.Libc,std.sys.Env} {
+layer HttpSession: ProtonCurl needs {ProtonIO,std.os.Libc,std.sys.Env,std.sys.Clock} {
+    fn wait_ms(ms:u64) {std.time.sleep(std.time.millis(ms.to_i64()))}
+    fn queued(fd:i32)->bool {fd>=0 && std.os.term_poll(fd,std.os.POLLIN,0)>0}
     let slot:std.sync.Shared<std.sync.Mutex<HttpState>>=std.sync.Shared.new(std.sync.Mutex.new(HttpState {}))
     defer close_session(slot)
     fn drive(uid:str,token:str,method:str,target:str,body:[u8],mut out:std.bytes.Bytes)->u64 {
@@ -105,7 +109,7 @@ priv fn http_query(kind: str, query: str) -> bool {
         let value = part[pair[0].len() + 1..part.len()]
         let valid = match pair[0] {
             "Page" => http_decimal(value, 10000),
-            "PageSize" => (kind == "mail" && http_decimal(value,100) && !value.starts_with("0")) || value == "100" || (kind == "index" && value == "1000") || (kind == "contacts" && value == "500"),
+            "PageSize" => (kind == "mail" && http_decimal(value,100) && !value.starts_with("0")) || value == "100" || (kind == "index" && value == "1000") || (kind == "contacts" && (value == "500" || value == "1000")),
             "LabelID" => kind == "mail" && valid_handle(value),
             "From" | "To" | "Subject" | "ConversationID" => kind=="mail" && canonical_search(value),
             "Attachments" => kind=="mail" && value=="1",
@@ -296,6 +300,7 @@ test "Proton HTTPS accepts only bounded reads at the intended origin" {
         "/calendar/v1", "/calendar/v1/cal_1/bootstrap", "/calendar/v1/cal_1/events/evt==",
         "/calendar/v1/cal_1/events?Start=1&End=2000&Timezone=UTC&PageSize=100&Type=4&Page=0",
         "/contacts/v4/contacts/emails?PageSize=1&Page=0",
+        "/contacts/v4/contacts?Page=0&PageSize=1000", "/contacts/v4/contacts/export?Page=0&PageSize=50",
         "/contacts/v4/contacts?Page=0&PageSize=500", "/contacts/v4/contacts/opaque",
         "/mail/v4/messages?LabelID=0&Page=0&PageSize=100"] {
         assert http_read_route(path)
@@ -303,6 +308,7 @@ test "Proton HTTPS accepts only bounded reads at the intended origin" {
     for path in ["/auth/v4", "", "//example.invalid", "https://mail.proton.me/api/core/v4/users",
         "/core/v4/users?", "/core/v4/users#fragment", "/mail/v4/messages",
         "/mail/v4/messages?LabelID=0&Page=0&Page=1&PageSize=100",
+        "/contacts/v4/contacts/export?Page=0&PageSize=1000", "/contacts/v4/contacts?Page=0&PageSize=1001",
         "/contacts/v4/contacts/export", "/calendar/v1/../events/e1",
         "/calendar/v1/a/events?Start=1&End=2&Page=0&PageSize=100&Type=7",
         "/mail/v4/messages/%2f", "/mail/v4/messages/hello\n", "/mail/v4/messages/.."] {
