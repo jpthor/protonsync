@@ -2146,6 +2146,160 @@ func TestActivatedFamilyDAV(t *testing.T) {
 		return res
 	}
 
+	calendarOverlap := func(t *testing.T, fail bool) {
+		dir, err := os.MkdirTemp("/tmp", "dav-slow-")
+		must(err)
+		defer os.RemoveAll(dir)
+		path := filepath.Join(dir, "owner.sock")
+		owner, err := net.Listen("unix", path)
+		must(err)
+		defer owner.Close()
+		account, base, other := digest("owner"), digest("default"), digest("other")
+		auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("guest:"+rand.Text()+rand.Text()))
+		type row = map[string]any
+		cfg := row{"uid": os.Geteuid(), "socket": path, "address": "mock@example.invalid",
+			"token": digest("key"), "account_identity": account, "calendar_identity": base,
+			"start": "20261224T000000Z", "end": "20261225T000000Z",
+			"calendars": []row{{"alias": "default", "identity": base, "title": "Primary", "color": "123456"}, {"alias": "calendar-2", "identity": other, "title": "Secondary", "color": "654321"}},
+			"devices":   []row{{"authorization_sha256": digest(auth), "scope": "all", "calendar_identities": []string{base, other}}}}
+		data, err := json.Marshal(cfg)
+		must(err)
+		must(os.WriteFile(filepath.Join(dir, "config.json"), data, 0600))
+		entered, release := make(chan struct{}), make(chan struct{})
+		var unblock sync.Once
+		resume := func() { unblock.Do(func() { close(release) }) }
+		defer resume()
+		var inventories, reads atomic.Int32
+		go func() {
+			for {
+				c, e := owner.Accept()
+				if e != nil {
+					return
+				}
+				c.SetDeadline(time.Now().Add(20 * time.Second))
+				var frame []any
+				if json.NewDecoder(c).Decode(&frame) != nil || len(frame) != 3 {
+					c.Close()
+					return
+				}
+				result := row{"account_identity": account}
+				switch frame[1] {
+				case "list_calendars":
+					result["identities"] = row{"default": base, "calendar-2": other}
+					result["dav_generation"] = digest("one")
+				case "bound_calendar":
+					a := frame[2].(row)
+					if a["identity"] == base {
+						result["items"], result["more"] = []row{}, false
+					} else if a["action"] == "calendar" {
+						if inventories.Add(1) == 1 {
+							close(entered)
+							<-release
+						}
+						if fail {
+							result = nil
+							break
+						}
+						var items []row
+						for i := 0; i < 11; i++ {
+							items = append(items, row{"event_id": fmt.Sprintf("event%d", i)})
+						}
+						result["items"], result["more"] = items, false
+					} else {
+						reads.Add(1)
+						id := a["fields"].(row)["path"].(string)
+						event := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:" + id + "\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nSUMMARY:Offline\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+						result["path"], result["content"], result["etag"] = id, event, digest(event)
+					}
+				case "contact_snapshot":
+					result["cards"], result["complete"] = []string{}, true
+				default:
+					result = nil
+				}
+				json.NewEncoder(c).Encode(result)
+				c.Close()
+			}
+		}()
+		_, sock, _ := startActivated(dir)
+		select {
+		case <-entered:
+		case <-time.After(4 * time.Second):
+			t.Fatal("no second calendar warmup")
+		}
+		client := unixClient(sock)
+		client.Timeout = 20 * time.Second
+		const query = `<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><C:calendar-data/></D:prop><C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/></C:comp-filter></C:filter></C:calendar-query>`
+		const initial = `<sync-collection xmlns="DAV:"><sync-token/><sync-level>1</sync-level><prop><getetag/></prop></sync-collection>`
+		out := make(chan string, 2)
+		start := time.Now()
+		for _, body := range []string{query, initial} {
+			q, e := http.NewRequest("REPORT", "http://localhost/protonsync/calendar-2/", strings.NewReader(body))
+			must(e)
+			q.Header.Set("Authorization", auth)
+			go func() {
+				res, e := client.Do(q)
+				if e != nil {
+					out <- e.Error()
+					return
+				}
+				defer res.Body.Close()
+				data, e := io.ReadAll(res.Body)
+				if fail {
+					retry, _ := strconv.Atoi(res.Header.Get("Retry-After"))
+					if e == nil && res.StatusCode == 503 && retry >= 25 && len(data) == 0 {
+						out <- ""
+						return
+					}
+				} else if e == nil && res.StatusCode == 207 && bytes.Count(data, []byte(".ics</D:href>")) == 11 &&
+					((body == query && bytes.Count(data, []byte("BEGIN:VEVENT")) == 11) ||
+						(body == initial && bytes.Contains(data, []byte("<D:sync-token>")))) {
+					out <- ""
+					return
+				}
+				out <- fmt.Sprintf("status %d, retry %q, bytes %d after %s", res.StatusCode, res.Header.Get("Retry-After"), len(data), time.Since(start))
+			}()
+		}
+		// Match the observed cold inventory latency. Both reports must
+		// survive the previous two-second limit without client retries.
+		delay := 11 * time.Second
+		if fail {
+			delay = 2300 * time.Millisecond
+		}
+		time.Sleep(delay)
+		fast := unixClient(sock)
+		fast.Timeout = time.Second
+		res := propfind(fast, auth)
+		res.Body.Close()
+		if res.StatusCode != 207 {
+			t.Fatal("discovery stalled", res.StatusCode)
+		}
+		// A third waiter must not consume the entire listener pool.
+		extra, e := http.NewRequest("REPORT", "http://localhost/protonsync/calendar-2/", strings.NewReader(initial))
+		must(e)
+		extra.Header.Set("Authorization", auth)
+		over, e := fast.Do(extra)
+		must(e)
+		over.Body.Close()
+		if over.StatusCode != 503 || over.Header.Get("Retry-After") != "1" {
+			t.Fatal("expected bounded admission", over.StatusCode)
+		}
+		resume()
+		for range 2 {
+			if problem := <-out; problem != "" {
+				t.Error(problem)
+			}
+		}
+		wantReads := int32(11)
+		if fail {
+			wantReads = 0
+		}
+		if inventories.Load() != 1 || reads.Load() != wantReads {
+			t.Fatal("duplicated or missing calendar reads", inventories.Load(), reads.Load())
+		}
+	}
+	t.Run("calendar reports share slow background inventory", func(t *testing.T) { calendarOverlap(t, false) })
+	t.Run("calendar reports honor failed inventory cooldown", func(t *testing.T) { calendarOverlap(t, true) })
+
 	t.Run("discovery during blocked contact report", func(t *testing.T) {
 		dir, e := os.MkdirTemp("/tmp", "dav-load-")
 		must(e)

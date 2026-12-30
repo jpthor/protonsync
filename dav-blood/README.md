@@ -519,8 +519,13 @@ four HTTP workers and allow up to three independent collection scans.
 A family service stays up during requests and active scans. Client traffic
 and background progress reset its 15-minute idle timer after enrollment. Failed retries
 without progress do not keep an unused service running indefinitely. The standalone server also enforces the lower
-limit when `max_parallel` is below three. An overlapping scan for the same
-account and collection or reaching the scan limit returns 503 with `Retry-After`.
+limit when `max_parallel` is below three. Up to two calendar REPORT or Depth 1
+PROPFIND requests can wait for an active scan of the same account and
+calendar. They wait up to 15 seconds, then recheck access and validate
+the published inventory with the owner. The combined wait and owner
+budget is 25 seconds. If the scan fails, waiting reads respect its
+cooldown. Excess requests and other conflicting scans can return 503
+with `Retry-After`.
 Collection OPTIONS requests never require an owner scan. During a scan,
 depth-zero PROPFIND requests for authorized collections on the same account
 can still discover static properties without waiting for the owner. Calendar
@@ -536,7 +541,7 @@ For calendar failures, the health error identifies the failing step.
 `calendar_identity` is the initial identity check, `calendar_list` is event
 listing, `calendar_event` is reading or rendering an event, and
 `calendar_recheck` is the final identity check. A `_timeout` suffix means
-the gateway exhausted its 30-second budget at that step. This includes
+the gateway exhausted its owner budget at that step (normally 30 seconds). This includes
 time spent waiting for the account process.
 The HTTP read and write deadlines are five seconds each. Headers are
 limited to 16 KiB. REPORT bodies are limited to 320 KiB and other bodies

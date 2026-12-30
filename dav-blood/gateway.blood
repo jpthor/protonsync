@@ -493,8 +493,9 @@ struct ScanWork {
     published:Option<CollectionCache>=.None,
     prior_cache:Option<CollectionCache>=.None,
     submitted:bool=false,
+    join_deadline:u64=0,
 }
-struct Pending { tenant:u64=0, job:Option<ScanWork> = .None }
+struct Pending { tenant:u64=0, waiting:str="", job:Option<ScanWork> = .None }
 
 fn recovering(work:ScanWork) -> bool {
     if work.published is .Some(cache) {return cache.rebuilding}
@@ -518,7 +519,7 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     let writing=work.writing
     let event_write=work.event_write
     let started=std.perf.now_ns()
-    let deadline = started + 30000000000
+    let deadline = if work.join_deadline!=0 {work.join_deadline} else {started+30000000000}
     let conn = Connection { path: cfg.socket.clone(), uid: cfg.uid, key: cfg.token.clone(), deadline }
     let parent = if card { "/protonsync/contacts/" } else { "/protonsync/$alias/" }
     let key=checkpoint_key(cfg,parent,card)

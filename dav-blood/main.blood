@@ -220,6 +220,7 @@ struct ServerState {
     setup:SetupBudget = SetupBudget {},
     store:Store, family:FamilyState,
     active:Set<str> = Set.new<str>(),
+    calendar_waiters:u64=0,
     warming:Set<str> = Set.new<str>(),
     stop:bool=false,
     warm_skip:Map<str,i64> = Map.new<str,i64>(),
@@ -314,6 +315,9 @@ fn begin_scan(mut s:ServerState,req:Request,body:str) -> (str,Pending) needs {st
                 let snapshot=job.snapshot.clone()
                 restore_cache(mut snapshot,cache,if job.card {"/protonsync/contacts/"} else {"/protonsync/${job.alias}/"})
                 return (dispatch(mut snapshot,job.req,body),Pending {})
+            }
+            if !job.card && (req.method=="REPORT" || (req.method=="PROPFIND" && req.depth=="1")) {
+                return (response("503 Service Unavailable","Retry-After: 1\r\n","",false),Pending {tenant:p.tenant,waiting:key.clone()})
             }
             return (response("503 Service Unavailable","Retry-After: 1\r\n","",false),Pending {tenant:p.tenant})
         }
@@ -475,10 +479,43 @@ fn collection_warming(s:ServerState,req:Request,tenant:u64) -> bool {
     s.warming.contains("$tenant:$name")
 }
 
+// Only authenticated collection reads get a waiting key. A slow calendar
+// inventory can take several seconds. Sleep outside the mutex and check
+// only the reservation until publication. Reauthorize and reserve under
+// the same lock so two phone REPORTs can use one completed inventory.
+fn join_calendar(gate:std.sync.Mutex<ServerState>,req:Request,body:str,key:str,started:u64) -> (str,Pending) needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
+    let busy=response("503 Service Unavailable","Retry-After: 1\r\n","",false)
+    let admitted=gate.with {mut s=>
+        if s.calendar_waiters>=2 {false} else {s.calendar_waiters+=1;true}
+    }
+    if !admitted {return (busy,Pending {})}
+    loop {
+        let next:Option<(str,Pending)>=gate.with {mut s=>
+            if std.perf.now_ns()>=started+15000000000 || s.stop {
+                s.calendar_waiters-=1
+                .Some((busy.clone(),Pending {}))
+            } else if s.active.contains(key) {
+                .None
+            } else {
+                s.calendar_waiters-=1
+                .Some(begin_scan(mut s,req,body))
+            }
+        }
+        if next is .Some(pair) {return move pair}
+        std.time.sleep(std.time.millis(20))
+    }
+}
+
 fn handle_request(gate:std.sync.Mutex<ServerState>,req:Request,body:str) -> str needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
-    let wait_until=std.perf.now_ns()+2000000000
+    let started=std.perf.now_ns()
+    let wait_until=started+2000000000
     let (result,p)=gate.with {mut s=>begin_scan(mut s,req,body)}
-    if p.job is .None && result.contains("Retry-After: 1") && (gate.with {s=>collection_warming(s,req,p.tenant)}) {
+    let joining=p.waiting!=""
+    if joining {
+        let (next,pending)=join_calendar(gate,req,body,p.waiting,started)
+        result=next
+        p=pending
+    } else if p.job is .None && result.contains("Retry-After: 1") && (gate.with {s=>collection_warming(s,req,p.tenant)}) {
         loop {
             if std.perf.now_ns()>=wait_until {return result}
             std.time.sleep(std.time.millis(20))
@@ -495,6 +532,17 @@ fn handle_request(gate:std.sync.Mutex<ServerState>,req:Request,body:str) -> str 
         }
     }
     let .Some(work)=p.job else {return result}
+    if joining {
+        // Never turn a failed background refresh into a burst of owner
+        // retries. Preserve its cooldown and avoid using a stale snapshot.
+        let remaining=work.health.retry-std.time.wall_ns()/1000000000
+        if work.health.phase=="retrying" && remaining>0 {
+            let key="${p.tenant}:${work.health.name}"
+            gate.with {mut s=>let _=s.active.remove(key)}
+            return response("503 Service Unavailable","Retry-After: $remaining\r\n","",false)
+        }
+        work.join_deadline=started+25000000000
+    }
     let reply=scan_request(mut work,body)
     let status=std.num.parse_u64(reply[9..12]) ?? 500
     let now=std.time.wall_ns()/1000000000
