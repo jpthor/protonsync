@@ -153,6 +153,10 @@ priv fn join_client(move client:std.os.Fd,site:JoinSite,mut s:JoinState) -> bool
     let http=JoinHttp {}
     let input=join_read(client,site,mut http)?
     let body=if http.profile!="" {iphone_profile_bytes(site,http.profile)} else {std.bytes.Bytes.from_vec(std.bytes.of_str(join_dispatch(site,mut s,input)))}
+    if body.len()>0 && http.profile!="" && iphone_signing_configured() &&
+       (body.len()<=32 || body.view_of()[0]!=0x30) {
+        std.sys.Stdio.eprintln("iPhone profile signing failed; serving an unsigned profile")
+    }
     let headers="Content-Type: application/json"
     if body.len()>0 && http.profile!="" {
         headers="Content-Type: application/x-apple-aspen-config\r\nContent-Disposition: attachment; filename=\"ProtonSync.mobileconfig\"\r\nX-Content-Type-Options: nosniff"

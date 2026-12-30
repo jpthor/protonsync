@@ -108,5 +108,75 @@ for prop in 'calendar-home-set' 'Personal' 'Team' '#273EB2FF' '#8080FFFF' '/prot
     grep -Fq "$prop" discovery
 done
 systemctl stop "psdav-$label.socket" "psdav-$label.service"
+status_out=$(/opt/protonsync-remote/remote.sh status || true)
+grep -Fxq 'profile_sign=off' <<<"$status_out"
+! getent group protonsync-sign >/dev/null
+# First-time signing must grant existing join users on a single apply, then
+# pick up a later renewed pair without exposing key material.
+install -d -m755 /etc/protonsync-remote
+openssl req -x509 -newkey rsa:2048 -nodes -days 90 -keyout /etc/protonsync-remote/profile-sign.key \
+    -out /etc/protonsync-remote/profile-sign.crt -subj "/CN=profile-sign.test" >/dev/null 2>&1
+chmod 600 /etc/protonsync-remote/profile-sign.key
+{ cat remote.yaml; printf '%s\n' 'profile_sign_cert: /etc/protonsync-remote/profile-sign.crt' \
+    'profile_sign_key: /etc/protonsync-remote/profile-sign.key'; } > signed.yaml
+"$suite/remote.sh" check "$PWD/signed.yaml"
+install -m600 signed.yaml /etc/protonsync-remote/remote.yaml
+if getent group protonsync-sign >/dev/null && id -nG "$owner" | grep -qw protonsync-sign; then
+    echo 'Join user already belonged to the signing group' >&2
+    exit 1
+fi
+/opt/protonsync-remote/remote.sh apply
+getent group protonsync-sign >/dev/null
+id -nG "$owner" | grep -qw protonsync-sign
+[[ $(stat -c '%a:%U:%G' /run/protonsync-remote/profile-sign.key) == '640:root:protonsync-sign' ]]
+[[ $(stat -c '%a:%U:%G' /run/protonsync-remote/profile-sign.crt) == '644:root:root' ]]
+[[ -f /run/protonsync-remote/profile-sign.generation && ! -L /run/protonsync-remote/profile-sign.generation ]]
+runuser -u "$owner" -- test -r /run/protonsync-remote/profile-sign.key
+runuser -u "$owner" -- test -r /run/protonsync-remote/profile-sign.crt
+before=$(sha256sum /run/protonsync-remote/profile-sign.crt | cut -d' ' -f1)
+status_out=$(/opt/protonsync-remote/remote.sh status || true)
+grep -Eq '^profile_sign=ready expires=' <<<"$status_out"
+openssl req -x509 -newkey rsa:2048 -nodes -days 91 -keyout /etc/protonsync-remote/profile-sign.key \
+    -out /etc/protonsync-remote/profile-sign.crt -subj "/CN=profile-sign.test" >/dev/null 2>&1
+chmod 600 /etc/protonsync-remote/profile-sign.key
+/opt/protonsync-remote/remote.sh reconcile
+after=$(sha256sum /run/protonsync-remote/profile-sign.crt | cut -d' ' -f1)
+[[ $before != "$after" ]]
+[[ $(sha256sum /etc/protonsync-remote/profile-sign.crt | cut -d' ' -f1) == "$after" ]]
+gen=$(tr -d ' \n' < /run/protonsync-remote/profile-sign.generation)
+[[ $(sha256sum "/run/protonsync-remote/sign/$gen/profile-sign.crt" | cut -d' ' -f1) == "$after" ]]
+[[ $(stat -c '%a:%U:%G' "/run/protonsync-remote/sign/$gen/profile-sign.key") == '640:root:protonsync-sign' ]]
+openssl req -x509 -newkey rsa:2048 -nodes -days 91 -keyout "$tmp/mismatch.key" \
+    -out "$tmp/mismatch.crt" -subj "/CN=profile-sign.test" >/dev/null 2>&1
+install -m600 "$tmp/mismatch.key" /etc/protonsync-remote/profile-sign.key
+/opt/protonsync-remote/remote.sh reconcile >/dev/null
+[[ $(sha256sum /run/protonsync-remote/profile-sign.crt | cut -d' ' -f1) == "$after" ]]
+# Leave the copied pair stale and publish a newer proxy certificate with the same identity.
+stale_cert=$(sha256sum /etc/protonsync-remote/profile-sign.crt | cut -d' ' -f1)
+caddy_home=$(getent passwd caddy | cut -d: -f6)
+store=$caddy_home/.local/share/caddy/certificates/local/profile-sign.test
+install -d -m755 "$store"
+openssl req -x509 -newkey rsa:2048 -nodes -days 120 -keyout "$store/profile-sign.test.key" \
+    -out "$store/profile-sign.test.crt" -subj "/CN=profile-sign.test" >/dev/null 2>&1
+chmod 600 "$store/profile-sign.test.key"
+/opt/protonsync-remote/remote.sh reconcile
+renewed=$(sha256sum /run/protonsync-remote/profile-sign.crt | cut -d' ' -f1)
+[[ $renewed != "$after" && $renewed != "$stale_cert" ]]
+[[ $(sha256sum "$store/profile-sign.test.crt" | cut -d' ' -f1) == "$renewed" ]]
+[[ $(sha256sum /etc/protonsync-remote/profile-sign.crt | cut -d' ' -f1) == "$renewed" ]]
+# A custom administrator certificate must not be replaced by the proxy store.
+openssl req -x509 -newkey rsa:2048 -nodes -days 100 -keyout /etc/protonsync-remote/profile-sign.key \
+    -out /etc/protonsync-remote/profile-sign.crt -subj "/CN=custom-sign.test" >/dev/null 2>&1
+chmod 600 /etc/protonsync-remote/profile-sign.key
+/opt/protonsync-remote/remote.sh reconcile
+custom=$(sha256sum /run/protonsync-remote/profile-sign.crt | cut -d' ' -f1)
+[[ $custom != "$renewed" ]]
+[[ $(sha256sum /etc/protonsync-remote/profile-sign.crt | cut -d' ' -f1) == "$custom" ]]
+openssl req -x509 -newkey rsa:2048 -nodes -days 130 -keyout "$store/profile-sign.test.key" \
+    -out "$store/profile-sign.test.crt" -subj "/CN=profile-sign.test" >/dev/null 2>&1
+chmod 600 "$store/profile-sign.test.key"
+/opt/protonsync-remote/remote.sh reconcile
+[[ $(sha256sum /run/protonsync-remote/profile-sign.crt | cut -d' ' -f1) == "$custom" ]]
+[[ $(sha256sum /etc/protonsync-remote/profile-sign.crt | cut -d' ' -f1) == "$custom" ]]
 systemctl stop psr-family.service "psjoin-$label.socket" "psjoin-$label.service" "psdav-$label.socket" "psr-$label.socket" caddy.service
 echo 'Signed invite, systemd provisioning and Caddy routing passed'

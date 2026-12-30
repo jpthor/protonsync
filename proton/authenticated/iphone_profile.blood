@@ -30,21 +30,83 @@ priv fn profile_sign_path(value:str) -> bool {
     true
 }
 
+priv fn profile_sign_parent(path:str) -> str {
+    let i=path.len()
+    while i>0 {
+        i-=1
+        if std.bytes.of_str(path)[i]=='/' {
+            if i==0 {return "/"}
+            return path[0..i].clone()
+        }
+    }
+    ""
+}
+
+priv fn profile_sign_digits(value:str) -> bool {
+    if value=="" || value.len()>9 || value.starts_with("0") {return false}
+    for b in std.bytes.of_str(value) {
+        if b<'0' || b>'9' {return false}
+    }
+    true
+}
+
+priv fn profile_sign_read(path:str,limit:u64) -> str needs {std.os.Libc} {
+    if !profile_sign_path(path) {return ""}
+    let fd=std.os.open(path,std.os.O_RDONLY|std.os.o_nofollow()|std.os.O_NONBLOCK|std.os.O_CLOEXEC,0) ?? return ""
+    defer std.os.close_quiet(move fd)
+    let data=std.bytes.Bytes.zeroed(limit)
+    let used=0u64
+    while used<data.len() {
+        let n=std.os.read(fd,mut data.slice_mut(used,limit)) ?? return ""
+        if n==0 {return data.to_str_range(0,used) ?? ""}
+        used+=n
+    }
+    ""
+}
+
+// Pin both files to one published generation so a refresh cannot mix a new
+// certificate with the previous private key, or the reverse.
+priv fn iphone_sign_material() -> Option<(str,str)> needs {std.sys.Env,std.os.Libc} {
+    let cert=std.sys.Env.var("PROTONSYNC_PROFILE_SIGN_CERT") ?? return .None
+    let key=std.sys.Env.var("PROTONSYNC_PROFILE_SIGN_KEY") ?? return .None
+    if !profile_sign_path(cert) || !profile_sign_path(key) {return .None}
+    let dir=profile_sign_parent(cert)
+    if dir!="" {
+        let genpath="$dir/profile-sign.generation"
+        if profile_sign_path(genpath) && (std.os.exists(genpath) ?? false) {
+            let raw=profile_sign_read(genpath,16)
+            let gen=if raw.ends_with("\n") {raw[0..raw.len()-1].clone()} else {raw.clone()}
+            if profile_sign_digits(gen) {
+                let gcert="$dir/sign/$gen/profile-sign.crt"
+                let gkey="$dir/sign/$gen/profile-sign.key"
+                if profile_sign_path(gcert) && profile_sign_path(gkey) &&
+                   (std.os.exists(gcert) ?? false) && (std.os.exists(gkey) ?? false) {
+                    return .Some((gcert,gkey))
+                }
+            }
+        }
+    }
+    .Some((cert,key))
+}
+
+fn iphone_signing_configured() -> bool needs {std.sys.Env} {
+    let cert=std.sys.Env.var("PROTONSYNC_PROFILE_SIGN_CERT") ?? ""
+    let key=std.sys.Env.var("PROTONSYNC_PROFILE_SIGN_KEY") ?? ""
+    cert!="" || key!=""
+}
+
 // Signing material is optional. Join processes read only the copied runtime
 // bundle named by the environment, never Caddy's private certificate store.
 fn iphone_signing_ready() -> bool needs {std.sys.Env,std.os.Libc} {
-    let cert=std.sys.Env.var("PROTONSYNC_PROFILE_SIGN_CERT") ?? ""
-    let key=std.sys.Env.var("PROTONSYNC_PROFILE_SIGN_KEY") ?? ""
-    if !profile_sign_path(cert) || !profile_sign_path(key) {return false}
     if !(std.os.exists("/usr/bin/openssl") ?? false) {return false}
+    let .Some((cert,key))=iphone_sign_material() else {return false}
     (std.os.exists(cert) ?? false) && (std.os.exists(key) ?? false)
 }
 
 priv fn iphone_sign(xml:str) -> std.bytes.Bytes needs {std.sys.Env,std.sys.Process,std.os.Libc} {
     let empty=std.bytes.Bytes.new()
     if xml=="" || !iphone_signing_ready() {return empty}
-    let cert=std.sys.Env.var("PROTONSYNC_PROFILE_SIGN_CERT") ?? return empty
-    let key=std.sys.Env.var("PROTONSYNC_PROFILE_SIGN_KEY") ?? return empty
+    let .Some((cert,key))=iphone_sign_material() else {return empty}
     let extra="$cert.extra"
     let args:Vec<str>=["cms","-sign","-binary","-nodetach","-outform","DER","-signer",cert.clone(),"-inkey",key]
     if profile_sign_path(extra) && (std.os.exists(extra) ?? false) {
