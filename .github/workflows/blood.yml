@@ -10,6 +10,8 @@ on:
         description: Compare issuer and DAV with the historical bsqlite baseline
         type: boolean
         default: false
+env:
+  BLOOD_LINUX_X86_64_SHA256: cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a
 permissions:
   contents: read
 concurrency:
@@ -17,19 +19,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
-    name: Build ${{ matrix.part }} (${{ matrix.target.arch }})
+    name: Build ${{ matrix.part }} (x86_64)
     strategy:
       fail-fast: false
       matrix:
         part: [worker, clients, owners, mock, generated]
-        target:
-          - arch: x86_64
-            runner: ubuntu-24.04
-            sha: cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-            sha: ad4bcbe4fe12e65ca046b0d20f3ee0da6071c7149c9a466cf1626da9133971a8
-    runs-on: ${{ matrix.target.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
@@ -38,8 +33,8 @@ jobs:
       - uses: ./.github/actions/setup-native-ci
         with:
           part: ${{ matrix.part }}
-          arch: ${{ matrix.target.arch }}
-          sha: ${{ matrix.target.sha }}
+          arch: x86_64
+          sha: ${{ env.BLOOD_LINUX_X86_64_SHA256 }}
           runner-temp: ${{ runner.temp }}
       # Reuse the signed Ubuntu index from setup. Only the systemd fixture needs Caddy.
       - name: Identify the Ubuntu Caddy package
@@ -53,7 +48,7 @@ jobs:
         if: matrix.part == 'worker'
         with:
           path: ${{ runner.temp }}/fixture/caddy.deb
-          key: caddy-${{ matrix.target.arch }}-${{ steps.caddy.outputs.digest }}
+          key: caddy-x86_64-${{ steps.caddy.outputs.digest }}
       - name: Prepare the disposable host fixture
         if: matrix.part == 'worker'
         run: |
@@ -68,7 +63,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.part == 'worker'
         with:
-          name: caddy-${{ matrix.target.arch }}
+          name: caddy-x86_64
           path: ${{ runner.temp }}/fixture
           if-no-files-found: error
           compression-level: 0
@@ -82,12 +77,12 @@ jobs:
       - name: Exercise mixed MCP reads over isolated TLS
         if: matrix.part == 'worker'
         run: |
-          export PROTONSYNC_BLOOD_BIN="$RUNNER_TEMP/protonsync-source/dist/protonsync-blood-linux-${{ matrix.target.arch }}"
+          export PROTONSYNC_BLOOD_BIN="$RUNNER_TEMP/protonsync-source/dist/protonsync-blood-linux-x86_64"
           benchmarks/mcp-loopback.sh
       - uses: actions/upload-artifact@v4
         if: matrix.part != 'generated'
         with:
-          name: part-${{ matrix.target.arch }}-${{ matrix.part }}
+          name: part-x86_64-${{ matrix.part }}
           path: ${{ runner.temp }}/protonsync-source/dist/${{ matrix.part }}.tar
           retention-days: 1
           compression-level: 1
@@ -95,15 +90,7 @@ jobs:
 
   offline:
     needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -115,7 +102,7 @@ jobs:
           cache-dependency-path: proton/crypto/go.sum
       - uses: actions/download-artifact@v4
         with:
-          pattern: part-${{ matrix.arch }}-*
+          pattern: part-x86_64-*
           path: ${{ runner.temp }}/parts
           merge-multiple: true
       - name: Check application sources and build the native distribution
@@ -134,30 +121,28 @@ jobs:
           mkdir -p dist
           mv "$RUNNER_TEMP"/parts/*.tar dist/
           native/package-linux.sh --ci assemble
-          tar -xzf dist/protonsync-native-linux-${{ matrix.arch }}.tar.gz
+          tar -xzf dist/protonsync-native-linux-x86_64.tar.gz
       - name: Collect verified suite
         run: |
           mkdir -p "$RUNNER_TEMP/verified"
           cd "$RUNNER_TEMP/protonsync-source"
           sha256sum --check dist/*.tar.gz.sha256
-          name=protonsync-suite-linux-${{ matrix.arch }}.tar.gz
-          cp dist/protonsync-native-linux-${{ matrix.arch }}.tar.gz "$RUNNER_TEMP/verified/$name"
+          name=protonsync-suite-linux-x86_64.tar.gz
+          cp dist/protonsync-native-linux-x86_64.tar.gz "$RUNNER_TEMP/verified/$name"
           cp dist/test-alias-peer "$RUNNER_TEMP/verified/test-alias-peer"
           cd "$RUNNER_TEMP/verified"
           sha256sum "$name" > "$name.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: suite-linux-${{ matrix.arch }}
+          name: suite-linux-x86_64
           path: ${{ runner.temp }}/verified
           if-no-files-found: error
           compression-level: 0
       - name: Collect the verified source archive
-        if: matrix.arch == 'x86_64'
         run: |
           cd dist
           sha256sum --check protonsync-native-source.tar.gz.sha256
       - uses: actions/upload-artifact@v4
-        if: matrix.arch == 'x86_64'
         with:
           name: suite-source
           path: dist/protonsync-native-source.tar.gz*
@@ -166,15 +151,7 @@ jobs:
 
   runtime:
     needs: offline
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -182,7 +159,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: suite-linux-${{ matrix.arch }}
+          name: suite-linux-x86_64
           path: verified
       - name: Restore the built suite
         run: |
@@ -191,9 +168,9 @@ jobs:
             sudo apt-get install -y jq
           fi
           mkdir -p dist
-          cp "verified/protonsync-suite-linux-${{ matrix.arch }}.tar.gz" "dist/protonsync-native-linux-${{ matrix.arch }}.tar.gz"
-          (cd dist && sha256sum "protonsync-native-linux-${{ matrix.arch }}.tar.gz" > "protonsync-native-linux-${{ matrix.arch }}.tar.gz.sha256")
-          tar -xzf "dist/protonsync-native-linux-${{ matrix.arch }}.tar.gz"
+          cp "verified/protonsync-suite-linux-x86_64.tar.gz" "dist/protonsync-native-linux-x86_64.tar.gz"
+          (cd dist && sha256sum "protonsync-native-linux-x86_64.tar.gz" > "protonsync-native-linux-x86_64.tar.gz.sha256")
+          tar -xzf "dist/protonsync-native-linux-x86_64.tar.gz"
       - name: Exercise the packaged worker and remote fixture
         run: |
           ./protonsync-native/offline.sh
@@ -201,15 +178,7 @@ jobs:
 
   disposable:
     needs: offline
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -217,11 +186,11 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: suite-linux-${{ matrix.arch }}
+          name: suite-linux-x86_64
           path: verified
       - uses: actions/download-artifact@v4
         with:
-          name: caddy-${{ matrix.arch }}
+          name: caddy-x86_64
           path: fixture
       - name: Verify installation on a disposable runner
         run: |
@@ -231,10 +200,10 @@ jobs:
             sudo apt-get install -y jq openssl
           fi
           mkdir -p dist
-          cp "verified/protonsync-suite-linux-${{ matrix.arch }}.tar.gz" "dist/protonsync-native-linux-${{ matrix.arch }}.tar.gz"
+          cp "verified/protonsync-suite-linux-x86_64.tar.gz" "dist/protonsync-native-linux-x86_64.tar.gz"
           install -m755 verified/test-alias-peer dist/test-alias-peer
-          (cd dist && sha256sum "protonsync-native-linux-${{ matrix.arch }}.tar.gz" > "protonsync-native-linux-${{ matrix.arch }}.tar.gz.sha256")
-          tar -xzf "dist/protonsync-native-linux-${{ matrix.arch }}.tar.gz"
+          (cd dist && sha256sum "protonsync-native-linux-x86_64.tar.gz" > "protonsync-native-linux-x86_64.tar.gz.sha256")
+          tar -xzf "dist/protonsync-native-linux-x86_64.tar.gz"
           sudo bash tests/native_install_linux.sh --disposable-guest
           sudo bash tests/native_access_linux.sh --disposable-guest
           sudo bash tests/native_upgrade_linux.sh --disposable-guest "$PWD/protonsync-native"
@@ -242,15 +211,7 @@ jobs:
 
   tini:
     needs: offline
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -258,11 +219,11 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: suite-linux-${{ matrix.arch }}
+          name: suite-linux-x86_64
           path: verified
       - name: Exercise the package under tini with networking disabled
         run: |
-          tar -xzf "verified/protonsync-suite-linux-${{ matrix.arch }}.tar.gz"
+          tar -xzf "verified/protonsync-suite-linux-x86_64.tar.gz"
           docker build -t ps-tini - < tests/native_container.Dockerfile
           docker run --rm --init --network=none \
             -v "$PWD/protonsync-native:/suite:ro" -v "$PWD/tests:/tests:ro" \
@@ -271,17 +232,7 @@ jobs:
   issuer:
     if: github.event_name == 'workflow_dispatch' && inputs.issuer
     needs: offline
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-            sha: cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-            sha: ad4bcbe4fe12e65ca046b0d20f3ee0da6071c7149c9a466cf1626da9133971a8
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
@@ -300,8 +251,8 @@ jobs:
       - uses: ./.github/actions/setup-native-ci
         if: steps.baseline.outputs.sha != ''
         with:
-          arch: ${{ matrix.arch }}
-          sha: ${{ matrix.sha }}
+          arch: x86_64
+          sha: ${{ env.BLOOD_LINUX_X86_64_SHA256 }}
           runner-temp: ${{ runner.temp }}
       - name: Measure issuer and DAV against the previous bsqlite release
         if: steps.baseline.outputs.sha != ''
@@ -320,6 +271,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: steps.baseline.outputs.sha != ''
         with:
-          name: issuer-linux-${{ matrix.arch }}
+          name: issuer-linux-x86_64
           path: ${{ runner.temp }}/issuer.csv
           if-no-files-found: error

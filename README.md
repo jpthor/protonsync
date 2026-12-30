@@ -38,7 +38,7 @@ for reviewed membership changes.
 
 Run `native/export-source.sh` in a Git checkout to create a source archive
 from HEAD. The [CI workflow](.github/workflows/blood.yml) builds and tests
-the archive on Linux ARM64 and x86-64. Never run installation tests on a
+the archive on Ubuntu 24.04 x86-64. Never run installation tests on a
 host containing real accounts.
 
 The [legacy reference](https://github.com/jpthor/protonsync/tree/1952659)

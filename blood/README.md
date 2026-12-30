@@ -11,8 +11,8 @@ For full deployment use the [native installer](../native/README.md).
 
 Use Linux x86-64 or ARM64, Clang 16 or newer, binutils and the corresponding
 [Blood 0.0.27 archive](https://github.com/anomalyco/blood/releases/tag/v0.0.27).
-Verify the archive against the SHA-256 pinned in the [workflow](../.github/workflows/blood.yml)
-and add its extracted directory to PATH. Build without root privileges from
+For x86-64, verify the archive against the SHA-256 pinned in the [workflow](../.github/workflows/blood.yml).
+For a local ARM64 build, use the matching release checksum. Add the extracted directory to PATH. Build without root privileges from
 the repository root.
 
 ```sh
