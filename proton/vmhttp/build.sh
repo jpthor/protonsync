@@ -6,16 +6,21 @@ mkdir -p ../build
 # Concurrent owner and alias builds share this archive.
 exec 9>"../build/vmhttp.lock"
 flock 9
+# Only the packaging pipeline sets this after both checked builds succeed.
+if [[ ${PROTONSYNC_VERIFIED_LIB_DIR:-} == "$(cd ../build && pwd)" ]]; then
+    [[ -s ../build/libvmhttp.a && -s ../build/vmhttp.h ]] || exit 1
+    exit 0
+fi
 blood pkg fetch
 blood check
-if [[ " $* " == *" --check "* && ${PROTONSYNC_SKIP_LIB_RECHECK:-} != 1 ]]; then
+if [[ " $* " == *" --check "* ]]; then
     blood test --frozen
     blood test --asan
     blood test --release
 fi
 blood build vmhttp --emit staticlib --rt-prefix vmhttp --release \
     --emit-header ../build/vmhttp.h -o ../build/libvmhttp.a
-if [[ " $* " == *" --check "* && ${PROTONSYNC_SKIP_LIB_RECHECK:-} != 1 ]]; then
+if [[ " $* " == *" --check "* ]]; then
     # Only the offline archive may trust the synthetic CA or dial loopback.
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT

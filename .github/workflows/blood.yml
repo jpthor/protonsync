@@ -5,32 +5,119 @@ on:
     paths-ignore: ['benchmarks/*.jsonl', 'benchmarks/*.md']
   pull_request:
   workflow_dispatch:
+    inputs:
+      issuer:
+        description: Compare issuer and DAV with the historical bsqlite baseline
+        type: boolean
+        default: false
 permissions:
   contents: read
+concurrency:
+  group: native-linux-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  offline:
+  build:
+    name: Build ${{ matrix.part }} (${{ matrix.target.arch }})
     strategy:
       fail-fast: false
       matrix:
-        include:
+        part: [worker, clients, owners, mock, generated]
+        target:
           - arch: x86_64
             runner: ubuntu-24.04
             sha: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
           - arch: arm64
             runner: ubuntu-24.04-arm
             sha: 2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.target.runner }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          fetch-depth: 0
       - uses: ./.github/actions/setup-native-ci
         with:
-          arch: ${{ matrix.arch }}
-          sha: ${{ matrix.sha }}
+          part: ${{ matrix.part }}
+          arch: ${{ matrix.target.arch }}
+          sha: ${{ matrix.target.sha }}
           runner-temp: ${{ runner.temp }}
+      # Reuse the signed Ubuntu index from setup. Only the systemd fixture needs Caddy.
+      - name: Identify the Ubuntu Caddy package
+        if: matrix.part == 'worker'
+        id: caddy
+        run: |
+          digest=$(apt-cache --no-all-versions show caddy | awk '/^SHA256: / {print $2}')
+          [[ $digest =~ ^[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v5
+        if: matrix.part == 'worker'
+        with:
+          path: ${{ runner.temp }}/fixture/caddy.deb
+          key: caddy-${{ matrix.target.arch }}-${{ steps.caddy.outputs.digest }}
+      - name: Prepare the disposable host fixture
+        if: matrix.part == 'worker'
+        run: |
+          mkdir -p "$RUNNER_TEMP/fixture"
+          cd "$RUNNER_TEMP/fixture"
+          if [[ ! -f caddy.deb ]]; then
+            apt-get download caddy
+            mv caddy_*.deb caddy.deb
+          fi
+          echo "${{ steps.caddy.outputs.digest }}  caddy.deb" > caddy.sha256
+          sha256sum --check caddy.sha256
+      - uses: actions/upload-artifact@v4
+        if: matrix.part == 'worker'
+        with:
+          name: caddy-${{ matrix.target.arch }}
+          path: ${{ runner.temp }}/fixture
+          if-no-files-found: error
+          compression-level: 0
+      - name: Build from the source archive
+        run: |
+          native/export-source.sh
+          test "$(gzip -dc dist/protonsync-native-source.tar.gz | { git get-tar-commit-id; cat >/dev/null; })" = "$GITHUB_SHA"
+          tar -xzf dist/protonsync-native-source.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/protonsync-source"
+          native/package-linux.sh --ci "${{ matrix.part }}"
+      - name: Exercise mixed MCP reads over isolated TLS
+        if: matrix.part == 'worker'
+        run: |
+          export PROTONSYNC_BLOOD_BIN="$RUNNER_TEMP/protonsync-source/dist/protonsync-blood-linux-${{ matrix.target.arch }}"
+          benchmarks/mcp-loopback.sh
+      - uses: actions/upload-artifact@v4
+        if: matrix.part != 'generated'
+        with:
+          name: part-${{ matrix.target.arch }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/protonsync-source/dist/${{ matrix.part }}.tar
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+
+  offline:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: proton/crypto/go.mod
+          cache-dependency-path: proton/crypto/go.sum
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-${{ matrix.arch }}-*
+          path: ${{ runner.temp }}/parts
+          merge-multiple: true
       - name: Check application sources and build the native distribution
         run: |
           git ls-files -z | native/check-sources.sh
@@ -44,7 +131,9 @@ jobs:
           test "$(gzip -dc dist/protonsync-native-source.tar.gz | { git get-tar-commit-id; cat >/dev/null; })" = "$GITHUB_SHA"
           tar -xzf dist/protonsync-native-source.tar.gz -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/protonsync-source"
-          ./install.sh --build
+          mkdir -p dist
+          mv "$RUNNER_TEMP"/parts/*.tar dist/
+          native/package-linux.sh --ci assemble
           tar -xzf dist/protonsync-native-linux-${{ matrix.arch }}.tar.gz
       - name: Collect verified suite
         run: |
@@ -97,8 +186,10 @@ jobs:
           path: verified
       - name: Restore the built suite
         run: |
-          sudo apt-get update
-          sudo apt-get install -y jq
+          if ! command -v jq >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y jq
+          fi
           mkdir -p dist
           cp "verified/protonsync-suite-linux-${{ matrix.arch }}.tar.gz" "dist/protonsync-native-linux-${{ matrix.arch }}.tar.gz"
           (cd dist && sha256sum "protonsync-native-linux-${{ matrix.arch }}.tar.gz" > "protonsync-native-linux-${{ matrix.arch }}.tar.gz.sha256")
@@ -107,39 +198,6 @@ jobs:
         run: |
           ./protonsync-native/offline.sh
           native/remote-test.sh "$PWD/protonsync-native/libexec/protonsync-blood"
-
-  benchmark:
-    needs: offline
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-            sha: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-            sha: 2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-native-ci
-        with:
-          arch: ${{ matrix.arch }}
-          sha: ${{ matrix.sha }}
-          runner-temp: ${{ runner.temp }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: suite-linux-${{ matrix.arch }}
-          path: verified
-      - name: Benchmark mixed MCP reads over isolated TLS
-        run: |
-          tar -xzf "verified/protonsync-suite-linux-${{ matrix.arch }}.tar.gz"
-          export PROTONSYNC_BLOOD_BIN="$PWD/protonsync-native/libexec/protonsync-blood"
-          benchmarks/mcp-loopback.sh
 
   disposable:
     needs: offline
@@ -161,10 +219,17 @@ jobs:
         with:
           name: suite-linux-${{ matrix.arch }}
           path: verified
+      - uses: actions/download-artifact@v4
+        with:
+          name: caddy-${{ matrix.arch }}
+          path: fixture
       - name: Verify installation on a disposable runner
         run: |
-          sudo apt-get update
-          sudo apt-get install -y jq openssl
+          (cd fixture && sha256sum --check caddy.sha256)
+          if ! command -v jq >/dev/null || ! command -v openssl >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y jq openssl
+          fi
           mkdir -p dist
           cp "verified/protonsync-suite-linux-${{ matrix.arch }}.tar.gz" "dist/protonsync-native-linux-${{ matrix.arch }}.tar.gz"
           install -m755 verified/test-alias-peer dist/test-alias-peer
@@ -173,7 +238,7 @@ jobs:
           sudo bash tests/native_install_linux.sh --disposable-guest
           sudo bash tests/native_access_linux.sh --disposable-guest
           sudo bash tests/native_upgrade_linux.sh --disposable-guest "$PWD/protonsync-native"
-          sudo bash native/remote-linux-test.sh --disposable-guest
+          sudo bash native/remote-linux-test.sh --disposable-guest "$PWD/fixture/caddy.deb"
 
   tini:
     needs: offline
@@ -204,7 +269,7 @@ jobs:
             ps-tini bash /tests/native_container_linux.sh --disposable-container /suite
 
   issuer:
-    if: github.event_name == 'push'
+    if: github.event_name == 'workflow_dispatch' && inputs.issuer
     needs: offline
     strategy:
       fail-fast: false
@@ -223,24 +288,25 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: ./.github/actions/setup-native-ci
-        with:
-          arch: ${{ matrix.arch }}
-          sha: ${{ matrix.sha }}
-          runner-temp: ${{ runner.temp }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: suite-linux-${{ matrix.arch }}
-          path: verified
-      - name: Measure issuer and DAV against the previous bsqlite release
-        id: issuer
+      - name: Check for the historical bsqlite baseline
+        id: baseline
         run: |
           previous_sha=981bb832f6e81c5839b76a31a842aa2ccbd5444a
           if ! git cat-file -e "${previous_sha}^{tree}" 2>/dev/null; then
             echo "Previous bsqlite baseline ${previous_sha} is not in this repository history; skipping issuer comparison."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          echo "sha=$previous_sha" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-native-ci
+        if: steps.baseline.outputs.sha != ''
+        with:
+          arch: ${{ matrix.arch }}
+          sha: ${{ matrix.sha }}
+          runner-temp: ${{ runner.temp }}
+      - name: Measure issuer and DAV against the previous bsqlite release
+        if: steps.baseline.outputs.sha != ''
+        run: |
+          previous_sha=${{ steps.baseline.outputs.sha }}
           previous="$RUNNER_TEMP/previous-db"
           mkdir -p "$previous"
           git archive "$previous_sha" proton/crypto proton/vmdb dav-blood | tar xf - -C "$previous"
@@ -251,9 +317,8 @@ jobs:
           (cd "$previous/dav-blood" && blood pkg fetch && blood check && BLOOD_CPU=generic blood build --release -o davpilot)
           benchmarks/native-pairs.sh "$previous" "$RUNNER_TEMP/protonsync-source" > "$RUNNER_TEMP/issuer.csv"
           test "$(wc -l < "$RUNNER_TEMP/issuer.csv")" -eq 41
-          echo "skip=false" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
-        if: steps.issuer.outputs.skip != 'true'
+        if: steps.baseline.outputs.sha != ''
         with:
           name: issuer-linux-${{ matrix.arch }}
           path: ${{ runner.temp }}/issuer.csv

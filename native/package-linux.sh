@@ -8,6 +8,14 @@ case "$(uname -sm)" in
     'Linux aarch64') arch=arm64; machine=b700 ;;
     *) exit 2 ;;
 esac
+# A normal install always runs the entire pipeline. Only Actions transfers
+# these intermediate tar files between fresh machines on the same run.
+part=all
+if (( $# )); then
+    [[ ${GITHUB_ACTIONS:-} == true && $# == 2 && $1 == --ci ]] || exit 2
+    part=$2
+    case $part in clients|owners|mock|generated|worker|assemble) ;; *) exit 2 ;; esac
+fi
 # Also check extracted source releases with no Git metadata. Generated headers
 # and dependency caches belong to the toolchains, outside the application.
 find blood dav-blood native proton tests -type d \( -name .blood -o -path proton/build \) -prune \
@@ -47,8 +55,8 @@ mkdir -p "$root"/{libexec,systemd/user,systemd/system,licenses}
 # Independent native programs compile together. Shared archives take a lock.
 # shellcheck source=native/job-pool.sh
 source native/job-pool.sh
-native/prefetch-blood.sh
-native/static-libs.sh "$VM_STATIC_LIBS"
+if [[ $part != assemble ]]; then native/prefetch-blood.sh; fi
+if [[ $part == all || $part == owners ]]; then native/static-libs.sh "$VM_STATIC_LIBS"; fi
 
 build_alias_fixture() {
     (cd native/alias-fixture && blood check && blood test && blood build --release -o ../../dist/test-alias-peer)
@@ -84,34 +92,80 @@ build_aliases() {
     proton/aliases/build.sh
 }
 
-# Check the shared static libraries first. Their sanitizer suites contend for
-# CPU and memory, and later owner builds reuse the verified archives.
-start_job vmdb proton/vmdb/build.sh --check
-start_job vmhttp proton/vmhttp/build.sh --check
-wait_jobs
-export PROTONSYNC_SKIP_LIB_RECHECK=1
+build_libraries() {
+    unset PROTONSYNC_VERIFIED_LIB_DIR
+    start_job vmdb proton/vmdb/build.sh --check
+    start_job vmhttp proton/vmhttp/build.sh --check
+    wait_jobs
+    export PROTONSYNC_VERIFIED_LIB_DIR="$PWD/proton/build"
+}
 
-start_job worker build_worker
-pid_worker=$job_last_pid
-start_job dav build_dav
-start_job container native/build-container.sh "$PWD/$root/libexec/protonsync-container"
-start_job installer native/build-installer.sh "$PWD/$root/install"
-start_job alias-fixture build_alias_fixture
-start_job verify-worker tests/verify_worker.sh
-start_job tools build_tools
-start_job relay native/build-relay.sh "$PWD/$root/protonsync-mcp"
-start_job portal native/portal/build.sh "$PWD/$root/portal"
+start_clients() {
+    start_job container native/build-container.sh "$PWD/$root/libexec/protonsync-container"
+    start_job installer native/build-installer.sh "$PWD/$root/install"
+    start_job alias-fixture build_alias_fixture
+    start_job verify-worker tests/verify_worker.sh
+    start_job tools build_tools
+    start_job relay native/build-relay.sh "$PWD/$root/protonsync-mcp"
+    start_job portal native/portal/build.sh "$PWD/$root/portal"
+}
 
-# Auth and aliases need the worker. Keep each pipeline serial so mock tests
-# still run against the same binaries as before.
-wait_pids "$pid_worker"
-start_job auth build_auth
-start_job aliases build_aliases
-wait_jobs
+case $part in
+    all)
+        build_libraries
+        start_job worker build_worker
+        pid_worker=$job_last_pid
+        start_job dav build_dav
+        wait_pids "$pid_worker"
+        start_job auth build_auth
+        start_job aliases build_aliases
+        start_clients
+        wait_jobs ;;
+    worker)
+        build_worker
+        tar cf dist/worker.tar "dist/protonsync-blood-linux-$arch"{,.manifest}
+        exit 0 ;;
+    clients)
+        start_job dav build_dav
+        start_clients
+        wait_jobs
+        tar cf dist/clients.tar dav-blood/davpilot dist/test-alias-peer -C "$root" install protonsync-mcp libexec portal
+        exit 0 ;;
+    owners)
+        build_libraries
+        start_job auth proton/transport/build.sh
+        start_job aliases build_aliases
+        wait_jobs
+        tar cf dist/owners.tar proton/build/protonsync-{auth,aliases} -C "$VM_STATIC_LIBS" licenses
+        exit 0 ;;
+    generated)
+        proton/transport/build.sh --mock --check --ci-generated
+        exit 0 ;;
+    mock)
+        # The owners job checks both libraries. The mock links only vmdb.
+        proton/transport/build.sh --mock --check --ci-mock
+        PROTONSYNC_AUTH_MOCK_BIN="$PWD/proton/build/protonsync-auth-mock" tests/check_enrollment.sh
+        tar cf dist/mock.tar proton/build/{protonsync-auth-mock,libvmdb.a,vmdb.h}
+        exit 0 ;;
+    assemble)
+        tar xf dist/worker.tar
+        blood/verify-linux.sh
+        tar xf dist/clients.tar dav-blood/davpilot dist/test-alias-peer
+        tar xf dist/clients.tar -C "$root" install protonsync-mcp libexec portal
+        tar xf dist/owners.tar proton/build/protonsync-{auth,aliases}
+        tar xf dist/owners.tar -C "$VM_STATIC_LIBS" licenses
+        tar xf dist/mock.tar
+        export PROTONSYNC_BLOOD_BIN="$PWD/dist/protonsync-blood-linux-$arch"
+        PROTONSYNC_AUTH_MOCK_BIN="$PWD/proton/build/protonsync-auth-mock" tests/check_native_mcp.sh ;;
+esac
 
-# DAV crypto fixtures need the mock owner and the gateway binary.
+# Run the integration suite with the binaries selected for this package.
 export PROTONSYNC_AUTH_MOCK_BIN="$PWD/proton/build/protonsync-auth-mock"
-PROTONSYNC_DAV_BLOOD_BIN="$PWD/dav-blood/davpilot" GOWORK=off go -C proton/crypto test -tags vmfixture -mod=readonly -count=1 .
+export PROTONSYNC_BLOOD_BIN="$PWD/dist/protonsync-blood-linux-$arch"
+# These tests read the built binaries and use private temporary fixtures.
+# Validate the release tree concurrently, then gate publication on both.
+start_job integration env PROTONSYNC_DAV_BLOOD_BIN="$PWD/dav-blood/davpilot" GOWORK=off \
+    go -C proton/crypto test -tags vmfixture -mod=readonly -count=1 .
 
 install -m755 "dist/protonsync-blood-linux-$arch" "$root/libexec/protonsync-blood"
 install -m755 proton/build/protonsync-{auth,aliases} "$root/libexec/"
@@ -162,5 +216,6 @@ tar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 -C "$stage" -cf -
 mkdir "$stage/extracted"
 tar -xzf "$stage/package" -C "$stage/extracted"
 native/check-package.sh "$stage/extracted/protonsync-native"
+wait_jobs
 mv -fT "$stage/package" "$archive"
 sha256sum "$archive" | tee "$archive.sha256"
