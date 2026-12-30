@@ -60,6 +60,7 @@ const friendly = {
     verify: 'Verification is not finished yet. Finish the check at verify.proton.me, then return here.',
     confirm: 'That authenticator code did not work. Wait for a new 6-digit code and try again.',
     unlock: 'That mailbox password did not work. Check it and try again.',
+    approve: 'Approval did not finish. Review access and try again.',
     proof: 'Sign-in did not finish. Check the password and try again.',
     password: JOIN_MESSAGES.password,
     begin: JOIN_MESSAGES.begin,
@@ -91,6 +92,10 @@ const run = (id, fn) => {
         notice('Working…');
         try {
             const next = await fn();
+            if (id==='approve' && next && next.step==='approve') {
+                await advance({...next, retry:true});
+                return;
+            }
             notice('');
             if (next) await advance(next);
         } catch (err) {
@@ -121,7 +126,9 @@ async function send(action, fields = {}) {
         catch { throw Error('network'); }
     }
     if (!response.ok) {
-        if (nonce && action !== 'resume' && action !== 'begin') {
+        // Approval failures must surface. A silent resume would redraw the
+        // permissions form and look like the Approve click did nothing.
+        if (nonce && action !== 'resume' && action !== 'begin' && action !== 'approve') {
             try { return await send('resume'); } catch { /* fall through */ }
         }
         throw Error(action);
@@ -157,13 +164,10 @@ async function resumeSession() {
     } catch { /* keep the current screen */ }
 }
 const enabled = id => !el(id).disabled && el(id).checked;
-const options = ['agent','content','send','contacts','edit_contacts','calendar','edit_events','drive','iphone','android','phone_calendar'];
+const services = ['mail','drive','calendar','contacts'];
+const options = ['mail','drive','calendar','contacts','iphone','android','phone_calendar'];
+const grok = () => services.some(enabled);
 function controls() {
-    for (const key of options.slice(1,8)) el(key).disabled = !enabled('agent');
-    if (!canSend) el('send').disabled=true;
-    el('extras').hidden = !enabled('agent');
-    el('edit_contacts').disabled = !enabled('contacts');
-    el('edit_events').disabled = !enabled('calendar');
     const phones=enabled('iphone') || enabled('android');
     const sync=el('phone_calendar');
     if (!phones) sync.checked=false;
@@ -171,16 +175,16 @@ function controls() {
     sync.disabled=!phones;
     const calendars=el('calendars').querySelectorAll('input');
     if (!calendars.length) {
-        for (const key of ['calendar','edit_events','phone_calendar']) el(key).disabled=true;
+        for (const key of ['calendar','phone_calendar']) el(key).disabled=true;
     }
     el('allgrants').textContent=grants().every(enabled)?'Clear all':'Select all';
     el('allcalendars').textContent=Array.from(calendars).every(c=>c.checked)?'Clear all':'Select all';
-    el('mailSetup').hidden=!(setupMail && (enabled('iphone') || enabled('agent')));
-    el('linkWarning').hidden=!(setupLink && enabled('agent'));
-    el('proceed').textContent=setupLink?'Approve':enabled('agent')?'Continue':'Connect my phone';
+    el('mailSetup').hidden=!(setupMail && (enabled('iphone') || grok()));
+    el('linkWarning').hidden=!(setupLink && grok());
+    el('proceed').textContent=setupLink?'Approve':grok()?'Continue':'Connect my phone';
     el('picker').hidden = !(enabled('calendar') || enabled('phone_calendar'));
 }
-const grants=()=>options.slice(0,8).filter(k=>(canSend || k!=='send') && (el('calendars').querySelector('input') || !['calendar','edit_events'].includes(k)));
+const grants=()=>services.filter(k=>el('calendars').querySelector('input') || k!=='calendar');
 el('allgrants').onclick=()=>{
     const all=grants();
     const on=!all.every(enabled);
@@ -305,7 +309,6 @@ async function advance(r) {
                 break;
             }
             canSend=r.send===true;
-            el('send').parentElement.hidden=!canSend;
             el('verified').textContent=r.address;
             el('approve').reset();
             setupLink=r.setup_link===true;
@@ -480,8 +483,8 @@ run('unlock',()=>{
 });
 function approve(confirmation) {
     const permissions=Object.fromEntries(options.map(key=>[key,enabled(key)]));
-    if (setupLink && permissions.agent) permissions.setup_link=true;
-    if (setupMail && (permissions.iphone || permissions.agent)) permissions.email_setup=true;
+    if (setupLink && grok()) permissions.setup_link=true;
+    if (setupMail && (permissions.iphone || grok())) permissions.email_setup=true;
     const calendars=el('picker').hidden ? [] : Array.from(el('calendars').querySelectorAll(':checked'),node=>node.value);
     return send('approve',{permissions, calendars, consent:enabled('consent'),receipt:confirmation});
 }
@@ -505,7 +508,7 @@ function watch(id) {
         await advance({step:'expired', link:true});
     },2500);
 }
-run('approve',()=>enabled('agent') && !setupLink?send('offer'):approve());
+run('approve',()=>grok() && !setupLink?send('offer'):approve());
 run('renew',()=>send('offer'));
 run('pairform',()=>approve(receipt));
 el('copy').onclick=async()=>{
@@ -527,7 +530,7 @@ el('approve').addEventListener('submit',event=>{
         notice('Choose up to 32 calendars.');
         return;
     }
-    if (!enabled('agent') && !enabled('iphone') && !enabled('android') ||
+    if (!grok() && !enabled('iphone') && !enabled('android') ||
         !el('picker').hidden && !el('calendars').querySelector(':checked')) {
         event.preventDefault();
         event.stopImmediatePropagation();

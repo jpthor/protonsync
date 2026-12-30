@@ -180,6 +180,26 @@ test('auth retry codes render specific sanitized messages', () => {
     assert.equal(JOIN_MESSAGES.password.includes('Confirm the address'), false);
 });
 
+test('enrollment permissions are four full read-write service toggles', () => {
+    const html = readFileSync(join(root, 'index.html'), 'utf8');
+    const css = readFileSync(join(root, 'join.css'), 'utf8');
+    assert.match(html, /Each service grants full read-write access/);
+    for (const id of ['mail', 'drive', 'calendar', 'contacts']) {
+        assert.match(html, new RegExp(`id="${id}"[^>]*checked`));
+    }
+    for (const gone of ['id="agent"', 'id="content"', 'id="send"', 'id="edit_contacts"', 'id="edit_events"', 'Read inbox metadata', 'Read email content']) {
+        assert.equal(html.includes(gone), false, gone);
+    }
+    assert.match(js, /const services = \['mail','drive','calendar','contacts'\]/);
+    assert.match(js, /permissions=Object\.fromEntries\(options\.map/);
+    assert.equal(js.includes("'edit_contacts'"), false);
+    assert.equal(js.includes("'edit_events'"), false);
+    assert.match(js, /action !== 'approve'/);
+    assert.match(js, /noticeForApprove\(r\)/);
+    assert.match(css, /#6D4AFF/);
+    assert.match(css, /accent-color:var\(--proton\)/);
+});
+
 test('bad password stays on the sign-in step without reconfirming email', () => {
     const session = createJoinSession({ticket: TICKET, nonce: NONCE});
     session.advance({step: 'proof', nonce: NONCE});

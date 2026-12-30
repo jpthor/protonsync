@@ -234,7 +234,8 @@ address bar. It is sent only inside same-origin POST requests.
    include SRP versions 3 and 4, optional authenticator codes, separate
    mailbox passwords and supported Proton verification challenges.
    Security-key-only accounts are unsupported.
-3. Review access and approve. All available Grok permissions and calendars
+3. Review access and approve. Mail, Drive, Calendar and Contacts each start
+   selected and grant full read-write access for that service. Calendars
    start selected (choose up to 32 manually for larger inventories). On iPhone, iPhone sync starts selected.
    Consent always starts unchecked. Selecting a phone enables calendar sync by
    default when calendars exist. You can turn it off for contacts only.
