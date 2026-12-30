@@ -134,6 +134,11 @@ systemctl daemon-reload
 systemctl is-active --quiet "psdav-$label.socket"
 [[ $(http dav .well-known/caldav -H "Authorization: $auth" -X PROPFIND -H 'Depth: 0' -o /dev/null -w '%{http_code}') == 307 ]]
 systemctl stop "psdav-$label.socket" "psdav-$label.service"
+"$suite/remote.sh" reconcile
+! systemctl is-active --quiet "psdav-$label.socket"
+systemctl start "psdav-$label.socket"
+[[ $(http dav .well-known/caldav -H "Authorization: $auth" -X PROPFIND -H 'Depth: 0' -o /dev/null -w '%{http_code}') == 307 ]]
+systemctl stop "psdav-$label.socket" "psdav-$label.service"
 status_out=$(/opt/protonsync-remote/remote.sh status || true)
 grep -Fxq 'profile_sign=off' <<<"$status_out"
 ! getent group protonsync-sign >/dev/null

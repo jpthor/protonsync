@@ -2072,7 +2072,7 @@ func TestActivatedFamilyDAV(t *testing.T) {
 		res := propfind(client, auth)
 		io.Copy(io.Discard, res.Body)
 		res.Body.Close()
-		if res.StatusCode == 207 || res.StatusCode == 503 {
+		if res.StatusCode == 207 {
 			promoted = true
 			break
 		}

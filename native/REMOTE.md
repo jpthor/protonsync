@@ -202,8 +202,9 @@ The direct invitation link works without this optional homepage change.
    each member DAV and join socket or service, and marks enrollment as
    `pending`, `ready` or `invalid`. A phone that connects before enrollment
    receives `401` until the member finishes setup. Upgrade and the periodic
-   reconcile reset failed member DAV sockets after that window. Never open
-   the invitation link or request an authentication value from the member.
+   reconcile reset failed member DAV sockets after that window and leave
+   intentionally stopped sockets inactive. Never open the invitation link
+   or request an authentication value from the member.
 
 ## In the member's browser
 

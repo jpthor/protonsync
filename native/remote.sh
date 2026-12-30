@@ -478,7 +478,7 @@ UNIT
 # These two listeners share only the individual owner's security boundary.
 # Neither the agent nor another account can open either Unix socket.
 member_units() {
-    local label=$1 uid=$2 owner=pso-$1 home=/home/pso-$1 fp role name prefix
+    local label=$1 uid=$2 start=${3:-start} owner=pso-$1 home=/home/pso-$1 fp role name prefix
     fp=$(cat "$etc/users/$owner.fp")
     [[ $fp =~ ^[A-F0-9]{40}$ || $fp =~ ^[A-F0-9]{64}$ ]] || die "Missing service key"
     for role in join dav; do
@@ -545,7 +545,10 @@ CADDY
         fi
     done
     systemctl daemon-reload
-    systemctl enable --now "psjoin-$label.socket" "psdav-$label.socket"
+    systemctl enable "psjoin-$label.socket" "psdav-$label.socket"
+    if [[ $start == start ]]; then
+        systemctl start "psjoin-$label.socket" "psdav-$label.socket"
+    fi
 }
 member_key() {
     local owner=$1 uid=$2 home=/home/$1 fp
@@ -945,7 +948,7 @@ unit_state() {
     printf '%s' "$state"
 }
 enrollment_state() {
-    local home=$1
+    local home=$1 mode uid size
     if [[ -L $home || ( -e $home && ! -d $home ) ]]; then
         printf 'invalid'
         return
@@ -954,6 +957,8 @@ enrollment_state() {
         printf 'pending'
         return
     fi
+    [[ $(stat -c '%a' "$home") == 700 ]] || { printf 'invalid'; return; }
+    uid=$(stat -c '%u' "$home")
     if [[ -L $home/config.json || ( -e $home/config.json && ! -f $home/config.json ) ]]; then
         printf 'invalid'
         return
@@ -962,12 +967,29 @@ enrollment_state() {
         printf 'pending'
         return
     fi
+    mode=$(stat -c '%a' "$home/config.json")
+    size=$(stat -c '%s' "$home/config.json")
+    if [[ $mode != 600 && $mode != 400 ]] || [[ $(stat -c '%u' "$home/config.json") != "$uid" ]] ||
+       [[ $(stat -c '%h' "$home/config.json") != 1 ]] || (( size < 1 || size > 65536 )); then
+        printf 'invalid'
+        return
+    fi
+    jq -e 'type=="object"' "$home/config.json" >/dev/null 2>&1 || { printf 'invalid'; return; }
     printf 'ready'
+}
+recover_socket() {
+    local socket=$1 service=${1%.socket}.service
+    if systemctl is-failed --quiet "$socket" || systemctl is-failed --quiet "$service"; then
+        systemctl reset-failed "$socket" "$service" >/dev/null 2>&1 || true
+        if ! systemctl is-active --quiet "$socket"; then
+            systemctl start "$socket" >/dev/null 2>&1 || true
+        fi
+    fi
 }
 recover_member() {
     local label=$1
-    systemctl reset-failed "psdav-$label.socket" "psdav-$label.service" "psjoin-$label.socket" "psjoin-$label.service" >/dev/null 2>&1 || true
-    systemctl start "psjoin-$label.socket" "psdav-$label.socket" >/dev/null 2>&1 || true
+    recover_socket "psdav-$label.socket"
+    recover_socket "psjoin-$label.socket"
 }
 recover_members() {
     local record label
@@ -986,7 +1008,7 @@ migrate_member_units() {
         label=${record##*/}
         [[ $label =~ ^family-[0-9a-f]{16}$ ]] || die "Invalid label"
         [[ -f $etc/users/pso-$label.fp ]] || continue
-        member_units "$label" "$(id -u "pso-$label")"
+        member_units "$label" "$(id -u "pso-$label")" nostart
     done
 }
 status() {

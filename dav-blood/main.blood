@@ -38,8 +38,13 @@ fn launch()->u8 needs {std.tasks.Tasks,std.os.Libc,std.sys.Env,std.sys.Stdio,std
             if setting.is_some() {return 2}
             return serve_family_activated(dir) ?? 3
         }
+        let state = classify_dav_config(dir)
+        if !(state is .Ready) {
+            note_dav_startup(state)
+            return 3
+        }
         let raw = private_config(dir) ?? {
-            note_dav_startup(classify_dav_config(dir))
+            note_dav_startup(.Unsafe)
             return 3
         }
         let .Some(cfg) = parse_config(raw) else {
