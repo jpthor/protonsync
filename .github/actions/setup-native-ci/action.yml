@@ -22,9 +22,12 @@ runs:
         key: blood-bin-v0.0.27-${{ inputs.arch }}-${{ inputs.sha }}
     - uses: actions/cache@v5
       with:
+        # Fresh source archives and temporary package directories have unique workspace stores.
         path: |
-          ~/.cache/blood
-          ~/.local/state/blood
+          ~/.cache/blood/objs
+          ~/.cache/blood/v1/pkgs
+          ~/.cache/blood/k2-std
+          ~/.cache/blood/toolchain
         key: blood-cache-v0.0.27-${{ inputs.arch }}-${{ inputs.part }}-${{ github.sha }}
         restore-keys: |
           blood-cache-v0.0.27-${{ inputs.arch }}-${{ inputs.part }}-
