@@ -19,16 +19,12 @@
 <section id="mailbox" hidden><h1>Unlock your mailbox</h1><form id="unlock"><label>Separate mailbox password<input type="password" id="mailpass" autocomplete="current-password" required></label><p>Used only on this device to derive the mailbox key.</p><button>Unlock</button></form></section>
 <section id="choices" hidden><h1>Choose access</h1><p id="verified"></p>
 <form id="approve"><fieldset><legend>Grok access</legend><button type="button" id="allgrants" class="select">Select all</button>
-<label><input type="checkbox" id="agent" checked> Read inbox metadata</label>
-<div id="extras">
-<label><input type="checkbox" id="content"> Read email content</label>
-<label><input type="checkbox" id="send"> Draft and send email</label>
-<label><input type="checkbox" id="contacts"> Read contacts</label>
-<label><input type="checkbox" id="edit_contacts"> Create and edit contacts</label>
-<label><input type="checkbox" id="calendar"> Read calendars</label>
-<label><input type="checkbox" id="edit_events"> Create and edit events</label>
-<label><input type="checkbox" id="drive"> List and download Drive files</label>
-</div></fieldset>
+<p>Each service grants full read-write access.</p>
+<label><input type="checkbox" id="mail" checked> Mail</label>
+<label><input type="checkbox" id="drive" checked> Drive</label>
+<label><input type="checkbox" id="calendar" checked> Calendar</label>
+<label><input type="checkbox" id="contacts" checked> Contacts</label>
+</fieldset>
 <fieldset><legend>Phone sync</legend><p>Phones can edit and delete synced contacts and events.</p>
 <label><input type="checkbox" id="iphone"> iPhone</label>
 <label><input type="checkbox" id="android"> Android (DAVx⁵)</label>

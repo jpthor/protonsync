@@ -174,15 +174,22 @@ func webJoin(t *testing.T, all bool, mode string) {
 		t.Fatal("approval not bound to browser")
 	}
 	call("status", record{"ticket": link}, 403)
-	if call("approve", record{"consent": true, "receipt": link, "permissions": record{"agent": true}, "calendars": []string{}}, 200)["step"] != "expired" {
+	rejected := call("approve", record{"consent": true, "permissions": record{"agent": true, "content": true}, "calendars": []string{}}, 200)
+	if rejected["step"] != "approve" || rejected["retry"] != true {
+		t.Fatal("granular permission keys were accepted", rejected)
+	}
+	if resume := call("resume", record{}, 200); resume["step"] != "approve" {
+		t.Fatal("failed approval dropped the session", resume)
+	}
+	if call("approve", record{"consent": true, "receipt": link, "permissions": record{"mail": true}, "calendars": []string{}}, 200)["step"] != "expired" {
 		t.Fatal("incorrect confirmation")
 	}
 	if _, err := os.Stat(home); !os.IsNotExist(err) {
 		t.Fatal("published before browser approval")
 	}
-	permissions := record{"agent": true, "iphone": true, "android": true, "phone_calendar": true}
+	permissions := record{"mail": true, "iphone": true, "android": true, "phone_calendar": true}
 	if all {
-		for _, k := range []string{"content", "send", "contacts", "edit_contacts", "calendar", "edit_events", "drive"} {
+		for _, k := range []string{"drive", "calendar", "contacts"} {
 			permissions[k] = true
 		}
 	}
@@ -194,7 +201,7 @@ func webJoin(t *testing.T, all bool, mode string) {
 	if all && mode != "legacy" {
 		permissions["email_setup"] = true
 		if mode == "agent" {
-			permissions = record{"agent": true, "email_setup": true}
+			permissions = record{"mail": true, "email_setup": true}
 		}
 		if mode == "both" || mode == "agent" {
 			permissions["setup_link"] = true
@@ -351,9 +358,15 @@ func webJoin(t *testing.T, all bool, mode string) {
 		t.Fatal("phone grants leaked into agent")
 	}
 	if all {
-		for _, g := range []string{"send", "draft", "content", "drive", "download", "event_edit", "event_create", "contact_create", "contact_edit"} {
+		for _, g := range []string{"send", "draft", "content", "organize", "folders", "attachments", "empty_trash", "empty_spam", "drive", "download", "upload", "file_edit", "tree_write", "event_edit", "event_create", "rsvp", "contact_create", "contact_edit", "contact_details", "groups"} {
 			if !strings.Contains(worker, `"`+g+`"`) {
 				t.Fatal("missing permission", g)
+			}
+		}
+		policy := string(fixture[[]byte](t)(os.ReadFile(home + "/policy.json")))
+		for _, g := range []string{`"worker_event_delete":true`, `"drive_root":"/"`, `"Trash"`, `"groups"`} {
+			if !strings.Contains(policy, g) {
+				t.Fatal("missing policy grant", g)
 			}
 		}
 	}

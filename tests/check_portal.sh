@@ -10,6 +10,17 @@ watch=native/portal/human-verify.js
 [[ -s $html && -s $css && -s $js && -s $flow && -s $watch ]]
 grep -Fq 'Join ProtonSync' "$html"
 grep -Fq 'id="address"' "$html"
+grep -Fq 'Each service grants full read-write access.' "$html"
+grep -Fq 'id="mail"' "$html"
+grep -Fq 'id="drive"' "$html"
+grep -Fq 'id="calendar"' "$html"
+grep -Fq 'id="contacts"' "$html"
+if grep -Eq 'id="(agent|content|send|edit_contacts|edit_events)"|Read inbox metadata|Read email content|Create and edit contacts|Create and edit events|List and download Drive files' "$html"; then
+    echo 'Enrollment must present four full read-write service toggles.' >&2
+    exit 1
+fi
+grep -Fq "const services = ['mail','drive','calendar','contacts']" "$js"
+grep -Fq 'noticeForApprove' "$js"
 grep -Fq 'Check verification again' "$html"
 grep -Fq 'id="humanWait"' "$html"
 grep -Fq 'id="resume"' "$html"

@@ -1,29 +1,26 @@
 namespace proton
 
 struct JoinGrant {
-    agent:bool=false,content:bool=false,send:bool=false,contacts:bool=false,edit_contacts:bool=false,
-    calendar:bool=false,edit_events:bool=false,drive:bool=false,iphone:bool=false,android:bool=false,
+    agent:bool=false,mail:bool=false,send:bool=false,contacts:bool=false,
+    calendar:bool=false,drive:bool=false,iphone:bool=false,android:bool=false,
     email_setup:bool=false,setup_link:bool=false,phone_calendar:bool=false,selected:Vec<str>=[],
 }
 
 priv fn join_grant(req:std.json.DocNode,inventory:OwnerInventory) -> Option<JoinGrant> {
-    let keys:Vec<str>=["agent","content","send","contacts","edit_contacts","calendar","edit_events","drive","iphone","android","phone_calendar","email_setup","setup_link"]
+    let keys:Vec<str>=["mail","drive","calendar","contacts","iphone","android","phone_calendar","email_setup","setup_link"]
     let permissions=req.get("permissions") ?? return .None
     if !owner_fields(permissions,keys) {return .None}
     for key in keys {
         if permissions.get(key) is .Some(v) && !v.is_bool() {return .None}
     }
-    let plan=JoinGrant {agent:provider_bool(permissions,"agent"),send:provider_bool(permissions,"send"),
-        content:provider_bool(permissions,"content"),contacts:provider_bool(permissions,"contacts"),
-        edit_contacts:provider_bool(permissions,"edit_contacts"),calendar:provider_bool(permissions,"calendar"),
-        edit_events:provider_bool(permissions,"edit_events"),drive:provider_bool(permissions,"drive"),
+    let plan=JoinGrant {mail:provider_bool(permissions,"mail"),contacts:provider_bool(permissions,"contacts"),
+        calendar:provider_bool(permissions,"calendar"),drive:provider_bool(permissions,"drive"),
         iphone:provider_bool(permissions,"iphone"),android:provider_bool(permissions,"android"),
         setup_link:provider_bool(permissions,"setup_link"),email_setup:provider_bool(permissions,"email_setup"),phone_calendar:provider_bool(permissions,"phone_calendar")}
+    plan.agent=plan.mail || plan.drive || plan.calendar || plan.contacts
     if plan.setup_link && !plan.agent || plan.email_setup && !plan.iphone && !plan.setup_link {return .None}
     let phones=plan.iphone || plan.android
-    if !plan.agent && (!phones || plan.content || plan.send || plan.contacts || plan.edit_contacts ||
-        plan.calendar || plan.edit_events || plan.drive) || plan.edit_contacts && !plan.contacts ||
-        plan.edit_events && !plan.calendar || plan.phone_calendar && !phones {return .None}
+    if !plan.agent && !phones || plan.phone_calendar && !phones {return .None}
     let list=req.get("calendars") ?? return .None
     if !list.is_array() || list.len()>32 || (plan.phone_calendar || plan.calendar)!=(list.len()>0) {return .None}
     let it=list.elems()
@@ -38,20 +35,33 @@ priv fn join_grant(req:std.json.DocNode,inventory:OwnerInventory) -> Option<Join
 priv fn join_profile(site:JoinSite,s:JoinState,g:JoinGrant) -> str {
     let phones=g.iphone || g.android
     let grants:Vec<str>=[]
-    if g.content {grants.push("content")}
-    if g.send {grants.push("send");grants.push("draft")}
+    if g.mail {
+        grants.push("content")
+        grants.push("organize")
+        grants.push("folders")
+        grants.push("attachments")
+        grants.push("empty_trash")
+        grants.push("empty_spam")
+        if g.send {grants.push("send");grants.push("draft")}
+    }
     let senders=if g.send {"[${quoted(s.a.address)}]"} else {"[]"}
+    let folders=if g.mail {"[\"INBOX\",\"Sent\",\"Drafts\",\"Archive\",\"Trash\",\"Spam\"]"} else {"[\"INBOX\"]"}
     let contacts=phones || g.contacts
     let contact_grants:Vec<str>=[]
-    if g.contacts {contact_grants.push("contact_details")}
-    if g.edit_contacts {contact_grants.push("contact_create");contact_grants.push("contact_edit")}
-    let result="{\"fingerprint\":${quoted(site.fp)},\"user_id\":${quoted(s.a.expected)},\"address\":${quoted(s.a.address)},\"worker_uid\":${site.worker},\"mail\":true,\"blocked_senders\":[],\"folders\":[\"INBOX\"],\"grants\":${std.json.encode(grants)},\"senders\":$senders"
+    if g.contacts {
+        contact_grants.push("contact_details")
+        contact_grants.push("contact_create")
+        contact_grants.push("contact_edit")
+        contact_grants.push("groups")
+    }
+    let result="{\"fingerprint\":${quoted(site.fp)},\"user_id\":${quoted(s.a.expected)},\"address\":${quoted(s.a.address)},\"worker_uid\":${site.worker},\"mail\":true,\"blocked_senders\":[],\"folders\":$folders,\"grants\":${std.json.encode(grants)},\"senders\":$senders"
     result.push(",\"contacts\":$contacts,\"contact_write\":$phones,\"contact_delete\":$phones,\"worker_contacts\":${g.contacts},\"contact_grants\":${std.json.encode(contact_grants)}")
-    if g.drive {result.push(",\"drive_root\":\"/\",\"drive_grants\":[\"tree\",\"download\"]")}
+    if g.drive {result.push(",\"drive_root\":\"/\",\"drive_grants\":[\"tree\",\"download\",\"upload\",\"file_edit\",\"tree_write\"]")}
     if !g.selected.is_empty() {
         let aliases:Vec<str>=[]
         for i in 1..g.selected.len() {aliases.push("\"calendar-${i+1}\":${quoted(g.selected[i])}")}
-        result.push(",\"calendar_id\":${quoted(g.selected[0])},\"calendars\":{${std.text.join(aliases,",")}},\"worker_calendar\":${g.calendar},\"calendar_write\":${g.phone_calendar},\"calendar_delete\":${g.phone_calendar},\"worker_event_create\":${g.edit_events},\"worker_event_edit\":${g.edit_events}")
+        let rsvp=g.calendar && g.send
+        result.push(",\"calendar_id\":${quoted(g.selected[0])},\"calendars\":{${std.text.join(aliases,",")}},\"worker_calendar\":${g.calendar},\"calendar_write\":${g.phone_calendar},\"calendar_delete\":${g.phone_calendar},\"worker_event_create\":${g.calendar},\"worker_event_edit\":${g.calendar},\"worker_event_delete\":${g.calendar},\"worker_rsvp\":$rsvp")
     }
     result.push("}")
     move result
@@ -240,9 +250,10 @@ fn join_approve(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
     needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Env,std.sys.Stdio,PrivateOwner,Vault,ProtonCurl} fails {std.os.Errno} {
     if !owner_fields(req,["action","nonce","ticket","permissions","calendars","consent","receipt"]) || !provider_bool(req,"consent") {return ""}
     let g=join_grant(req,s.inventory) ?? return ""
-    if g.email_setup {
+    if g.mail || g.email_setup {
         let meta=owner_metadata(s.a,false,false) ?? return ""
-        if !meta.senders.contains(s.a.address) {return ""}
+        g.send=g.mail && meta.senders.contains(s.a.address)
+        if g.email_setup && !meta.senders.contains(s.a.address) {return ""}
     }
     let now=join_now()
     let digest=""
