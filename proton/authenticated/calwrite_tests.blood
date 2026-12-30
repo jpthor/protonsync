@@ -1,0 +1,40 @@
+namespace proton
+
+@derive(Copy, Eq, Hash)
+struct CalendarWriteState {
+    write: bool = false, remove: bool = false, existing: bool = false, empty: bool = false,
+}
+@derive(Copy)
+enum CalendarPermissionAction { Edit, Delete, Target, Body }
+struct CalendarPermissionModel {}
+
+impl verify.Model<CalendarWriteState, CalendarPermissionAction> for CalendarPermissionModel {
+    fn init(_m: Self, mut out: Vec<CalendarWriteState>) { out.push(CalendarWriteState {}) }
+    fn actions(_m: Self, _s: CalendarWriteState, mut out: Vec<CalendarPermissionAction>) {
+        out.push(.Edit)
+        out.push(.Delete)
+        out.push(.Target)
+        out.push(.Body)
+    }
+    fn step(_m: Self, s: CalendarWriteState, action: CalendarPermissionAction) -> Option<CalendarWriteState> {
+        let next = s
+        match action {
+            .Edit => { next.write = !s.write },
+            .Delete => { next.remove = !s.remove },
+            .Target => { next.existing = !s.existing },
+            .Body => { next.empty = !s.empty },
+        }
+        .Some(next)
+    }
+    fn check(_m: Self, s: CalendarWriteState, mut broken: Vec<verify.FailureId>) {
+        let intended = (s.existing && s.empty && s.remove) || (!s.empty && s.write)
+        if calendar_permission(s.write,s.remove,s.empty,!s.existing)!=intended {
+            broken.push(verify.FailureId.invariant("calendar", .Custom("calendar edit and removal approval crossed")))
+        }
+    }
+}
+
+test "calendar update and removal remain independent under changes of input or policy" {
+    let graph = verify.spec<CalendarPermissionModel,CalendarWriteState,CalendarPermissionAction>(CalendarPermissionModel {}).explore(verify.ExploreOptions {})
+    assert graph.is_exhausted() && graph.states_len()==16 && graph.generated_edges()==64
+}

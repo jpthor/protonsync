@@ -1,0 +1,49 @@
+namespace proton
+
+struct AccessModel {}
+@derive(Copy)
+enum Permission { Inbox, Calendar, Contacts, Binding, Content, Organize }
+impl verify.Model<Access, Permission> for AccessModel {
+    fn init(_m: Self, mut out: Vec<Access>) { out.push(Access {}) }
+    fn actions(_m: Self, _s: Access, mut out: Vec<Permission>) {
+        out.push(.Inbox)
+        out.push(.Calendar)
+        out.push(.Contacts)
+        out.push(.Binding)
+        out.push(.Content)
+        out.push(.Organize)
+    }
+    fn step(_m: Self, s: Access, p: Permission) -> Option<Access> {
+        let next = s
+        match p {
+            .Inbox => { next.mail = !s.mail }
+            .Calendar => { next.calendar = !s.calendar }
+            .Contacts => { next.contacts = !s.contacts }
+            .Binding => { next.bound = !s.bound }
+            .Content => { next.content = !s.content }
+            .Organize => { next.organize = !s.organize }
+        }
+        .Some(next)
+    }
+    fn check(_m: Self, s: Access, mut broken: Vec<verify.FailureId>) {
+        if can_request(s,"mail") != (s.mail && s.bound) ||
+           can_request(s,"read_email") != (s.mail && s.content && s.bound) ||
+           can_request(s,"delete_email") != (s.mail && s.organize && s.bound) ||
+           can_request(s,"contact_snapshot") != (s.contacts && s.bound) ||
+           can_request(s,"read_contact") != (s.contacts && s.bound) ||
+           can_request(s,"bound_calendar") != (s.calendar && s.bound) {
+            broken.push(verify.FailureId.invariant("access", .Custom("different service or inactive session")))
+        }
+        for op in ["send_email","empty_trash","read_event","save_contact","transport.allowed","api.response","login","refresh"] {
+            if can_request(s,op) {
+                broken.push(verify.FailureId.invariant("access", .Custom("unscoped route")))
+            }
+        }
+    }
+}
+
+test "account access requires a live binding and the matching approval" {
+    let spec = verify.spec<AccessModel,Access,Permission>(AccessModel {})
+    let graph = spec.explore(verify.ExploreOptions {})
+    assert graph.is_exhausted() && graph.states_len() == 64 && graph.generated_edges() == 384
+}

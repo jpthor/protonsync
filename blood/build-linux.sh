@@ -8,8 +8,8 @@ case "$(uname -sm)" in
   'Linux aarch64') arch=arm64 ;;
   *) echo 'Build on an x86-64 or arm64 Linux host.' >&2; exit 1 ;;
 esac
-[[ $(blood --version) == 'blood 0.0.22 '* ]] ||
-  { echo 'Put the verified Blood 0.0.22 compiler on PATH.' >&2; exit 1; }
+[[ $(blood --version) == 'blood 0.0.27 '* ]] ||
+  { echo 'Put the verified Blood 0.0.27 compiler on PATH.' >&2; exit 1; }
 mkdir -p dist
 stage=$(mktemp -d dist/.blood-build.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT

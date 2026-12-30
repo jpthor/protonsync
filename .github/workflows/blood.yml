@@ -25,10 +25,10 @@ jobs:
         target:
           - arch: x86_64
             runner: ubuntu-24.04
-            sha: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+            sha: cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a
           - arch: arm64
             runner: ubuntu-24.04-arm
-            sha: 2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468
+            sha: ad4bcbe4fe12e65ca046b0d20f3ee0da6071c7149c9a466cf1626da9133971a8
     runs-on: ${{ matrix.target.runner }}
     timeout-minutes: 35
     steps:
@@ -277,10 +277,10 @@ jobs:
         include:
           - arch: x86_64
             runner: ubuntu-24.04
-            sha: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+            sha: cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a
           - arch: arm64
             runner: ubuntu-24.04-arm
-            sha: 2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468
+            sha: ad4bcbe4fe12e65ca046b0d20f3ee0da6071c7149c9a466cf1626da9133971a8
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:

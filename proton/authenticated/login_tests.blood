@@ -1,0 +1,42 @@
+namespace proton
+
+// This model covers the persistence gate, with external checks modeled as
+// independently valid or invalid. It makes no claim about cryptographic proofs.
+struct EnrollModel { bypass_identity: bool = false }
+@derive(Copy)
+enum EnrollChange { Server, Factor, Identity, Key }
+impl verify.Model<EnrollmentChecks, EnrollChange> for EnrollModel {
+    fn init(_m: Self, mut out: Vec<EnrollmentChecks>) { out.push(EnrollmentChecks {}) }
+    fn actions(_m: Self, _s: EnrollmentChecks, mut out: Vec<EnrollChange>) {
+        out.push(.Server)
+        out.push(.Factor)
+        out.push(.Identity)
+        out.push(.Key)
+    }
+    fn step(_m: Self, s: EnrollmentChecks, change: EnrollChange) -> Option<EnrollmentChecks> {
+        let n = s
+        match change {
+            .Server => { n.server = !s.server }
+            .Factor => { n.second = !s.second }
+            .Identity => { n.identity = !s.identity }
+            .Key => { n.key = !s.key }
+        }
+        .Some(n)
+    }
+    fn check(m: Self, s: EnrollmentChecks, mut bad: Vec<verify.FailureId>) {
+        let n = s
+        if m.bypass_identity { n.identity = true }
+        if enrollment_complete(n) != (s.server && s.second && s.identity && s.key) {
+            bad.push(verify.FailureId.invariant("enrollment", .Custom("wrong persistence decision")))
+        }
+    }
+}
+
+test "enrollment cannot persist an unbound or partially open session" {
+    let spec = verify.spec<EnrollModel, EnrollmentChecks, EnrollChange>(EnrollModel {})
+    let graph = spec.explore(verify.ExploreOptions {})
+    assert graph.is_exhausted()
+    assert graph.states_len() == 16 && graph.generated_edges() == 64
+    let mutant = verify.spec<EnrollModel, EnrollmentChecks, EnrollChange>(EnrollModel { bypass_identity: true })
+    assert mutant.try_explore(verify.ExploreOptions {}).verdict is .Violated { .. }
+}

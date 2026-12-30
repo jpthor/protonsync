@@ -1,6 +1,6 @@
 # ProtonSync
 
-[![Written in Blood 0.0.22](https://img.shields.io/badge/written%20in-Blood%200.0.22-dc1f3a?style=flat-square)](https://blood-lang.org)
+[![Written in Blood 0.0.27](https://img.shields.io/badge/written%20in-Blood%200.0.27-dc1f3a?style=flat-square)](https://blood-lang.org)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](LICENSE)
 
 ProtonSync connects a local MCP client to Proton Mail, Calendar, Contacts

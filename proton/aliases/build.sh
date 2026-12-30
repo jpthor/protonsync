@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-[[ $(blood --version) == 'blood 0.0.22 '* ]]
+[[ $(blood --version) == 'blood 0.0.27 '* ]]
 export BLOOD_CPU=generic
 mkdir -p proton/build
 stage=$(mktemp -d)

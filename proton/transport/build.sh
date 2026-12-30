@@ -2,10 +2,10 @@
 # Stage the authenticated entry point separately from the stdio SDK runner.
 set -euo pipefail
 cd "$(dirname "$0")"
-[[ $(blood --version) == 'blood 0.0.22 '* ]] || { echo "Expected Blood 0.0.22" >&2; exit 1; }
+[[ $(blood --version) == 'blood 0.0.27 '* ]] || { echo "Expected Blood 0.0.27" >&2; exit 1; }
 export BLOOD_CPU=generic
 if [[ $(uname -s) == Darwin ]]; then
-    # Match Blood 0.0.22's Mach-O deployment target for cgo object files.
+    # Match Blood 0.0.27's Mach-O deployment target for cgo object files.
     export CGO_CFLAGS="${CGO_CFLAGS:--O2 -g} -mmacosx-version-min=15.0"
     export CGO_LDFLAGS="${CGO_LDFLAGS:--O2 -g} -mmacosx-version-min=15.0"
 fi
