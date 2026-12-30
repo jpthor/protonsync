@@ -1197,6 +1197,9 @@ func TestWebJoinAuthDir(t *testing.T) {
 	t.Run("unexpected leftover file", func(t *testing.T) {
 		webJoinAuthDir(t, "blocked")
 	})
+	t.Run("interrupted replacement", func(t *testing.T) {
+		webJoinAuthDir(t, "interrupted")
+	})
 }
 
 func webJoinAuthDir(t *testing.T, mode string) {
@@ -1241,6 +1244,13 @@ func webJoinAuthDir(t *testing.T, mode string) {
 			t.Fatal(err)
 		}
 		if err := os.Mkdir(root+"/.join.blood-tmp-stale", 0700); err != nil {
+			t.Fatal(err)
+		}
+	case "interrupted":
+		if err := os.WriteFile(home+"/adapter.identity", []byte(identity), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(home, root+"/.join.blood-prev"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1327,9 +1337,6 @@ func webJoinAuthDir(t *testing.T, mode string) {
 		if names := orphans(); len(names) != 0 {
 			t.Fatal("orphaned staging directories", names)
 		}
-		if !strings.Contains(stderr.String(), "web-join publish failure") {
-			t.Fatal("missing publish failure log", stderr.String())
-		}
 		if err := os.Remove(home + "/notes.txt"); err != nil {
 			t.Fatal(err)
 		}
@@ -1337,6 +1344,9 @@ func webJoinAuthDir(t *testing.T, mode string) {
 	}
 	if err := cmd.Wait(); err != nil {
 		t.Fatal(err, stderr.String())
+	}
+	if mode == "blocked" && !strings.Contains(stderr.String(), "web-join publish failure") {
+		t.Fatal("missing publish failure log", stderr.String())
 	}
 	if done["step"] != "done" || done["iphone_profile"] != true {
 		t.Fatal("enrollment did not finish", done)
@@ -1347,7 +1357,7 @@ func webJoinAuthDir(t *testing.T, mode string) {
 	if names := orphans(); len(names) != 0 {
 		t.Fatal("orphaned staging directories", names)
 	}
-	if mode == "identity" || mode == "blocked" {
+	if mode == "identity" || mode == "blocked" || mode == "interrupted" {
 		got, err := os.ReadFile(home + "/adapter.identity")
 		if err != nil || string(got) != identity {
 			t.Fatal("adapter.identity was not preserved", err, string(got))
