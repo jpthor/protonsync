@@ -25,7 +25,17 @@ import (
 // TestCalendarOverride runs two local processes and feeds their encrypted
 // mutation payloads back as provider records. Never inherit a real service
 // environment or let the HTTP client follow redirects or proxy settings.
-func TestCalendarOverride(t *testing.T) {
+func TestCalendarOverride(t *testing.T) { calendarFixture(t, "") }
+
+// Synthetic iOS Simulator uploads. Replay through the real DAV listener,
+// account process, event sealing, provider response and decrypted GET.
+func TestPhoneCalendar(t *testing.T) {
+	for _, name := range []string{"timed", "all-day"} {
+		t.Run(name, func(t *testing.T) { calendarFixture(t, name) })
+	}
+}
+
+func calendarFixture(t *testing.T, phone string) {
 	mock, dav := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN"), os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
 	if mock == "" && dav == "" {
 		t.Skip("requires mock owner and Blood DAV binaries")
@@ -62,9 +72,19 @@ func TestCalendarOverride(t *testing.T) {
 	}})
 	socket := filepath.Join(dir, "socket")
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("protonsync:"+rand.Text()+rand.Text()))
-	save("config", record{"socket": socket, "uid": os.Getuid(), "token": token, "address": address,
+	scope := "calendar-delete"
+	if phone != "" {
+		scope = "sync"
+	}
+	config := record{"socket": socket, "uid": os.Getuid(), "token": token, "address": address,
 		"account_identity": digest(`["account","fixture-owner"]`), "calendar_identity": digest(`["calendar","fixture-owner","fixture-calendar"]`),
-		"start": "20261224T000000Z", "end": "20261225T000000Z", "devices": []record{{"authorization_sha256": digest(auth), "scope": "calendar-delete"}}})
+		"start": "20261224T000000Z", "end": "20261225T000000Z", "devices": []record{{"authorization_sha256": digest(auth), "scope": scope}}}
+	if phone != "" {
+		id := config["calendar_identity"].(string)
+		config["calendars"] = []record{{"alias": "default", "identity": id, "title": "Test", "color": "123456"}}
+		config["devices"].([]record)[0]["calendar_identities"] = []string{id}
+	}
+	save("config", config)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	t.Cleanup(cancel)
 	launch := func(path string, env ...string) io.ReadCloser {
@@ -104,7 +124,7 @@ func TestCalendarOverride(t *testing.T) {
 		req.Header.Set("Authorization", auth)
 		req.Header.Set("Depth", "1")
 		if body != "" {
-			req.Header.Set("Content-Type", "text/calendar")
+			req.Header.Set("Content-Type", "text/calendar; charset=utf-8")
 			if tag == "*" {
 				req.Header.Set("If-None-Match", tag)
 			} else {
@@ -145,19 +165,6 @@ func TestCalendarOverride(t *testing.T) {
 			t.Fatal("unexpected provider mutation")
 		}
 	}
-	const master = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20261224T090000Z\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Private meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-	const child = "BEGIN:VEVENT\r\nUID:e1\r\nRECURRENCE-ID:20261224T100000Z\r\nDTSTAMP:20261224T090000Z\r\nDTSTART:20261224T130000Z\r\nDTEND:20261224T140000Z\r\nSUMMARY:New time\r\nEND:VEVENT\r\n"
-	series := func(part string) string { return strings.Replace(master, "END:VCALENDAR", part+"END:VCALENDAR", 1) }
-	for _, bad := range []string{child + child, strings.Replace(child, "UID:e1", "UID:e2", 1),
-		strings.Replace(child, "RECURRENCE-ID:", "RECURRENCE-ID;RANGE=THISANDFUTURE:", 1),
-		strings.Replace(child, "20261224T100000Z", "20261224T100001Z", 1),
-		strings.Replace(child, "SUMMARY:", "RRULE:FREQ=DAILY\r\nSUMMARY:", 1),
-		strings.Replace(child, "SUMMARY:", "ATTENDEE:mailto:t@example.invalid\r\nSUMMARY:", 1)} {
-		request(series(bad), "*", 400)
-		noWrite()
-	}
-	request(series(child), "*", 201)
-	created := captured()
 	publish := func(change record, id string) record {
 		t.Helper()
 		event := change["Event"].(record)
@@ -172,6 +179,140 @@ func TestCalendarOverride(t *testing.T) {
 		}
 		return record{"ID": id, "CalendarID": "fixture-calendar", "IsOrganizer": 1, "SharedEvents": cards, "SharedKeyPacket": event["SharedKeyPacket"]}
 	}
+
+	if phone != "" {
+		expectedChanges = 1
+		save("event_sync", record{"Code": 1001, "Responses": []record{{"Response": record{"Code": 1000, "Event": record{"ID": "e1"}}}}})
+		body := `BEGIN:VCALENDAR
+CALSCALE:GREGORIAN
+PRODID:-//Apple Inc.//iPhone OS 27.2//EN
+VERSION:2.0
+BEGIN:VTIMEZONE
+TZID:Asia/Dubai
+BEGIN:STANDARD
+DTSTART:19200101T000000
+RDATE:19200101T000000
+TZNAME:GMT+4
+TZOFFSETFROM:+034112
+TZOFFSETTO:+0400
+END:STANDARD
+END:VTIMEZONE
+BEGIN:VEVENT
+CREATED:20261230T130157Z
+DTEND;TZID=Asia/Dubai:20261224T170000
+DTSTAMP:20261230T130157Z
+DTSTART;TZID=Asia/Dubai:20261224T160000
+LAST-MODIFIED:20261230T130157Z
+SEQUENCE:0
+SUMMARY:Offline QA
+TRANSP:OPAQUE
+UID:6B732EE1-8745-4FFC-88EF-FC221F1F131C
+X-APPLE-CREATOR-IDENTITY:org.example.offline.Lab
+X-APPLE-CREATOR-TEAM-IDENTITY:None
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Reminder
+TRIGGER:-PT15M
+UID:C106A691-7CAC-41F7-A8E4-FF7CB280BAD4
+X-WR-ALARMUID:C106A691-7CAC-41F7-A8E4-FF7CB280BAD4
+END:VALARM
+END:VEVENT
+END:VCALENDAR
+`
+		trigger, start := "-PT15M", "DTSTART;TZID=Asia/Dubai:20261224T160000"
+		row := record{"ID": "e1", "StartTime": 1798113600, "EndTime": 1798117200}
+		if phone == "all-day" {
+			body = `BEGIN:VCALENDAR
+CALSCALE:GREGORIAN
+PRODID:-//Apple Inc.//iPhone OS 27.2//EN
+VERSION:2.0
+BEGIN:VEVENT
+CREATED:20261230T130249Z
+DTEND;VALUE=DATE:20261225
+DTSTAMP:20261230T130249Z
+DTSTART;VALUE=DATE:20261224
+LAST-MODIFIED:20261230T130249Z
+SEQUENCE:0
+SUMMARY:Offline QA
+TRANSP:OPAQUE
+UID:3E02BB7D-A95B-490F-93D2-68D188ACC22A
+X-APPLE-CREATOR-IDENTITY:org.example.offline.Lab
+X-APPLE-CREATOR-TEAM-IDENTITY:None
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Reminder
+TRIGGER:PT9H
+UID:441D9E63-8F5C-4A9D-ADB5-B5DE8CCF1A20
+X-WR-ALARMUID:441D9E63-8F5C-4A9D-ADB5-B5DE8CCF1A20
+END:VALARM
+END:VEVENT
+END:VCALENDAR
+`
+			trigger, start = "PT9H", "DTSTART;VALUE=DATE:20261224"
+			row = record{"ID": "e1", "StartTime": 1798070400, "EndTime": 1798156800, "FullDay": 1}
+		}
+		body = strings.ReplaceAll(body, "\n", "\r\n")
+		url = fmt.Sprintf("http://127.0.0.1:%d/protonsync/default/phone.ics", port)
+		request(strings.Replace(body, "ACTION:DISPLAY", "ACTION:EMAIL", 1), "*", 400)
+		request(strings.Replace(body, "ACTION:DISPLAY", "ACTION:DISPLAY\r\nATTENDEE:mailto:other@example.invalid", 1), "*", 400)
+		noWrite()
+		request(body, "*", 201)
+		created := captured()[0]
+		verify := func(change record) {
+			t.Helper()
+			event := change["Event"].(record)
+			alerts, _ := event["Notifications"].([]any)
+			if len(alerts) != 1 || alerts[0].(record)["Trigger"] != trigger || alerts[0].(record)["Type"] != float64(1) {
+				t.Fatal("wrong device reminder")
+			}
+			raw := string(fixture[[]byte](t)(json.Marshal(change)))
+			if strings.Contains(raw, "org.example.offline") || strings.Contains(raw, "Offline QA") {
+				t.Fatal("unencrypted client metadata")
+			}
+		}
+		verify(created)
+		stored := publish(created, "e1")
+		stored["Notifications"] = created["Event"].(record)["Notifications"]
+		save("event", record{"Code": 1000, "Event": stored})
+		save("events", record{"Code": 1000, "More": 0, "Events": []record{row}})
+		value, tag := request("", "", 200)
+		for _, part := range []string{start, "TRIGGER:" + trigger, "SUMMARY:Offline QA", "TRANSP:OPAQUE", "X-APPLE-CREATOR-IDENTITY:org.example.offline.Lab", "LAST-MODIFIED:"} {
+			if !strings.Contains(value, part) {
+				t.Fatal("lost property", part)
+			}
+		}
+		// Editing from a client that omits alarms or creator metadata
+		// must not drop them. Re-open the updated encrypted blocks too.
+		edit := strings.Replace(value, "Offline QA", "New title", 1)
+		edit = strings.Replace(edit, "X-APPLE-CREATOR-IDENTITY:org.example.offline.Lab\r\n", "", 1)
+		edit = strings.Replace(edit, "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nTRIGGER:"+trigger+"\r\nEND:VALARM\r\n", "", 1)
+		request(edit, tag, 204)
+		change := captured()[0]
+		verify(change)
+		stored["SharedEvents"] = change["Event"].(record)["SharedEventContent"]
+		stored["Notifications"] = change["Event"].(record)["Notifications"]
+		save("event", record{"Code": 1000, "Event": stored})
+		after, newTag := request("", "", 200)
+		if tag == newTag || !strings.Contains(after, "SUMMARY:New title") || !strings.Contains(after, "X-APPLE-CREATOR-IDENTITY:org.example.offline.Lab") || !strings.Contains(after, "TRIGGER:"+trigger) {
+			t.Fatal("edit discarded private metadata or reminder")
+		}
+		request(edit, tag, 412)
+		noWrite()
+		return
+	}
+	const master = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20261224T090000Z\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Private meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	const child = "BEGIN:VEVENT\r\nUID:e1\r\nRECURRENCE-ID:20261224T100000Z\r\nDTSTAMP:20261224T090000Z\r\nDTSTART:20261224T130000Z\r\nDTEND:20261224T140000Z\r\nSUMMARY:New time\r\nEND:VEVENT\r\n"
+	series := func(part string) string { return strings.Replace(master, "END:VCALENDAR", part+"END:VCALENDAR", 1) }
+	for _, bad := range []string{child + child, strings.Replace(child, "UID:e1", "UID:e2", 1),
+		strings.Replace(child, "RECURRENCE-ID:", "RECURRENCE-ID;RANGE=THISANDFUTURE:", 1),
+		strings.Replace(child, "20261224T100000Z", "20261224T100001Z", 1),
+		strings.Replace(child, "SUMMARY:", "RRULE:FREQ=DAILY\r\nSUMMARY:", 1),
+		strings.Replace(child, "SUMMARY:", "ATTENDEE:mailto:t@example.invalid\r\nSUMMARY:", 1)} {
+		request(series(bad), "*", 400)
+		noWrite()
+	}
+	request(series(child), "*", 201)
+	created := captured()
 	parent := publish(created[0], "e1")
 	override := publish(created[1], "detached-one")
 	override["RecurrenceID"] = 1798106400

@@ -358,13 +358,13 @@ func webJoin(t *testing.T, all bool, mode string) {
 		t.Fatal("phone grants leaked into agent")
 	}
 	if all {
-		for _, g := range []string{"send", "draft", "content", "organize", "folders", "attachments", "empty_trash", "empty_spam", "drive", "download", "upload", "file_edit", "tree_write", "event_edit", "event_create", "rsvp", "contact_create", "contact_edit", "contact_details", "groups"} {
+		for _, g := range []string{"send", "draft", "content", "organize", "folders", "attachments", "empty_trash", "empty_spam", "calendar", "contacts", "drive", "tree", "download", "upload", "file_edit", "tree_write", "event_edit", "event_create", "rsvp", "contact_create", "contact_edit", "contact_details", "groups"} {
 			if !strings.Contains(worker, `"`+g+`"`) {
 				t.Fatal("missing permission", g)
 			}
 		}
 		policy := string(fixture[[]byte](t)(os.ReadFile(home + "/policy.json")))
-		for _, g := range []string{`"worker_event_delete":true`, `"drive_root":"/"`, `"Trash"`, `"groups"`} {
+		for _, g := range []string{`"worker_calendar":true`, `"worker_event_create":true`, `"worker_event_edit":true`, `"worker_event_delete":true`, `"worker_contacts":true`, `"contact_write":true`, `"contact_delete":true`, `"calendar_write":true`, `"calendar_delete":true`, `"drive_root":"/"`, `"Trash"`, `"groups"`} {
 			if !strings.Contains(policy, g) {
 				t.Fatal("missing policy grant", g)
 			}
@@ -380,7 +380,25 @@ func webJoin(t *testing.T, all bool, mode string) {
 			t.Fatal("missing calendar metadata", want)
 		}
 	}
+	var phone struct {
+		Devices []struct {
+			Label, Scope string
+			Pins         []string `json:"calendar_identities"`
+		}
+	}
+	if json.Unmarshal([]byte(config), &phone) != nil || len(phone.Devices) != 2 {
+		t.Fatal("missing phone grants")
+	}
 	for _, device := range []string{"iphone", "android"} {
+		ok := false
+		for _, d := range phone.Devices {
+			if d.Label == device && d.Scope == "sync" && len(d.Pins) == 2 && d.Pins[0] != d.Pins[1] {
+				ok = true
+			}
+		}
+		if !ok {
+			t.Fatal("missing two-way contact and calendar grant", device)
+		}
 		password := done[device].(string)
 		header := "Basic " + base64.StdEncoding.EncodeToString([]byte(label+":"+password))
 		if !strings.Contains(config, digest(header)) || strings.Contains(config, password) {
@@ -1377,4 +1395,3 @@ func webJoinAuthDir(t *testing.T, mode string) {
 		}
 	}
 }
-

@@ -410,8 +410,17 @@ the approved address and increments the sequence on replacement. The
 signed clear section carries the timing and organizer. The signed encrypted
 section carries the title, location and description. Edits retain the
 original shared key packet. Only events matching this canonical signed
-layout are editable. Unsupported inputs include attendees, invitations,
-alarms, local detached overrides and additional VEVENT properties.
+layout are editable.
+
+For Apple Calendar uploads, the gateway accepts a VTIMEZONE matching the
+event's IANA zone and resolves the event using the server time zone database.
+It keeps CREATED, LAST-MODIFIED, TRANSP, supported STATUS and CLASS values
+and simple X-APPLE properties with the encrypted details. Relative DISPLAY
+alarms on the master map to personal device notifications. GET returns their
+triggers with a generic reminder label. An edit without alarms preserves
+existing reminders. To remove the last reminder use Proton Calendar.
+Email alarms, invitations, attendee edits and local detached overrides are
+unsupported on DAV.
 
 Use RRULE for a series master, for example `FREQ=WEEKLY;BYDAY=MO,TH;COUNT=8`
 starting on Monday or Thursday. Signed EXDATE values must denote distinct
@@ -548,8 +557,8 @@ limited to 16 KiB. REPORT bodies are limited to 320 KiB and other bodies
 to 64 KiB. The synthetic store accepts up to
 128 resources across both collections and 1 MiB per collection. The
 parser accepts a subset of HTTP, XML, vCard and iCalendar. It rejects
-chunked requests, DTDs, XML entities, scheduling and nested calendar
-components. Calendar resources support a UTC master with detached UTC
+chunked requests, DTDs, XML entities, scheduling and unsupported nested
+calendar components. Calendar resources support a UTC master with detached UTC
 overrides, local-zone masters and all-day events.
 Daily, weekly, monthly and yearly rules support INTERVAL, COUNT or
 inclusive UNTIL, and up to 128 matching-type EXDATE values. Daily and weekly

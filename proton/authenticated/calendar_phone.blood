@@ -1,0 +1,91 @@
+namespace proton
+
+// Preserve client metadata inside the encrypted block. Neither client
+// identity nor travel information belongs in the public timing fields.
+fn phone_metadata(key:str,value:str) -> bool {
+    if key=="CREATED" || key=="LAST-MODIFIED" {return utc_stamp(value)}
+    if key=="TRANSP" {return value=="OPAQUE" || value=="TRANSPARENT"}
+    if key=="STATUS" {return value=="CONFIRMED" || value=="TENTATIVE"}
+    if key=="CLASS" {return value=="PRIVATE" || value=="PUBLIC" || value=="CONFIDENTIAL"}
+    if !key.starts_with("X-APPLE-") || key.len()>128 {return false}
+    for c in std.bytes.of_str(key) {if c!='-' && !std.text.is_ascii_alnum(c) {return false}}
+    true
+}
+
+// Device notifications are personal. Never put them into the calendar's
+// shared event content or turn an alarm into an email. Retain provider
+// notifications we do not present to DAV, including email reminders.
+fn phone_reminders(prior:std.json.DocNode,alerts:Vec<str>) -> Option<str> {
+    let result:Vec<str>=[]
+    if prior.get("Notifications") is .Some(rows) && rows.is_array() {
+        let it=rows.elems()
+        while it.next(rows) is .Some(row) {
+            if unsigned_arg(row,"Type",2)!=1 || !display_duration(provider_string(row,"Trigger")) {
+                result.push(row.encode())
+            }
+        }
+    }
+    for trigger in alerts {
+        if !display_duration(trigger) {return .None}
+        result.push("{\"Type\":1,\"Trigger\":${quoted(trigger)}}")
+    }
+    if result.len()>10 {return .None}
+    .Some(",\"Notifications\":[${std.text.join(result,",")}]")
+}
+
+// Only the DAV representation includes these alarms. Its strong tag must
+// cover the exact same representation on GET, PUT and DELETE.
+fn phone_view(content:str,event:std.json.DocNode) -> str {
+    let .Some(rows)=event.get("Notifications") else {return content.clone()}
+    if !rows.is_array() || rows.len()>10 || content.contains("BEGIN:VALARM") {return content.clone()}
+    let alarms=""
+    let it=rows.elems()
+    while it.next(rows) is .Some(row) {
+        let value=provider_string(row,"Trigger")
+        if unsigned_arg(row,"Type",2)==1 && display_duration(value) {
+            alarms.push("BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nTRIGGER:$value\r\nEND:VALARM\r\n")
+        }
+    }
+    if alarms=="" {return content.clone()}
+    let pieces=std.text.splitn(content,"\r\nEND:VEVENT\r\n",2)
+    if pieces.len()!=2 {return content.clone()}
+    "${pieces[0]}\r\n${alarms}END:VEVENT\r\n${pieces[1]}"
+}
+
+fn read_phone_event(mut a:Account,args:std.json.DocNode) -> str needs {Vault,ProtonCurl,std.sys.Random} {
+    if !owner_fields(args,["path"]) {return "null"}
+    let token=provider_string(args,"path")
+    let .Some((id,raw))=resource_bytes(mut a,token,true) else {return "null"}
+    let doc=obj(raw)
+    if doc.is_empty() {return "null"}
+    let .Some(event)=doc.root().get("Event") else {return "null"}
+    let body=opened_resource(mut a,raw,id,true)
+    if body=="" {return "null"}
+    let series=read_series(mut a,token,body) ?? return "null"
+    let content=phone_view(series.content,event)
+    "{\"path\":${quoted(token)},\"content\":${quoted(content)},\"etag\":\"${fixture_digest(content)}\"}"
+}
+
+// Merge only previously validated client fields. Use the new value when
+// supplied and keep private fields out of the signed clear timing card.
+fn retain_phone_metadata(details:str,previous:str) -> Option<str> {
+    if previous=="" {return .Some(details.clone())}
+    let finish="END:VEVENT\r\nEND:VCALENDAR\r\n"
+    if !details.ends_with(finish) {return .None}
+    let updated=details[0..details.len()-finish.len()].clone()
+    let present=Set.new<str>()
+    for line in details.replace("\r\n ","").split("\r\n") {
+        let pair=std.text.splitn(line,":",2)
+        if pair.len()==2 {let _=present.insert(pair[0].clone())}
+    }
+    for line in previous.replace("\r\n ","").split("\r\n") {
+        let pair=std.text.splitn(line,":",2)
+        if pair.len()==2 && !present.contains(pair[0]) && phone_metadata(pair[0],pair[1]) {
+            updated.push(sdk_fold(line))
+            updated.push("\r\n")
+        }
+    }
+    updated.push(finish)
+    if updated.len()>65536 {return .None}
+    .Some(move updated)
+}

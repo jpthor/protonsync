@@ -1,0 +1,130 @@
+namespace davpilot
+
+// Resolve named zones using the host tzdb. A client STANDARD or DAYLIGHT
+// transition is never an event start. Alarm UIDs likewise belong to the
+// alarm and must not participate in event identity or recurrence.
+struct ClientEvent { body:str="", alerts:Vec<str>=[] }
+
+fn display_duration(value:str) -> bool {
+    if value.len()<3 || value.len()>32 {return false}
+    let pos=if value.starts_with("-P") {2u64} else if value.starts_with("P") {1u64} else {return false}
+    let clock=false
+    let order=0u64
+    let digits=0u64
+    let ended=false
+    while pos<value.len() {
+        let c=value.byte(pos)
+        pos+=1
+        if std.text.is_ascii_digit(c) {
+            digits+=1
+            if digits>6 {return false}
+            ended=false
+            continue
+        }
+        if c=='T' && !clock && digits==0 {clock=true;ended=false;continue}
+        if digits==0 {return false}
+        if !clock && c=='W' {return order==0 && pos==value.len()}
+        let rank=if !clock && c=='D' {1u64} else if clock && c=='H' {2u64}
+            else if clock && c=='M' {3u64} else if clock && c=='S' {4u64} else {0u64}
+        if rank<=order {return false}
+        order=rank
+        digits=0
+        ended=true
+    }
+    ended
+}
+
+fn client_event(body:str) -> Option<ClientEvent> {
+    if body.len()>65536 || body.contains("\x00") {return .None}
+    let flat=body.replace("\r\n","\n").replace("\n ","").replace("\n\t","")
+    if flat.contains("\r") {return .None}
+    if !flat.contains("BEGIN:VTIMEZONE") && !flat.contains("BEGIN:VALARM") {
+        return .Some(ClientEvent {body:body.clone()})
+    }
+    let out=ClientEvent {}
+    let zone=false
+    let name=""
+    let observance=""
+    let inside=false
+    let events=0u64
+    let alarm=false
+    let display=false
+    let trigger=""
+    for line in flat.split("\n") {
+        if zone {
+            if line=="END:VTIMEZONE" {
+                if name=="" || observance!="" {return .None}
+                zone=false
+            } else if line.starts_with("TZID:") {
+                if name!="" || observance!="" {return .None}
+                name=line[5..line.len()].clone()
+                if !zone_name(name) {return .None}
+            } else if line=="BEGIN:STANDARD" || line=="BEGIN:DAYLIGHT" {
+                if observance!="" {return .None}
+                observance=line[6..line.len()].clone()
+            } else if line.starts_with("END:") {
+                if observance=="" || line!="END:$observance" {return .None}
+                observance=""
+            } else {
+                let key=line.split(":")[0].split(";")[0]
+                if key!="DTSTART" && key!="TZOFFSETFROM" && key!="TZOFFSETTO" && key!="TZNAME" &&
+                    key!="RDATE" && key!="RRULE" && key!="LAST-MODIFIED" && key!="TZURL" && !key.starts_with("X-") {return .None}
+            }
+            continue
+        }
+        if alarm {
+            let pair=std.text.splitn(line,":",2)
+            if pair.len()!=2 {return .None}
+            let key=pair[0]
+            if line=="END:VALARM" {
+                if !display || trigger=="" || out.alerts.len()>=10 {return .None}
+                out.alerts.push(trigger.clone())
+                alarm=false
+            } else if line=="ACTION:DISPLAY" && !display {display=true}
+            else if key=="TRIGGER" || key=="TRIGGER;VALUE=DURATION" || key=="TRIGGER;RELATED=START" {
+                if trigger!="" || !display_duration(pair[1]) {return .None}
+                trigger=pair[1].clone()
+            } else if key!="DESCRIPTION" && key!="UID" && !key.starts_with("X-") {return .None}
+            continue
+        }
+        if line=="BEGIN:VTIMEZONE" {
+            if inside || name!="" || !out.body.starts_with("BEGIN:VCALENDAR\r\n") {return .None}
+            zone=true
+            continue
+        }
+        if line=="BEGIN:VALARM" {
+            if !inside || events!=1 {return .None}
+            alarm=true
+            display=false
+            trigger=""
+            continue
+        }
+        if line=="BEGIN:VEVENT" {inside=true;events+=1}
+        if line=="END:VEVENT" {inside=false}
+        out.body.push("$line\r\n")
+    }
+    if alarm || zone || (name!="" && !out.body.contains("\nDTSTART;TZID=$name:")) {return .None}
+    .Some(move out)
+}
+
+test "display reminders use bounded relative iCalendar durations" {
+    for ok in ["PT0S","-PT15M","PT9H","-P1DT2H30M","-P2W"] {assert display_duration(ok)}
+    for bad in ["-P","PT","PT9H1H","P1DT","PT2M3H","PT9H1","-P0W1D","PT1S\nATTENDEE:other"] {
+        assert !display_duration(bad)
+    }
+}
+
+test "calendar uploads isolate seasonal transitions and reject nested alarm actions" {
+    let z="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:America/New_York\r\nBEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nEND:STANDARD\r\nBEGIN:DAYLIGHT\r\nDTSTART:19700308T020000\r\nRRULE:FREQ=YEARLY\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n"
+    let e="BEGIN:VEVENT\r\nUID:event\r\nDTSTART;TZID=America/New_York:20260601T090000\r\nDTEND;TZID=America/New_York:20260601T100000\r\n"
+    let a="BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nUID:alarm\r\nEND:VALARM\r\n"
+    let body="$z$e${a}END:VEVENT\r\nEND:VCALENDAR\r\n"
+    let .Some(parsed)=client_event(body) else {assert false;return}
+    assert parsed.alerts.len()==1 && parsed.alerts[0]=="-PT10M"
+    assert parsed.body.contains("UID:event") && !parsed.body.contains("alarm") && !parsed.body.contains("1970")
+    for invalid in [body.replace("END:STANDARD","END:DAYLIGHT"),body.replace("END:VTIMEZONE","END:VEVENT"),
+        body.replace("TZID:America","TZID:Africa"),body.replace("UID:alarm","BEGIN:VEVENT"),
+        body.replace("TRIGGER:","ATTENDEE:guest\r\nTRIGGER:"),body.replace("DISPLAY","EMAIL")] {
+        assert client_event(invalid).is_none()
+    }
+}

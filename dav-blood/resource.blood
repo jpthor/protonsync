@@ -19,10 +19,11 @@ fn configured_event(body:str,reading:bool) -> Option<Metadata> needs {std.os.Lib
     for c in body.chars() {
         if (c<32 && c!=9 && c!=10 && c!=13) || c==65534 || c==65535 {return .None}
     }
-    let text=body.clone()
+    let parsed=client_event(body) ?? return .None
+    let text=parsed.body.clone()
     if reading && (body.contains("ATTENDEE") || body.contains("\n ") || body.contains("\n\t")) {
         text=""
-        for line in body.replace("\r\n","\n").replace("\n ","").replace("\n\t","").split("\n") {
+        for line in parsed.body.replace("\r\n","\n").replace("\n ","").replace("\n\t","").split("\n") {
             if line.starts_with("ATTENDEE;") || line.starts_with("ATTENDEE:") {continue}
             text.push("$line\r\n")
         }

@@ -58,6 +58,7 @@ priv fn component_in_zone(text:str,uid:str,address:str,previous:bool,sequence:u6
     let day_start=false
     let day_end=false
     let day_exceptions=false
+    let extra=""
     let fields = Map.new<str,str>()
     let seen = Set.new<str>()
     let lines = flat.split("\n")
@@ -102,6 +103,11 @@ priv fn component_in_zone(text:str,uid:str,address:str,previous:bool,sequence:u6
             continue
         }
         if !seen.insert(pair[0].clone()) { return .None }
+        if phone_metadata(pair[0],pair[1]) {
+            extra.push(sdk_fold(line))
+            extra.push("\r\n")
+            continue
+        }
         match pair[0] {
             "UID" | "DTSTAMP" | "DTSTART" | "DTEND" | "SEQUENCE" | "ORGANIZER" |
             "SUMMARY" | "DESCRIPTION" | "LOCATION" | "RRULE" | "RECURRENCE-ID" => fields.insert(pair[0].clone(),pair[1].clone()),
@@ -160,6 +166,7 @@ priv fn component_in_zone(text:str,uid:str,address:str,previous:bool,sequence:u6
     for key in ["SUMMARY","LOCATION","DESCRIPTION"] {
         if seen.contains(key) { let v = fields.get(key) ?? ""; details.push(sdk_fold("$key:$v")); details.push("\r\n") }
     }
+    details.push(extra)
     details.push(finish)
     .Some(CalParts { timing: move timing, details: move details, sequence: count, rule:move rule, excluded:series.except.clone(), window:move series })
 }
@@ -324,6 +331,12 @@ fn calendar_commit(mut a: Account, args: std.json.DocNode, worker: bool, invitat
     let remove = if worker { a.worker_event_edit && a.worker_event_delete } else { a.calendar_delete }
     if !calendar_permission(write,remove,deleting,create) ||
        (create && expected!="") || (!create && expected.len()!=64) { return CAL_INVALID }
+    let alerts:Vec<str>=[]
+    if !worker && !deleting {
+        let upload=client_event(content) ?? return CAL_INVALID
+        alerts=upload.alerts.clone()
+        content=upload.body.clone()
+    }
     let cal = a.calendar.clone()
     let bootstrap = fetch(mut a,"/calendar/v1/$cal/bootstrap")
     let doc = obj(bootstrap)
@@ -341,12 +354,17 @@ fn calendar_commit(mut a: Account, args: std.json.DocNode, worker: bool, invitat
     let id = ""
     let previous = ""
     let color = "null"
-    let reminders=""
+    let reminders=if create {",\"Notifications\":null".clone()} else {"".clone()}
+    if create && !alerts.is_empty() {
+        let empty=obj("{}")
+        reminders=phone_reminders(empty.root(),alerts) ?? return CAL_INVALID
+    }
     let sequence = 0u64
     let prior = ""
     let recurring = false
     let snapshot=SeriesSnapshot {content:""}
     let original=""
+    let prior_details=""
     let guest_record=""
     let guest_fields=""
     let organizer=a.address.clone()
@@ -375,17 +393,20 @@ fn calendar_commit(mut a: Account, args: std.json.DocNode, worker: bool, invitat
             if stage!="" {return calendar_reject(worker,stage)}
             let .Some(settings)=personal_reminders(event) else {return calendar_reject(worker,"calendar-reminders")}
             reminders=move settings
+            if !alerts.is_empty() {reminders=phone_reminders(event,alerts) ?? return CAL_INVALID}
         }
         let body = opened_resource(mut a,raw,id,true)
         if body=="" {return CAL_STALE}
         original=body.clone()
         snapshot=read_series(mut a,path,body) ?? return CAL_STALE
-        if fixture_digest(snapshot.content)!=expected {return CAL_STALE}
+        let view=if worker {snapshot.content.clone()} else {phone_view(snapshot.content,event)}
+        if fixture_digest(view)!=expected {return CAL_STALE}
         if invitation is .Some(plan) {
             if !snapshot.children.is_empty() {return CAL_INVALID}
             body=without_guests(body,plan,true) ?? return CAL_INVALID
         }
         let .Some(old) = master_parts(body,uid,organizer,true,0) else { return calendar_reject(worker,"calendar-component") }
+        if !worker {prior_details=old.details.clone()}
         prior_window=old.window.clone()
         if prior_window.all_day && (invitation.is_some() || !snapshot.children.is_empty()) {return CAL_INVALID}
         if old.timezone!="UTC" && !snapshot.children.is_empty() {return CAL_INVALID}
@@ -414,7 +435,8 @@ fn calendar_commit(mut a: Account, args: std.json.DocNode, worker: bool, invitat
         if !create && !compatible_day(prior_window,master) {return CAL_INVALID}
         if master.all_day && (invitation.is_some() || entries.len()>1) {return CAL_INVALID}
         if recurring && parts.rule=="" { return CAL_INVALID }
-        fields = ",\"Clear\":${quoted(parts.timing)},\"Private\":${quoted(parts.details)}"
+        let private_fields=retain_phone_metadata(parts.details,prior_details) ?? return CAL_INVALID
+        fields = ",\"Clear\":${quoted(parts.timing)},\"Private\":${quoted(private_fields)}"
     }
     let metadata=""
     if invitation is .Some(plan) {
@@ -433,7 +455,7 @@ fn calendar_commit(mut a: Account, args: std.json.DocNode, worker: bool, invitat
         if !sealed.starts_with("{") || !sealed.ends_with("}") { return calendar_reject(worker,"calendar-signature") }
         let props = sealed[1..sealed.len()-1]
         change = if create {
-            "{\"Overwrite\":0,\"Event\":{$props$metadata,\"Permissions\":3,\"IsOrganizer\":1,\"Color\":null,\"Notifications\":null}}"
+            "{\"Overwrite\":0,\"Event\":{$props$metadata,\"Permissions\":3,\"IsOrganizer\":1,\"Color\":null$reminders}}"
         } else {
             "{\"ID\":${quoted(id)},\"Event\":{$props$metadata$reminders,\"Permissions\":1,\"Color\":$color}}"
         }

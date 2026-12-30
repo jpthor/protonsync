@@ -116,7 +116,7 @@ fn dav_request(mut a: Account, op: str, args: std.json.DocNode) -> str needs { V
        !std.crypto.ct_eq(provider_string(args,"identity"),pin) { return "null" }
     let .Some(fields) = args.get("fields") else { return "null" }
     let action = provider_string(args,"action")
-    if action == "read_event" { return read_resource(mut a,fields,true) }
+    if action == "read_event" { return read_phone_event(mut a,fields) }
     if action != "calendar" || !owner_fields(fields,["calendar","start","end","limit","offset"]) ||
        provider_string(fields,"calendar") != a.calendar_alias { return "null" }
     let .Some(lo) = owner_epoch(provider_string(fields,"start")) else { return "null" }
