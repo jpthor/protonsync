@@ -73,6 +73,94 @@ ensure_profile_sign_group() {
     getent group "$sign_group" >/dev/null || groupadd --system "$sign_group"
 }
 profile_sign_digest() { sha256sum "$1" | cut -d' ' -f1; }
+profile_sign_epoch() {
+    local end
+    end=$(openssl x509 -in "$1" -noout -enddate 2>/dev/null | sed 's/^notAfter=//') || return 1
+    [[ -n $end ]] || return 1
+    date -u -d "$end" +%s 2>/dev/null
+}
+profile_sign_dns_names() {
+    local cert=$1
+    {
+        openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null |
+            tr ',' '\n' | sed -n 's/^[[:space:]]*DNS://p'
+        openssl x509 -in "$cert" -noout -subject -nameopt multiline 2>/dev/null |
+            sed -n 's/^[[:space:]]*commonName[[:space:]]*=[[:space:]]*//p'
+    } | tr 'A-Z' 'a-z' | sed '/^$/d' | sort -u
+}
+profile_sign_names_overlap() {
+    local left=$1 right=$2 name
+    [[ -n $left && -n $right ]] || return 1
+    while IFS= read -r name; do
+        [[ -n $name ]] || continue
+        grep -Fxq "$name" <<< "$right" && return 0
+    done <<< "$left"
+    return 1
+}
+managed_profile_sign_copy() {
+    [[ $1 == "$etc"/* && $2 == "$etc"/* ]]
+}
+caddy_certificate_roots() {
+    local home
+    printf '%s\n' /var/lib/caddy/.local/share/caddy/certificates
+    home=$(getent passwd caddy 2>/dev/null | cut -d: -f6 || true)
+    if [[ -n $home && $home != /var/lib/caddy ]]; then
+        printf '%s\n' "$home/.local/share/caddy/certificates"
+    fi
+}
+find_caddy_profile_sign_pair() {
+    local cert=$1 names root candidate key cand_names best_cert= best_key= best_epoch=0 epoch
+    names=$(profile_sign_dns_names "$cert")
+    [[ -n $names ]] || return 1
+    command -v find >/dev/null || return 1
+    while IFS= read -r root; do
+        [[ -d $root && ! -L $root ]] || continue
+        while IFS= read -r -d '' candidate; do
+            [[ -f $candidate && ! -L $candidate ]] || continue
+            key=${candidate%.crt}.key
+            validate_profile_sign_pair "$candidate" "$key" || continue
+            cand_names=$(profile_sign_dns_names "$candidate")
+            profile_sign_names_overlap "$names" "$cand_names" || continue
+            epoch=$(profile_sign_epoch "$candidate") || continue
+            if (( epoch > best_epoch )); then
+                best_epoch=$epoch
+                best_cert=$candidate
+                best_key=$key
+            fi
+        done < <(find -P "$root" -type f -name '*.crt' -print0 2>/dev/null)
+    done < <(caddy_certificate_roots)
+    [[ -n $best_cert && -n $best_key ]] || return 1
+    printf '%s\n%s\n' "$best_cert" "$best_key"
+}
+sync_managed_profile_sign_copies() {
+    local src_cert=$1 src_key=$2 dst_cert=$3 dst_key=$4 cert_mode key_mode
+    managed_profile_sign_copy "$dst_cert" "$dst_key" || return 0
+    [[ -f $dst_cert && ! -L $dst_cert && -f $dst_key && ! -L $dst_key ]] || return 0
+    [[ $(profile_sign_digest "$src_cert") == $(profile_sign_digest "$dst_cert") &&
+       $(profile_sign_digest "$src_key") == $(profile_sign_digest "$dst_key") ]] && return 0
+    cert_mode=$(stat -c %a "$dst_cert")
+    key_mode=$(stat -c %a "$dst_key")
+    install -m "$cert_mode" -o root -g root "$src_cert" "$dst_cert.tmp"
+    install -m "$key_mode" -o root -g root "$src_key" "$dst_key.tmp"
+    mv -fT "$dst_cert.tmp" "$dst_cert"
+    mv -fT "$dst_key.tmp" "$dst_key"
+}
+resolve_profile_sign_pair() {
+    local cert=$1 key=$2 discovered disc_cert disc_key conf_epoch=0 disc_epoch=0
+    if managed_profile_sign_copy "$cert" "$key" && discovered=$(find_caddy_profile_sign_pair "$cert"); then
+        disc_cert=${discovered%%$'\n'*}
+        disc_key=${discovered#*$'\n'}
+        disc_epoch=$(profile_sign_epoch "$disc_cert" || echo 0)
+        if [[ -f $cert && ! -L $cert ]]; then
+            conf_epoch=$(profile_sign_epoch "$cert" || echo 0)
+        fi
+        if (( disc_epoch > conf_epoch )) && validate_profile_sign_pair "$disc_cert" "$disc_key"; then
+            printf '%s\n%s\n' "$disc_cert" "$disc_key"
+            return 0
+        fi
+    fi
+    printf '%s\n%s\n' "$cert" "$key"
+}
 validate_profile_sign_pair() {
     local cert=$1 key=$2 cert_pub key_pub
     [[ $cert == /* && $key == /* && $cert != *..* && $key != *..* ]] || return 1
@@ -152,7 +240,7 @@ prune_profile_sign_generations() {
     done
 }
 refresh_profile_sign() {
-    local mode=${1:-refresh} sources cert key current next
+    local mode=${1:-refresh} sources cert key current next resolved
     if ! sources=$(profile_sign_sources); then
         if [[ $mode == startup ]]; then remove_profile_sign_runtime; fi
         return 0
@@ -176,6 +264,12 @@ refresh_profile_sign() {
     ensure_profile_sign_group
     exec 8>"$runtime_sign_lock"
     flock -w 30 8
+    resolved=$(resolve_profile_sign_pair "$cert" "$key")
+    if [[ $resolved != "$cert"$'\n'"$key" ]]; then
+        sync_managed_profile_sign_copies "${resolved%%$'\n'*}" "${resolved#*$'\n'}" "$cert" "$key"
+        cert=${resolved%%$'\n'*}
+        key=${resolved#*$'\n'}
+    fi
     if ! validate_profile_sign_pair "$cert" "$key"; then
         if [[ $mode == startup ]] && [[ ! -f $runtime_sign_cert || -L $runtime_sign_cert ]]; then
             exec 8>&-
