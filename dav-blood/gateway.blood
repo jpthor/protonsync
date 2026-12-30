@@ -495,7 +495,7 @@ struct ScanWork {
     submitted:bool=false,
     join_deadline:u64=0,
 }
-struct Pending { tenant:u64=0, waiting:str="", job:Option<ScanWork> = .None }
+struct Pending { tenant:u64=0, waiting:str="", retry_warm:bool=false, job:Option<ScanWork> = .None }
 
 fn recovering(work:ScanWork) -> bool {
     if work.published is .Some(cache) {return cache.rebuilding}

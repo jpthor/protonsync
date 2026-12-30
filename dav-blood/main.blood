@@ -319,10 +319,13 @@ fn begin_scan(mut s:ServerState,req:Request,body:str) -> (str,Pending) needs {st
             if !job.card && (req.method=="REPORT" || (req.method=="PROPFIND" && req.depth=="1")) {
                 return (response("503 Service Unavailable","Retry-After: 1\r\n","",false),Pending {tenant:p.tenant,waiting:key.clone()})
             }
-            return (response("503 Service Unavailable","Retry-After: 1\r\n","",false),Pending {tenant:p.tenant})
+            return (response("503 Service Unavailable","Retry-After: 1\r\n","",false),Pending {tenant:p.tenant,retry_warm:s.warming.contains(key)})
         }
         if s.active.len()>=limit || !s.active.insert(key.clone()) {
-            return (response("503 Service Unavailable","Retry-After: 1\r\n","",false),Pending {tenant:p.tenant})
+            // With max_parallel=1 a different background collection may
+            // hold the only slot. Decide under the reservation lock.
+            let retry=s.warming.contains(key) || (!mutating && !s.warming.is_empty())
+            return (response("503 Service Unavailable","Retry-After: 1\r\n","",false),Pending {tenant:p.tenant,retry_warm:retry})
         }
     }
     (move result,move p)
@@ -471,14 +474,6 @@ test "a busy collection only serves nonrecursive metadata" {
     }
 }
 
-// Serialize authorization, pair redemption and checkpoint reservations only.
-// A slow owner can hold at most one slot for its collection.
-fn collection_warming(s:ServerState,req:Request,tenant:u64) -> bool {
-    let name=if req.path.starts_with("/protonsync/contacts/") {"contacts".clone()} else {calendar_path_alias(req.path)}
-    if name=="" {return false}
-    s.warming.contains("$tenant:$name")
-}
-
 // Only authenticated collection reads get a waiting key. A slow calendar
 // inventory can take several seconds. Sleep outside the mutex and check
 // only the reservation until publication. Reauthorize and reserve under
@@ -510,26 +505,18 @@ fn handle_request(gate:std.sync.Mutex<ServerState>,req:Request,body:str) -> str 
     let started=std.perf.now_ns()
     let wait_until=started+2000000000
     let (result,p)=gate.with {mut s=>begin_scan(mut s,req,body)}
+    while p.retry_warm {
+        if std.perf.now_ns()>=wait_until {return result}
+        std.time.sleep(std.time.millis(20))
+        let (next,pending)=gate.with {mut s=>begin_scan(mut s,req,body)}
+        result=next
+        p=pending
+    }
     let joining=p.waiting!=""
     if joining {
         let (next,pending)=join_calendar(gate,req,body,p.waiting,started)
         result=next
         p=pending
-    } else if p.job is .None && result.contains("Retry-After: 1") && (gate.with {s=>collection_warming(s,req,p.tenant)}) {
-        loop {
-            if std.perf.now_ns()>=wait_until {return result}
-            std.time.sleep(std.time.millis(20))
-            let (next,pending)=gate.with {mut s=>begin_scan(mut s,req,body)}
-            result=next
-            p=pending
-            if p.job is .Some(_) || !result.contains("Retry-After: 1") {break}
-            if !(gate.with {s=>collection_warming(s,req,p.tenant)}) {
-                let (final,ready)=gate.with {mut s=>begin_scan(mut s,req,body)}
-                result=final
-                p=ready
-                break
-            }
-        }
     }
     let .Some(work)=p.job else {return result}
     if joining {
