@@ -218,10 +218,9 @@ fn join_step(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
         return "{\"step\":\"approve\",\"send\":$send,\"setup_link\":true,\"email_setup\":$send,\"address\":${quoted(s.a.address)},\"calendars\":[${std.text.join(s.inventory.rows,",")}]}"
     }
     if s.step=="approve" {
-        let result=join_approve(site,mut s,req) ?? ""
+        let result=try {join_approve(site,mut s,req)?} catch {_=>join_publish_fail("io")}
         if result!="" {return result}
-        if s.view!="" {return s.view.clone()}
-        return ""
+        return join_publish_fail("rejected")
     }
     ""
 }

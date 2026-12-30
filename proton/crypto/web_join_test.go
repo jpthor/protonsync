@@ -1183,3 +1183,175 @@ func TestWebJoinSignedProfile(t *testing.T) {
 	}
 }
 
+func TestWebJoinAuthDir(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN")
+	if bin == "" || os.Getuid() == 0 {
+		t.Skip("requires nonroot mock owner")
+	}
+	t.Run("leftover adapter identity", func(t *testing.T) {
+		webJoinAuthDir(t, "identity")
+	})
+	t.Run("empty existing directory", func(t *testing.T) {
+		webJoinAuthDir(t, "empty")
+	})
+	t.Run("unexpected leftover file", func(t *testing.T) {
+		webJoinAuthDir(t, "blocked")
+	})
+}
+
+func webJoinAuthDir(t *testing.T, mode string) {
+	t.Helper()
+	bin := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN")
+	root := fixture[string](t)(os.MkdirTemp("/tmp", "join-authdir-"))
+	defer os.RemoveAll(root)
+	home := root + "/auth"
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	label := "family-" + digest(enrollmentUser)[:16]
+	ticket := strings.Repeat("c", 64)
+	if err := os.MkdirAll(root+"/test/access", 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(root+"/"+name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("test/permit", fmt.Sprintf("%s|%d", digest(ticket), time.Now().Unix()+3600))
+	write("calendars.json", `{"Code":1000,"Calendars":[{"ID":"original","Members":[{"Email":"fixture@example.invalid","Name":"Mine","Color":"#273eb2"}]}]}`)
+	_, _, pub := mailFixture(t)
+	write("keys.json", string(driveJSON(record{"Code": 1000, "RecipientType": 1, "Keys": []record{{"PublicKey": pub}}})))
+	if err := os.Mkdir(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	identity := "leftover-adapter-identity"
+	switch mode {
+	case "identity":
+		if err := os.WriteFile(home+"/adapter.identity", []byte(identity), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(home+"/protonlite.lock", []byte("lock"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	case "blocked":
+		if err := os.WriteFile(home+"/adapter.identity", []byte(identity), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(home+"/notes.txt", []byte("unexpected"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(root+"/.join.blood-tmp-stale", 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	socket := root + "/socket"
+	listener := fixture[*net.UnixListener](t)(net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"}))
+	defer listener.Close()
+	file := fixture[*os.File](t)(listener.File())
+	defer file.Close()
+	var stderr bytes.Buffer
+	cmd := exec.Command(bin, "--web-join")
+	cmd.ExtraFiles = []*os.File{file}
+	cmd.Stderr = &stderr
+	cmd.Env = []string{"PROTONSYNC_AUTH_DIR=" + home, "PROTONSYNC_MOCK_DIR=" + root, "VM_ENROLL_FIXTURE=1",
+		"PROTONSYNC_JOIN_FP=" + strings.Repeat("F", 40), "PROTONSYNC_REMOTE_LABEL=" + label,
+		fmt.Sprintf("PROTONSYNC_JOIN_WORKER=%d", os.Getuid()+1), "PROTONSYNC_AUTH_HOST=auth.example.invalid",
+		"PROTONSYNC_MCP_HOST=mcp.example.invalid", "PROTONSYNC_DAV_HOST=dav.example.invalid"}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	nonce := ""
+	call := func(action string, fields record) record {
+		t.Helper()
+		c := fixture[net.Conn](t)(net.Dial("unix", socket))
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(10 * time.Second))
+		fields["action"] = action
+		fields["ticket"] = ticket
+		if action != "begin" && nonce != "" {
+			fields["nonce"] = nonce
+		}
+		data := driveJSON(fields)
+		fmt.Fprintf(c, "POST /join/%s HTTP/1.1\r\nHost: auth.example.invalid\r\nOrigin: https://auth.example.invalid\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", label, len(data), data)
+		resp := fixture[*http.Response](t)(http.ReadResponse(bufio.NewReader(c), nil))
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected %s response %d", action, resp.StatusCode)
+		}
+		var result record
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	begin := call("begin", record{"address": enrollmentUser})
+	nonce = begin["nonce"].(string)
+	info := begin["info"].(map[string]any)
+	auth := fixture[*srp.Auth](t)(srp.NewAuth(4, enrollmentUser, []byte(enrollmentPassword), info["Salt"].(string), info["Modulus"].(string), info["ServerEphemeral"].(string)))
+	proofs := fixture[*srp.Proofs](t)(auth.GenerateProofs(2048))
+	if challenge := call("proof", record{"client": proofs.ClientEphemeral, "proof": proofs.ClientProof}); challenge["second"] != true {
+		t.Fatal("missing factor", challenge)
+	}
+	unlock := call("confirm", record{"factor": "123456"})
+	salt := fixture[[]byte](t)(base64.StdEncoding.DecodeString(unlock["salt"].(string)))
+	derived := fixture[[]byte](t)(srp.MailboxPassword([]byte(enrollmentPassword), salt))
+	if choice := call("unlock", record{"derived": string(derived[len(derived)-31:])}); choice["step"] != "approve" {
+		t.Fatal("no consent prompt", choice)
+	}
+	done := call("approve", record{"consent": true, "permissions": record{"iphone": true}, "calendars": []string{}})
+	orphans := func() []string {
+		t.Helper()
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".join.") {
+				names = append(names, entry.Name())
+			}
+		}
+		return names
+	}
+	if mode == "blocked" {
+		if done["step"] != "approve" || done["retry"] != true || done["reason"] != "publish" {
+			t.Fatal("blocked auth dir did not return a visible approve error", done)
+		}
+		if _, err := os.Stat(home + "/policy.json"); !os.IsNotExist(err) {
+			t.Fatal("blocked approve published enrollment")
+		}
+		if got, err := os.ReadFile(home + "/adapter.identity"); err != nil || string(got) != identity {
+			t.Fatal("blocked approve dropped adapter.identity")
+		}
+		if names := orphans(); len(names) != 0 {
+			t.Fatal("orphaned staging directories", names)
+		}
+		if !strings.Contains(stderr.String(), "web-join publish failure") {
+			t.Fatal("missing publish failure log", stderr.String())
+		}
+		if err := os.Remove(home + "/notes.txt"); err != nil {
+			t.Fatal(err)
+		}
+		done = call("approve", record{"consent": true, "permissions": record{"iphone": true}, "calendars": []string{}})
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err, stderr.String())
+	}
+	if done["step"] != "done" || done["iphone_profile"] != true {
+		t.Fatal("enrollment did not finish", done)
+	}
+	if _, err := os.Stat(home + "/policy.json"); err != nil {
+		t.Fatal("missing published policy", err)
+	}
+	if names := orphans(); len(names) != 0 {
+		t.Fatal("orphaned staging directories", names)
+	}
+	if mode == "identity" || mode == "blocked" {
+		got, err := os.ReadFile(home + "/adapter.identity")
+		if err != nil || string(got) != identity {
+			t.Fatal("adapter.identity was not preserved", err, string(got))
+		}
+	}
+}
+

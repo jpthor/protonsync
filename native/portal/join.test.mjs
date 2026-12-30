@@ -5,7 +5,7 @@ import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
     JOIN_MESSAGES, STORE_KEY, createJoinSession, liveNonce, loadJoinState,
-    noticeForBegin, noticeForRetry, persistPayload, requestBody
+    noticeForApprove, noticeForBegin, noticeForRetry, persistPayload, requestBody
 } from './join-flow.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)));
@@ -132,6 +132,7 @@ test('join.js wires the recovery helpers and never persists a null nonce', () =>
     assert.match(js, /loadJoinState\(location\.hash, sessionStorage\)/);
     assert.match(js, /noticeForBegin\(r\)/);
     assert.match(js, /noticeForRetry\(r\)/);
+    assert.match(js, /noticeForApprove\(r\)/);
     assert.match(js, /nonce = undefined/);
     assert.equal(js.includes('nonce = null'), false);
     assert.equal(js.includes('ticket = nonce = null'), false);
@@ -196,6 +197,18 @@ test('bad password stays on the sign-in step without reconfirming email', () => 
     assert.match(js, /proton_code\) === 8002/);
     assert.match(js, /send\('begin', \{address: el\('address'\)\.value\.trim\(\)\}\)/);
     assert.match(js, /r\.signed===true\?'verified':'unsigned'/);
+});
+
+test('approve publish failures stay visible instead of resetting silently', () => {
+    assert.equal(noticeForApprove({step: 'approve', retry: true, reason: 'publish'}), JOIN_MESSAGES.publish);
+    assert.equal(noticeForApprove({step: 'approve', send: true}), null);
+    assert.match(JOIN_MESSAGES.publish, /Try Approve again/);
+    assert.match(js, /r\.retry/);
+    assert.match(js, /JOIN_MESSAGES\.publish/);
+    const session = createJoinSession({ticket: TICKET, nonce: NONCE});
+    const shown = session.advance({step: 'approve', retry: true, reason: 'publish'});
+    assert.equal(shown.notice, JOIN_MESSAGES.publish);
+    assert.equal(shown.screen, 'choices');
 });
 
 console.log(passed + ' enrollment join checks passed.');

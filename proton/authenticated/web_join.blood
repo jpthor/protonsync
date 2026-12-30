@@ -294,7 +294,8 @@ priv fn join_dispatch(site:JoinSite,mut s:JoinState,body:str) -> str
     if action!=s.step {return ""}
     let result=join_step(site,mut s,req)
     if result!="" {
-        s.view=result.clone()
+        // Keep the consent screen available if publishing enrollment fails.
+        if !result.contains("\"retry\":true") {s.view=result.clone()}
         return move result
     }
     // Keep the join process alive. A consumed SRP proof or identity failure
