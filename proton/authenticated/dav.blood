@@ -277,7 +277,7 @@ fn cached_card(cache: ContactCache, key: str, now: u64) -> str {
 fn contact_scan_budget(a:Account) -> u64 {
     // Yield quickly so calendar scans can run between contact export chunks.
     if a.scan_budget>0 && a.scan_budget<=30000000000 {return a.scan_budget}
-    2000000000
+    10000000000
 }
 
 priv const SNAPSHOT_BATCH: u64 = 50

@@ -33,12 +33,33 @@ fn confirmed_report(doc:std.json.Doc,identity:str,lease:str) -> bool {
     flag.as_bool() ?? false
 }
 
+fn publish_scan_cache(mut index:Store,work:ScanWork) {
+    if work.submitted {
+        index.caches.retain(|cache| cache.name!=work.health.name)
+    } else if work.published is .Some(cache) {publish_cache(mut index,cache)}
+}
+
 // Publication and releasing the collection reservation share the same mutex.
 // Every non-query contact scan, failed scan or write retires the old entry.
 fn complete_scan(mut index:Store,work:ScanWork) needs {std.os.Libc} {
     if work.card {index.report=work.next.clone()}
-    if work.published is .Some(cache) {publish_cache(mut index,cache)}
+    publish_scan_cache(mut index,work)
     publish_health(mut index,work.health)
+}
+
+test "submitted writes retire the collection cache and rejected writes keep it" {
+    let index=empty_store(1)
+    let cache=CollectionCache {name:"contacts",complete:false,epoch:1}
+    publish_cache(mut index,cache)
+    let cfg=Config {socket:"/tmp/fixture.sock",uid:1,token:"k",account_identity:"a",calendar_identity:"c",address:"fixture",start:"s",end:"e",devices:[]}
+    let work=ScanWork {cfg:cfg.clone(),req:Request {method:"PUT",path:"/protonsync/contacts/x.vcf"},snapshot:index.clone(),
+        health:CollectionHealth {name:"contacts"},raw:"",dir:"",epoch:1,card:true,alias:"",writing:true,event_write:false,
+        published:.Some(cache.clone())}
+    publish_scan_cache(mut index,work)
+    assert cached_collection(index,"contacts") is .Some(_)
+    work.submitted=true
+    publish_scan_cache(mut index,work)
+    assert cached_collection(index,"contacts") is .None
 }
 
 test "contact REPORT reuse is device, configuration, body, depth and time bound" {

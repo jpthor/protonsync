@@ -380,3 +380,172 @@ func TestContactSnapshotDeletionUIDs(t *testing.T) {
 		t.Fatal("completion uids did not drop the deleted contact", second["uids"])
 	}
 }
+
+func TestContactIndexFailureKeepsExportCheckpoint(t *testing.T) {
+	t.Setenv("VM_CONTACT_SCAN_NS", "500000000")
+	t.Setenv("VM_EXPORT_DELAY_MS", "40")
+	t.Setenv("VM_BULK_CAPTURE", "1")
+	dir, write, call := startDriveFixture(t, record{"contacts": true})
+	pin := fmt.Sprintf("%x", sha256.Sum256([]byte("[\"account\",\"fixture-owner\"]")))
+	args := record{"address": "fixture@example.invalid", "account_identity": pin}
+	const count = 1100
+	var index, export []record
+	for i := 0; i < count; i++ {
+		id := fmt.Sprintf("c%04d", i)
+		index = append(index, record{"ID": id, "ModifyTime": 100})
+		body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + id + "\r\nFN:Example\r\nTEL:tel:+15550100\r\nEND:VCARD\r\n"
+		export = append(export, record{"ID": id, "Cards": []record{{"Data": body, "Type": 0}}})
+	}
+	for i := 0; i < count; i += 500 {
+		write(fmt.Sprintf("index%d.json", i/500), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+500, count)]})
+	}
+	for i := 0; i < len(export); i += 50 {
+		write(fmt.Sprintf("bulk%d.json", i/50), record{"Code": 1000, "Contacts": export[i:min(i+50, len(export))]})
+	}
+	first := call("contact_snapshot", args)
+	if first["complete"] != false && first["contact_error"] != "ReadTimeout" {
+		t.Fatal("large export finished inside the simulated deadline", first)
+	}
+	readPages := func() []int {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(dir, "bulk.pages"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []int
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			n, err := strconv.Atoi(line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, n)
+		}
+		return out
+	}
+	before := readPages()
+	if len(before) == 0 {
+		t.Fatal("first scan exported no pages", first)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index1.json.status"), []byte("429 53"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	failed := call("contact_snapshot", args)
+	if failed["http"] != float64(429) || failed["retry_after"] != float64(53) || failed["contact_error"] != "APIError" {
+		t.Fatal("index failure lost the provider retry", failed)
+	}
+	if err := os.Remove(filepath.Join(dir, "index1.json.status")); err != nil {
+		t.Fatal(err)
+	}
+	_ = call("contact_snapshot", args)
+	after := readPages()
+	if len(after) <= len(before) {
+		t.Fatal("retry did not continue the export", before, after)
+	}
+	if after[len(before)] == 0 {
+		t.Fatal("interrupted index restarted export from page 0", before, after)
+	}
+}
+
+func TestContactExportFailureKeepsProviderRetry(t *testing.T) {
+	t.Setenv("VM_CONTACT_SCAN_NS", "500000000")
+	t.Setenv("VM_EXPORT_DELAY_MS", "40")
+	t.Setenv("VM_BULK_CAPTURE", "1")
+	dir, write, call := startDriveFixture(t, record{"contacts": true})
+	pin := fmt.Sprintf("%x", sha256.Sum256([]byte("[\"account\",\"fixture-owner\"]")))
+	args := record{"address": "fixture@example.invalid", "account_identity": pin}
+	const count = 1100
+	var index, export []record
+	for i := 0; i < count; i++ {
+		id := fmt.Sprintf("c%04d", i)
+		index = append(index, record{"ID": id, "ModifyTime": 100})
+		body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + id + "\r\nFN:Example\r\nTEL:tel:+15550100\r\nEND:VCARD\r\n"
+		export = append(export, record{"ID": id, "Cards": []record{{"Data": body, "Type": 0}}})
+	}
+	for i := 0; i < count; i += 500 {
+		write(fmt.Sprintf("index%d.json", i/500), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+500, count)]})
+	}
+	for i := 0; i < len(export); i += 50 {
+		write(fmt.Sprintf("bulk%d.json", i/50), record{"Code": 1000, "Contacts": export[i:min(i+50, len(export))]})
+	}
+	first := call("contact_snapshot", args)
+	if first["complete"] != false && first["contact_error"] != "ReadTimeout" {
+		t.Fatal("large export finished inside the simulated deadline", first)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "bulk.pages"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	next, err := strconv.Atoi(lines[len(lines)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	next++
+	if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("bulk%d.json.status", next)), []byte("429 41"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	failed := call("contact_snapshot", args)
+	if failed["http"] != float64(429) || failed["retry_after"] != float64(41) || failed["contact_error"] != "APIError" {
+		t.Fatal("export failure was rewritten as a timeout", failed)
+	}
+}
+
+func TestContactResumeKeepsCurrentExportBody(t *testing.T) {
+	t.Setenv("VM_CONTACT_SCAN_NS", "500000000")
+	t.Setenv("VM_EXPORT_DELAY_MS", "40")
+	t.Setenv("VM_BULK_CAPTURE", "1")
+	dir, write, call := startDriveFixture(t, record{"contacts": true})
+	pin := fmt.Sprintf("%x", sha256.Sum256([]byte("[\"account\",\"fixture-owner\"]")))
+	args := record{"address": "fixture@example.invalid", "account_identity": pin}
+	const count = 1100
+	card := func(id, name string) record {
+		body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + id + "\r\nFN:" + name + "\r\nEND:VCARD\r\n"
+		return record{"ID": id, "Cards": []record{{"Data": body, "Type": 0}}}
+	}
+	var index, export []record
+	for i := 0; i < count; i++ {
+		id := fmt.Sprintf("c%04d", i)
+		index = append(index, record{"ID": id, "ModifyTime": 100})
+		export = append(export, card(id, "Initial"))
+		write(id+".json", record{"Code": 1000, "Contact": card(id, "Initial")})
+	}
+	list := func() {
+		for i := 0; i < count; i += 500 {
+			write(fmt.Sprintf("index%d.json", i/500), record{"Code": 1000, "Total": count, "Contacts": index[i:min(i+500, count)]})
+		}
+	}
+	list()
+	for i := 0; i < len(export); i += 50 {
+		write(fmt.Sprintf("bulk%d.json", i/50), record{"Code": 1000, "Contacts": export[i:min(i+50, len(export))]})
+	}
+	first := call("contact_snapshot", args)
+	if first["complete"] != false && first["contact_error"] != "ReadTimeout" {
+		t.Fatal("large export finished inside the simulated deadline", first)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "bulk.pages"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	exported, err := strconv.Atoi(lines[len(lines)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := (exported + 1) * 50
+	if changed >= count {
+		t.Fatal("first scan already exported the later contact", exported)
+	}
+	id := fmt.Sprintf("c%04d", changed)
+	index[changed]["ModifyTime"] = 101
+	list()
+	export[changed] = card(id, "Changed")
+	write(fmt.Sprintf("bulk%d.json", changed/50), record{"Code": 1000, "Contacts": export[(changed/50)*50 : min((changed/50)*50+50, len(export))]})
+	if err := os.Remove(filepath.Join(dir, id+".json")); err != nil {
+		t.Fatal(err)
+	}
+	result := completeSnapshot(t, call, args)
+	items, _ := result["cards"].([]any)
+	if !snapshotReady(result) || len(items) != count || !snapshotHas(items, "FN:Changed\r\n") {
+		t.Fatal("resume discarded a body fetched during the current export", result)
+	}
+}

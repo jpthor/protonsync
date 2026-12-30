@@ -73,6 +73,7 @@ priv fn serve_activated(mut index:Store) -> u8 needs {std.tasks.Tasks,std.sys.Ra
             let client=std.os.unix_accept(server) ?? break
             let _=serve(move client,gate) ?? false
         }
+        gate.with {mut s=>s.stop=true}
         std.tasks.Task.join_ok(move w)
     }
     let _=std.sync.Mutex.into_inner(move gate)
@@ -124,6 +125,7 @@ fn run(mut store: Store, selected: u16,mut family:FamilyState) -> u8 needs {std.
             let b=fork {listener(server,gate)}
             let c=fork {listener(server,gate)}
             listener(server,gate)
+            gate.with {mut s=>s.stop=true}
             std.tasks.Task.join_ok(move a)
             std.tasks.Task.join_ok(move b)
             std.tasks.Task.join_ok(move c)
@@ -144,6 +146,8 @@ struct ServerState {
     store:Store, family:FamilyState,
     active:Set<str> = Set.new<str>(),
     warming:Set<str> = Set.new<str>(),
+    stop:bool=false,
+    warm_skip:Map<str,i64> = Map.new<str,i64>(),
 }
 
 fn listener(server:std.os.Fd,gate:std.sync.Mutex<ServerState>) needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
@@ -190,16 +194,16 @@ fn begin_scan(mut s:ServerState,req:Request,body:str) -> (str,Pending) needs {st
             }
         }
         let mutating=job.writing || job.req.method=="PUT" || job.req.method=="DELETE"
-        if s.warming.contains(key) && !mutating {
+        if (s.warming.contains(key) || s.active.contains(key)) && !mutating {
             if cached_collection(if s.family.gateways.is_empty() {s.store.clone()} else {s.family.gateways[p.tenant].clone()}, job.health.name) is .Some(cache) && !cache.complete {
                 let snapshot=job.snapshot.clone()
                 restore_cache(mut snapshot,cache,if job.card {"/protonsync/contacts/"} else {"/protonsync/${job.alias}/"})
                 return (dispatch(mut snapshot,job.req,body),Pending {})
             }
-            return (response("503 Service Unavailable","Retry-After: 1\r\n","",false),Pending {})
+            return (response("503 Service Unavailable","Retry-After: 1\r\n","",false),Pending {tenant:p.tenant})
         }
         if s.active.len()>=limit || !s.active.insert(key.clone()) {
-            return (response("503 Service Unavailable","Retry-After: 1\r\n","",false),Pending {})
+            return (response("503 Service Unavailable","Retry-After: 1\r\n","",false),Pending {tenant:p.tenant})
         }
     }
     (move result,move p)
@@ -210,19 +214,28 @@ fn collection_complete(store:Store,name:str) -> bool {
     false
 }
 
-fn warm_name(store:Store,cfg:Config) -> str {
+fn warm_ready(store:Store,name:str,now:i64,skip:Map<str,i64>,tenant:u64) -> bool {
+    if collection_complete(store,name) {return false}
+    if skip.lookup("$tenant:$name") is .Some(until) && now<until {return false}
+    for h in store.health {
+        if h.name==name && h.retry>now {return false}
+    }
+    true
+}
+
+fn warm_name(store:Store,cfg:Config,now:i64,skip:Map<str,i64>,tenant:u64) -> str {
     if cfg.calendars.is_empty() {
-        if cfg.calendar_identity!="" && !collection_complete(store,"default") {return "default"}
+        if cfg.calendar_identity!="" && warm_ready(store,"default",now,skip,tenant) {return "default"}
     } else {
         for mount in cfg.calendars {
-            if !collection_complete(store,mount.alias) {return mount.alias.clone()}
+            if warm_ready(store,mount.alias,now,skip,tenant) {return mount.alias.clone()}
         }
     }
-    if !collection_complete(store,"contacts") {return "contacts"}
+    if warm_ready(store,"contacts",now,skip,tenant) {return "contacts"}
     ""
 }
 
-fn begin_warm(mut s:ServerState) -> Pending needs {std.os.Libc} {
+fn begin_warm(mut s:ServerState) -> Pending needs {std.os.Libc,std.sys.Clock} {
     if s.family.gateways.is_empty() {
         return warm_store(mut s,0,true)
     }
@@ -233,21 +246,27 @@ fn begin_warm(mut s:ServerState) -> Pending needs {std.os.Libc} {
     Pending {}
 }
 
-fn warm_store(mut s:ServerState,tenant:u64,single:bool) -> Pending needs {std.os.Libc} {
+fn warm_store(mut s:ServerState,tenant:u64,single:bool) -> Pending needs {std.os.Libc,std.sys.Clock} {
     let pending=Pending {tenant}
     let dir=if single {s.store.config_dir.clone()} else {s.family.gateways[tenant].config_dir.clone()}
     let epoch=if single {s.store.epoch} else {s.family.gateways[tenant].epoch}
     let raw=private_config(dir) ?? return pending
     let .Some(cfg)=parse_config(raw) else {return pending}
-    let name=if single {warm_name(s.store,cfg)} else {warm_name(s.family.gateways[tenant],cfg)}
+    let now=std.time.wall_ns()/1000000000
+    let name=if single {warm_name(s.store,cfg,now,s.warm_skip,tenant)} else {warm_name(s.family.gateways[tenant],cfg,now,s.warm_skip,tenant)}
     if name=="" {return pending}
     let key="$tenant:$name"
-    if s.active.contains(key) || !s.warming.insert(key.clone()) {return pending}
+    let limit=if s.family.gateways.is_empty() {3u64} else {std.num.min(3,s.family.site.parallel)}
+    if s.active.len()>=limit || s.active.contains(key) || s.warming.contains(key) {return pending}
+    let _=s.warming.insert(key.clone())
+    let _=s.active.insert(key.clone())
     let card=name=="contacts"
     let alias=if card {"".clone()} else {name.clone()}
     let snapshot=mounted_store(cfg,epoch)
     if !card && !select_calendar(mut cfg,snapshot,alias) {
         let _=s.warming.remove(key)
+        let _=s.active.remove(key)
+        s.warm_skip.insert(key.clone(),now+30)
         return pending
     }
     let parent=if card {"/protonsync/contacts/"} else {"/protonsync/$alias/"}
@@ -268,8 +287,8 @@ fn ensure_health(mut store:Store,name:str) -> CollectionHealth {
 
 fn warmer(gate:std.sync.Mutex<ServerState>) needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
     loop {
+        if (gate.with {s=>s.stop}) {break}
         if !warm_tick(gate) {std.time.sleep(std.time.millis(200))}
-        if false {break}
     }
 }
 
@@ -283,6 +302,8 @@ fn warm_tick(gate:std.sync.Mutex<ServerState>) -> bool needs {std.sys.Random,std
     let key="${p.tenant}:${work.health.name}"
     gate.with {mut s=>
         let _=s.warming.remove(key)
+        let _=s.active.remove(key)
+        if status!=207 && status!=200 {s.warm_skip.insert(key.clone(),now+1)}
         if s.family.gateways.is_empty() {complete_scan(mut s.store,work)}
         else {complete_scan(mut s.family.gateways[p.tenant],work)}
     }
@@ -292,6 +313,19 @@ fn warm_tick(gate:std.sync.Mutex<ServerState>) -> bool needs {std.sys.Random,std
 fn metadata_only(req:Request,collection:str) -> bool {
     req.path=="/protonsync/$collection/" &&
         (req.method=="OPTIONS" || (req.method=="PROPFIND" && req.depth=="0"))
+}
+
+test "warmup skip and retry stay scoped to one tenant collection" {
+    let store=empty_store(1)
+    store.health.push(CollectionHealth {name:"contacts"})
+    let skip=Map.new<str,i64>()
+    skip.insert("0:contacts",30)
+    assert !warm_ready(store,"contacts",10,skip,0)
+    assert warm_ready(store,"contacts",10,skip,1)
+    store.health[0].retry=20
+    assert !warm_ready(store,"contacts",10,skip,1)
+    store.health[0].retry=0
+    assert warm_ready(store,"contacts",31,skip,0)
 }
 
 test "a busy collection only serves nonrecursive metadata" {
@@ -308,23 +342,31 @@ test "a busy collection only serves nonrecursive metadata" {
 
 // Serialize authorization, pair redemption and checkpoint reservations only.
 // A slow owner can hold at most one slot for its collection.
-fn collection_warming(s:ServerState,req:Request) -> bool {
+fn collection_warming(s:ServerState,req:Request,tenant:u64) -> bool {
     let name=if req.path.starts_with("/protonsync/contacts/") {"contacts".clone()} else {calendar_path_alias(req.path)}
     if name=="" {return false}
-    for key in s.warming.items_view() {
-        if key.ends_with(":$name") {return true}
-    }
-    false
+    s.warming.contains("$tenant:$name")
 }
 
 fn handle_request(gate:std.sync.Mutex<ServerState>,req:Request,body:str) -> str needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
     let wait_until=std.perf.now_ns()+2000000000
-    loop {
-        let busy=gate.with {s=>collection_warming(s,req)}
-        if !busy || std.perf.now_ns()>=wait_until {break}
-        std.time.sleep(std.time.millis(20))
-    }
     let (result,p)=gate.with {mut s=>begin_scan(mut s,req,body)}
+    if p.job is .None && result.contains("Retry-After: 1") && (gate.with {s=>collection_warming(s,req,p.tenant)}) {
+        loop {
+            if std.perf.now_ns()>=wait_until {return result}
+            std.time.sleep(std.time.millis(20))
+            let (next,pending)=gate.with {mut s=>begin_scan(mut s,req,body)}
+            result=next
+            p=pending
+            if p.job is .Some(_) || !result.contains("Retry-After: 1") {break}
+            if !(gate.with {s=>collection_warming(s,req,p.tenant)}) {
+                let (final,ready)=gate.with {mut s=>begin_scan(mut s,req,body)}
+                result=final
+                p=ready
+                break
+            }
+        }
+    }
     let .Some(work)=p.job else {return result}
     let reply=scan_request(mut work,body)
     let status=std.num.parse_u64(reply[9..12]) ?? 500

@@ -309,7 +309,7 @@ fn cache_from_snapshot_cursor(snapshot:Store,parent:str,name:str,complete:bool,c
     cache
 }
 
-fn commit_index(mut index: Store, mut snapshot: Store, parent: str) {
+fn commit_index(mut index: Store, mut snapshot: Store, parent: str, allow_delete: bool) {
     let ci = find_index(index.items, parent)
     let si = find_index(snapshot.items, parent)
     // Gather deletions separately to avoid mutating a borrowed vector.
@@ -320,7 +320,7 @@ fn commit_index(mut index: Store, mut snapshot: Store, parent: str) {
     for old in index.items {
         if old.parent!=parent {continue}
         prior_tags.insert(old.href.clone(),old.etag.clone())
-        if !current.contains(old.href) {
+        if allow_delete && !current.contains(old.href) {
             removed_items.push(Change { href: old.href.clone(), prior: old.etag.clone(), revision: 0 })
         }
     }
@@ -347,6 +347,12 @@ fn commit_index(mut index: Store, mut snapshot: Store, parent: str) {
         index.items[ci].revision=1
         index.journal=[]
     }
+    let kept:Vec<Item>=[]
+    if !allow_delete {
+        for old in index.items {
+            if old.parent==parent && !current.contains(old.href) {kept.push(old.clone())}
+        }
+    }
     index.items.retain(|item| item.parent != parent)
     for item in snapshot.items {
         if item.parent == parent {
@@ -354,6 +360,7 @@ fn commit_index(mut index: Store, mut snapshot: Store, parent: str) {
                 title: "", etag: item.etag.clone() })
         }
     }
+    for item in kept {index.items.push(item.clone())}
     let version = index.items[ci].revision
     snapshot.epoch=index.epoch
     snapshot.items[si].revision = version
@@ -465,6 +472,7 @@ struct ScanWork {
     raw:str,dir:str,epoch:u64,card:bool,alias:str,writing:bool,event_write:bool,
     published:Option<CollectionCache>=.None,
     prior_cache:Option<CollectionCache>=.None,
+    submitted:bool=false,
 }
 struct Pending { tenant:u64=0, job:Option<ScanWork> = .None }
 
@@ -489,11 +497,11 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     if work.prior_cache is .Some(prior) && !prior.complete {validation.cursor=prior.cursor}
     work.health.error=""
     if !inventory(conn,cfg,card,mut snapshot,mut unavailable,mut validation,mut work.health) {
-        if work.health.error=="timeout" || work.health.error=="" {
+        if work.health.error=="timeout" {
             return response("503 Service Unavailable","Retry-After: 1\r\n","",false)
         }
-        if unavailable.contains("Retry-After: 30") && work.health.error=="timeout" {
-            return response("503 Service Unavailable","Retry-After: 1\r\n","",false)
+        if work.health.error=="" {
+            return response("503 Service Unavailable","Retry-After: 30\r\n","",false)
         }
         return unavailable
     }
@@ -520,6 +528,14 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
         if writing && !validation.complete {return response("503 Service Unavailable","Retry-After: 1\r\n","",false)}
         if work.prior_cache is .Some(prior) {
             merge_partial(mut snapshot,prior,parent)
+        } else if saved && !validation.complete {
+            let present=Set.new<str>()
+            for item in snapshot.items {if item.parent==parent {let _=present.insert(item.href.clone())}}
+            for old in history.items {
+                if old.parent==parent && !present.contains(old.href) {
+                    return response("503 Service Unavailable","Retry-After: 1\r\n","",false)
+                }
+            }
         }
         if validation.prune {reconcile_members(mut snapshot,parent,validation.uids.clone())}
     }
@@ -533,7 +549,7 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     if writing && target<snapshot.items.len() && snapshot.items[target].quarantined {return error_reply("409 Conflict")}
     let ci=find_index(history.items,parent)
     let version=history.items[ci].revision
-    commit_index(mut history,mut snapshot,parent)
+    commit_index(mut history,mut snapshot,parent,validation.complete)
     if !saved || history.items[ci].revision!=version {
         persisted=save_checkpoint(history,work.dir,parent,key) ?? return unavailable
         if persisted=="" {return unavailable}
@@ -547,6 +563,7 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
             let .Some(meta)=parsed else {return error_reply("400 Bad Request")}
             if !client_name(mut history,snapshot,parent,req.path,meta.uid) {return error_reply("409 Conflict")}
         }
+        work.submitted=true
         let reply=if event_write {submit_event(conn,cfg,snapshot,req,body,work.dir,raw)}
             else {submit_contact(conn,cfg,snapshot,req,body,work.dir,raw)}
         if creating && reply.starts_with("HTTP/1.1 201 ") &&
@@ -554,6 +571,7 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
             // Outcome uncertain. Never replay an accepted owner operation.
             return error_reply("502 Bad Gateway")
         }
+        work.published=.None
         return reply
     }
     let reply=dispatch(mut snapshot,req,body)

@@ -1688,3 +1688,278 @@ func TestContactSnapshotDiagnosticHealth(t *testing.T) {
 		t.Fatal("health hid the exact inventory fault", string(health))
 	}
 }
+
+func TestRestartIncompleteInventoryKeepsCheckpoint(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
+	if bin == "" {
+		t.Skip("set PROTONSYNC_DAV_BLOOD_BIN")
+	}
+	if !filepath.IsAbs(bin) || os.Geteuid() == 0 {
+		t.Fatal("requires absolute binary and unprivileged account")
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := os.MkdirTemp("/tmp", "dav-restart-")
+	must(err)
+	defer os.RemoveAll(dir)
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("guest:"+rand.Text()+rand.Text()))
+	account, base := digest("owner"), digest("base")
+	key := digest("fixture")
+	path := filepath.Join(dir, "socket")
+	card := func(uid string) string {
+		return "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:Fixture Contact\r\nEND:VCARD\r\n"
+	}
+	config := map[string]any{
+		"uid": os.Geteuid(), "socket": path, "address": "mock@example.invalid", "token": key,
+		"account_identity": account, "calendar_identity": base,
+		"start": "20261224T000000Z", "end": "20261225T000000Z",
+		"devices": []map[string]any{{"authorization_sha256": digest(auth), "scope": "contacts"}},
+	}
+	raw, err := json.Marshal(config)
+	must(err)
+	must(os.WriteFile(filepath.Join(dir, "config.json"), raw, 0600))
+	server, err := net.Listen("unix", path)
+	must(err)
+	defer server.Close()
+	var incomplete atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, e := server.Accept()
+			if e != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				conn.SetDeadline(time.Now().Add(3 * time.Second))
+				var frame []any
+				if json.NewDecoder(conn).Decode(&frame) != nil || len(frame) != 3 || frame[0] != key {
+					t.Error("unexpected fixture request")
+					return
+				}
+				resp := map[string]any{"account_identity": account}
+				switch frame[1] {
+				case "check_contact_account":
+					resp["matches"] = true
+				case "list_calendars":
+					resp["identities"] = map[string]any{"default": base}
+				case "bound_calendar":
+					args := frame[2].(map[string]any)
+					if args["action"] == "calendar" {
+						resp["items"] = []any{}
+						resp["more"] = false
+					} else {
+						resp = nil
+					}
+				case "contact_snapshot":
+					if incomplete.Load() {
+						resp["cards"] = []string{card("keep")}
+						resp["complete"] = false
+						resp["page"] = 1
+						resp["pages"] = 2
+					} else {
+						resp["cards"] = []string{card("keep"), card("gone")}
+						resp["complete"] = true
+						resp["uids"] = []string{"keep", "gone"}
+					}
+				default:
+					resp = nil
+				}
+				json.NewEncoder(conn).Encode(resp)
+			}(conn)
+		}
+	}()
+	start := func() (*exec.Cmd, string) {
+		t.Helper()
+		cmd := exec.Command(bin, "serve")
+		cmd.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir}
+		out, e := cmd.StdoutPipe()
+		must(e)
+		must(cmd.Start())
+		line, e := bufio.NewReader(out).ReadString('\n')
+		must(e)
+		port, e := strconv.ParseUint(strings.TrimSpace(line), 10, 16)
+		must(e)
+		return cmd, fmt.Sprintf("http://127.0.0.1:%d", port)
+	}
+	syncBody := `<sync-collection xmlns="DAV:"><sync-token/><sync-level>1</sync-level><prop><getetag/></prop></sync-collection>`
+	report := func(origin string) (int, string, string) {
+		t.Helper()
+		req, e := http.NewRequest("REPORT", origin+"/protonsync/contacts/", strings.NewReader(syncBody))
+		must(e)
+		req.Header.Set("Authorization", auth)
+		resp, e := http.DefaultClient.Do(req)
+		must(e)
+		defer resp.Body.Close()
+		body, e := io.ReadAll(resp.Body)
+		must(e)
+		return resp.StatusCode, string(body), resp.Header.Get("Retry-After")
+	}
+	waitReady := func() {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		var last string
+		for time.Now().Before(deadline) {
+			health, e := os.ReadFile(filepath.Join(dir, "health.json"))
+			if e == nil {
+				last = string(health)
+				var metrics struct {
+					Collections map[string]struct {
+						Phase   string
+						Records int
+					}
+				}
+				if json.Unmarshal(health, &metrics) == nil && metrics.Collections["contacts"].Phase == "ready" && metrics.Collections["contacts"].Records == 2 {
+					return
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatal("contacts never reached the saved membership", last)
+	}
+	cmd, origin := start()
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	waitReady()
+	status, body, _ := report(origin)
+	if status != 207 || !strings.Contains(body, digest("keep")+".vcf") || !strings.Contains(body, digest("gone")+".vcf") {
+		t.Fatal("initial snapshot missing contacts", status, body)
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	incomplete.Store(true)
+	cmd, origin = start()
+	deadline := time.Now().Add(3 * time.Second)
+	var lastStatus int
+	var lastBody, lastRetry string
+	for time.Now().Before(deadline) {
+		lastStatus, lastBody, lastRetry = report(origin)
+		if lastStatus == 503 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if lastStatus != 503 || lastRetry != "1" || strings.Contains(lastBody, "404 Not Found") {
+		t.Fatal("restart published an incomplete inventory over the saved checkpoint", lastStatus, lastRetry, lastBody)
+	}
+	status, body, _ = report(origin)
+	if status == 207 && strings.Contains(body, "404 Not Found") {
+		t.Fatal("incomplete restart emitted a deletion", body)
+	}
+}
+
+func TestInventoryRetryHeaders(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
+	if bin == "" {
+		t.Skip("set PROTONSYNC_DAV_BLOOD_BIN")
+	}
+	if !filepath.IsAbs(bin) || os.Geteuid() == 0 {
+		t.Fatal("requires absolute binary and unprivileged account")
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := os.MkdirTemp("/tmp", "dav-retry-")
+	must(err)
+	defer os.RemoveAll(dir)
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("guest:"+rand.Text()+rand.Text()))
+	account, base := digest("owner"), digest("base")
+	key := digest("fixture")
+	path := filepath.Join(dir, "socket")
+	config := map[string]any{
+		"uid": os.Geteuid(), "socket": path, "address": "mock@example.invalid", "token": key,
+		"account_identity": account, "calendar_identity": base,
+		"start": "20261224T000000Z", "end": "20261225T000000Z",
+		"devices": []map[string]any{{"authorization_sha256": digest(auth), "scope": "contacts"}},
+	}
+	raw, err := json.Marshal(config)
+	must(err)
+	must(os.WriteFile(filepath.Join(dir, "config.json"), raw, 0600))
+	server, err := net.Listen("unix", path)
+	must(err)
+	defer server.Close()
+	var mode atomic.Value
+	mode.Store("timeout")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, e := server.Accept()
+			if e != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				conn.SetDeadline(time.Now().Add(2 * time.Second))
+				var frame []any
+				if json.NewDecoder(conn).Decode(&frame) != nil || len(frame) != 3 || frame[0] != key {
+					t.Error("unexpected fixture request")
+					return
+				}
+				resp := map[string]any{"account_identity": account}
+				switch frame[1] {
+				case "check_contact_account":
+					resp["matches"] = true
+				case "contact_snapshot":
+					switch mode.Load().(string) {
+					case "timeout":
+						resp = map[string]any{"contact_error": "ReadTimeout", "page": 1, "pages": 2}
+					case "limited":
+						resp = map[string]any{"contact_error": "APIError", "http": 429, "retry_after": 53}
+					default:
+						resp = map[string]any{"cards": []any{}}
+					}
+				default:
+					resp = nil
+				}
+				json.NewEncoder(conn).Encode(resp)
+			}(conn)
+		}
+	}()
+	cmd := exec.Command(bin, "serve")
+	cmd.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir}
+	out, err := cmd.StdoutPipe()
+	must(err)
+	must(cmd.Start())
+	defer func() { cmd.Process.Kill(); cmd.Wait(); server.Close(); <-done }()
+	line, err := bufio.NewReader(out).ReadString('\n')
+	must(err)
+	port, err := strconv.ParseUint(strings.TrimSpace(line), 10, 16)
+	must(err)
+	call := func() (int, string) {
+		t.Helper()
+		req, e := http.NewRequest("REPORT", fmt.Sprintf("http://127.0.0.1:%d/protonsync/contacts/", port), strings.NewReader(`<sync-collection xmlns="DAV:"><sync-token/><sync-level>1</sync-level><prop><getetag/></prop></sync-collection>`))
+		must(e)
+		req.Header.Set("Authorization", auth)
+		resp, e := http.DefaultClient.Do(req)
+		must(e)
+		resp.Body.Close()
+		return resp.StatusCode, resp.Header.Get("Retry-After")
+	}
+	wait := func(wantStatus int, wantRetry string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		var status int
+		var retry string
+		for time.Now().Before(deadline) {
+			status, retry = call()
+			if status == wantStatus && retry == wantRetry {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("inventory retry headers were %d %q, want %d %q", status, retry, wantStatus, wantRetry)
+	}
+	wait(503, "1")
+	mode.Store("limited")
+	wait(429, "53")
+}

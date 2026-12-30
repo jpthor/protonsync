@@ -144,14 +144,14 @@ test "configured refresh keeps only hashed href and tag with bounded deltas" {
     let index = empty_store(123)
     let current = initial_store(123)
     let parent = "/protonsync/contacts/"
-    commit_index(mut index, mut current, parent)
+    commit_index(mut index, mut current, parent, true)
     let i = find_index(index.items, "/protonsync/contacts/c1.vcf")
     assert i < index.items.len() && index.items[i].body == "" && index.items[i].title == "" && index.items[i].uid == ""
     let token = current.items[2].token.clone()
-    commit_index(mut index, mut current, parent)
+    commit_index(mut index, mut current, parent, true)
     assert current.items[2].token == token
     let empty = empty_store(123)
-    commit_index(mut index, mut empty, parent)
+    commit_index(mut index, mut empty, parent, true)
     let .Some(since) = sync_since(empty, empty.items[2], token) else { assert false; return }
     assert removed(empty, parent, since).len() == 1
 }

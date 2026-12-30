@@ -150,7 +150,7 @@ test "bulk scans advance a single revision and private metadata survives restart
     }
     assert apply_names(mut snap,index,parent)
     assert snap.items[4].href=="${parent}chosen-0.vcf"
-    commit_index(mut index,mut snap,parent)
+    commit_index(mut index,mut snap,parent,true)
     assert snap.items[2].revision==2 && snap.journal.len()==60
     let bytes=checkpoint(index,parent,"binding")
     assert !bytes.contains("Private") && !bytes.contains("Secret") && !bytes.contains("contact-0")
@@ -159,10 +159,31 @@ test "bulk scans advance a single revision and private metadata survives restart
     assert !load_ledger(mut next,value,parent,"different")
     assert load_ledger(mut next,value,parent,"binding")
     let deleted=empty_store(52)
-    commit_index(mut next,mut deleted,parent)
+    commit_index(mut next,mut deleted,parent,true)
     let .Some(since)=sync_since(deleted,deleted.items[2],snap.items[2].token) else {assert false;return}
     assert removed(deleted,parent,since).len()==60
     assert deleted.items[2].revision==3 && deleted.epoch==41
+}
+
+test "partial commits keep unscanned contacts and omit deletions" {
+    let parent="/protonsync/contacts/"
+    let index=empty_store(41)
+    let full=empty_store(41)
+    full.items.push(Item {href:"${parent}keep.vcf",parent:parent.clone(),title:"",kind:"card",etag:"\"keep\""})
+    full.items.push(Item {href:"${parent}gone.vcf",parent:parent.clone(),title:"",kind:"card",etag:"\"gone\""})
+    commit_index(mut index,mut full,parent,true)
+    let partial=empty_store(41)
+    partial.items.push(Item {href:"${parent}keep.vcf",parent:parent.clone(),title:"",kind:"card",etag:"\"keep\""})
+    commit_index(mut index,mut partial,parent,false)
+    assert find_index(index.items,"${parent}keep.vcf")<index.items.len()
+    assert find_index(index.items,"${parent}gone.vcf")<index.items.len()
+    let .Some(since)=sync_since(partial,partial.items[2],full.items[2].token) else {assert false;return}
+    assert removed(partial,parent,since).len()==0
+    let finished=empty_store(41)
+    finished.items.push(Item {href:"${parent}keep.vcf",parent:parent.clone(),title:"",kind:"card",etag:"\"keep\""})
+    commit_index(mut index,mut finished,parent,true)
+    let .Some(done)=sync_since(finished,finished.items[2],partial.items[2].token) else {assert false;return}
+    assert removed(finished,parent,done).len()==1
 }
 
 test "client hrefs cannot collide with another UID or a reserved canonical path" (seed:u64) {
