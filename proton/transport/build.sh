@@ -9,19 +9,26 @@ if [[ $(uname -s) == Darwin ]]; then
     export CGO_CFLAGS="${CGO_CFLAGS:--O2 -g} -mmacosx-version-min=15.0"
     export CGO_LDFLAGS="${CGO_LDFLAGS:--O2 -g} -mmacosx-version-min=15.0"
 fi
+ci_mock=false
 mock=false
 check=false
 for arg in "$@"; do
     case "$arg" in
         --mock) mock=true ;;
+        --ci-mock) ci_mock=true ;;
         --check) check=true ;;
         *) echo "Usage: $0 [--mock] [--check]" >&2; exit 2 ;;
     esac
 done
 mkdir -p ../build
 outdir=$(cd ../build && pwd)
-../vmdb/build.sh "$@"
-if ! "$mock" || "$check"; then ../vmhttp/build.sh "$@"; fi
+if "$ci_mock"; then
+    [[ ${GITHUB_ACTIONS:-} == true && $mock == true && $check == true ]] || exit 2
+    ../vmdb/build.sh
+else
+    ../vmdb/build.sh "$@"
+    if ! "$mock" || "$check"; then ../vmhttp/build.sh "$@"; fi
+fi
 if [[ $(uname -s) == Darwin ]]; then export CGO_LDFLAGS="$CGO_LDFLAGS -L$(brew --prefix openssl@3)/lib"; fi
 out="$outdir/protonsync-auth"
 stage=$(mktemp -d)
