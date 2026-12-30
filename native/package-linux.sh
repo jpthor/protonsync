@@ -14,7 +14,7 @@ part=all
 if (( $# )); then
     [[ ${GITHUB_ACTIONS:-} == true && $# == 2 && $1 == --ci ]] || exit 2
     part=$2
-    case $part in clients|owners|mock|worker|assemble) ;; *) exit 2 ;; esac
+    case $part in clients|owners|mock|generated|worker|assemble) ;; *) exit 2 ;; esac
 fi
 # Also check extracted source releases with no Git metadata. Generated headers
 # and dependency caches belong to the toolchains, outside the application.
@@ -138,6 +138,9 @@ case $part in
         wait_jobs
         tar cf dist/owners.tar proton/build/protonsync-{auth,aliases} -C "$VM_STATIC_LIBS" licenses
         exit 0 ;;
+    generated)
+        proton/transport/build.sh --mock --check --ci-generated
+        exit 0 ;;
     mock)
         # The owners job checks both libraries. The mock links only vmdb.
         proton/transport/build.sh --mock --check --ci-mock
@@ -159,7 +162,10 @@ esac
 # Run the integration suite with the binaries selected for this package.
 export PROTONSYNC_AUTH_MOCK_BIN="$PWD/proton/build/protonsync-auth-mock"
 export PROTONSYNC_BLOOD_BIN="$PWD/dist/protonsync-blood-linux-$arch"
-PROTONSYNC_DAV_BLOOD_BIN="$PWD/dav-blood/davpilot" GOWORK=off go -C proton/crypto test -tags vmfixture -mod=readonly -count=1 .
+# These tests read the built binaries and use private temporary fixtures.
+# Validate the release tree concurrently, then gate publication on both.
+start_job integration env PROTONSYNC_DAV_BLOOD_BIN="$PWD/dav-blood/davpilot" GOWORK=off \
+    go -C proton/crypto test -tags vmfixture -mod=readonly -count=1 .
 
 install -m755 "dist/protonsync-blood-linux-$arch" "$root/libexec/protonsync-blood"
 install -m755 proton/build/protonsync-{auth,aliases} "$root/libexec/"
@@ -210,5 +216,6 @@ tar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 -C "$stage" -cf -
 mkdir "$stage/extracted"
 tar -xzf "$stage/package" -C "$stage/extracted"
 native/check-package.sh "$stage/extracted/protonsync-native"
+wait_jobs
 mv -fT "$stage/package" "$archive"
 sha256sum "$archive" | tee "$archive.sha256"

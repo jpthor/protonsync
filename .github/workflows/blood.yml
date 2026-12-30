@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [worker, clients, owners, mock]
+        part: [worker, clients, owners, mock, generated]
         target:
           - arch: x86_64
             runner: ubuntu-24.04
@@ -85,6 +85,7 @@ jobs:
           export PROTONSYNC_BLOOD_BIN="$RUNNER_TEMP/protonsync-source/dist/protonsync-blood-linux-${{ matrix.target.arch }}"
           benchmarks/mcp-loopback.sh
       - uses: actions/upload-artifact@v4
+        if: matrix.part != 'generated'
         with:
           name: part-${{ matrix.target.arch }}-${{ matrix.part }}
           path: ${{ runner.temp }}/protonsync-source/dist/${{ matrix.part }}.tar

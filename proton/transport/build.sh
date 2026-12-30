@@ -9,20 +9,21 @@ if [[ $(uname -s) == Darwin ]]; then
     export CGO_CFLAGS="${CGO_CFLAGS:--O2 -g} -mmacosx-version-min=15.0"
     export CGO_LDFLAGS="${CGO_LDFLAGS:--O2 -g} -mmacosx-version-min=15.0"
 fi
-ci_mock=false
+ci_part=all
 mock=false
 check=false
 for arg in "$@"; do
     case "$arg" in
         --mock) mock=true ;;
-        --ci-mock) ci_mock=true ;;
+        --ci-mock) ci_part=mock ;;
+        --ci-generated) ci_part=generated ;;
         --check) check=true ;;
         *) echo "Usage: $0 [--mock] [--check]" >&2; exit 2 ;;
     esac
 done
 mkdir -p ../build
 outdir=$(cd ../build && pwd)
-if "$ci_mock"; then
+if [[ $ci_part != all ]]; then
     [[ ${GITHUB_ACTIONS:-} == true && $mock == true && $check == true ]] || exit 2
     ../vmdb/build.sh
 else
@@ -91,8 +92,14 @@ cd "$stage"
 blood pkg fetch
 blood check
 if "$check"; then
+    # Both CI jobs use this same mock package and linker inputs. Local
+    # builds continue to run every mode in one workspace.
+    if [[ $ci_part == generated ]]; then
+        blood test --seeds 2000 --tag generated
+        exit 0
+    fi
     blood test
-    blood test --seeds 2000 --tag generated
+    if [[ $ci_part == all ]]; then blood test --seeds 2000 --tag generated; fi
     blood test --fuzz 500 --tag generated
     blood test --asan --skip-tag generated
     blood test --release --skip-tag generated
