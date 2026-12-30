@@ -3,6 +3,8 @@ package gateway
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
@@ -1962,4 +1964,176 @@ func TestInventoryRetryHeaders(t *testing.T) {
 	wait(503, "1")
 	mode.Store("limited")
 	wait(429, "53")
+}
+
+func TestActivatedFamilyDAV(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
+	if bin == "" {
+		t.Skip("set PROTONSYNC_DAV_BLOOD_BIN")
+	}
+	if !filepath.IsAbs(bin) || os.Geteuid() == 0 {
+		t.Fatal("requires absolute binary and unprivileged account")
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	startActivated := func(dir string) (*exec.Cmd, string, *bytes.Buffer) {
+		t.Helper()
+		sock := filepath.Join(t.TempDir(), "dav.sock")
+		ln, err := net.Listen("unix", sock)
+		must(err)
+		file, err := ln.(*net.UnixListener).File()
+		must(err)
+		var stderr bytes.Buffer
+		cmd := exec.Command(bin)
+		cmd.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir, "PROTONSYNC_DAV_ACTIVATED=1"}
+		cmd.ExtraFiles = []*os.File{file}
+		cmd.Stderr = &stderr
+		must(cmd.Start())
+		file.Close()
+		t.Cleanup(func() {
+			ln.Close()
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+				_, _ = cmd.Process.Wait()
+			}
+		})
+		return cmd, sock, &stderr
+	}
+	unixClient := func(sock string) *http.Client {
+		return &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{
+			Proxy: nil,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", sock)
+			},
+		}}
+	}
+	propfind := func(client *http.Client, auth string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest("PROPFIND", "http://localhost/protonsync/", nil)
+		must(err)
+		req.Header.Set("Depth", "0")
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		res, err := client.Do(req)
+		must(err)
+		return res
+	}
+
+	missing := filepath.Join(t.TempDir(), "absent")
+	cmd, sock, stderr := startActivated(missing)
+	_ = cmd
+	client := unixClient(sock)
+	for i := 0; i < 16; i++ {
+		res := propfind(client, "Basic dGVzdDpwZW5kaW5n")
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != 401 || res.Header.Get("WWW-Authenticate") != `Basic realm="ProtonSync"` || len(body) != 0 {
+			t.Fatal("pending activation exposed data or skipped the challenge", res.StatusCode, string(body), stderr.String())
+		}
+	}
+	if !strings.Contains(stderr.String(), "dav-startup: pending-enrollment") || strings.Contains(stderr.String(), "absent") {
+		t.Fatal("missing pending diagnostic", stderr.String())
+	}
+
+	dir, err := os.MkdirTemp("/tmp", "dav-pending-")
+	must(err)
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	must(os.Chmod(dir, 0700))
+	cmd, sock, stderr = startActivated(dir)
+	client = unixClient(sock)
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("guest:"+rand.Text()+rand.Text()))
+	for i := 0; i < 16; i++ {
+		res := propfind(client, auth)
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != 401 || strings.Contains(string(body), "protonsync") {
+			t.Fatal("pending directory served collection data", res.StatusCode, string(body))
+		}
+	}
+	config := map[string]any{
+		"uid": os.Geteuid(), "socket": filepath.Join(dir, "owner.sock"), "address": "mock@example.invalid",
+		"token": digest("fixture"), "account_identity": digest("owner"), "calendar_identity": digest("base"),
+		"start": "20261224T000000Z", "end": "20261225T000000Z",
+		"devices": []map[string]any{{"authorization_sha256": digest(auth), "scope": "contacts"}},
+	}
+	raw, err := json.Marshal(config)
+	must(err)
+	must(os.WriteFile(filepath.Join(dir, "config.json"), raw, 0600))
+	deadline := time.Now().Add(5 * time.Second)
+	promoted := false
+	for time.Now().Before(deadline) {
+		res := propfind(client, auth)
+		io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+		if res.StatusCode == 207 || res.StatusCode == 503 {
+			promoted = true
+			break
+		}
+		if res.StatusCode != 401 {
+			t.Fatal("unexpected status while waiting for enrollment", res.StatusCode)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !promoted {
+		t.Fatal("authenticated DAV did not start after enrollment", stderr.String())
+	}
+	res := propfind(client, "")
+	io.Copy(io.Discard, res.Body)
+	res.Body.Close()
+	if res.StatusCode != 401 {
+		t.Fatal("enrolled gateway skipped authentication", res.StatusCode)
+	}
+
+	unsafeDir, err := os.MkdirTemp("/tmp", "dav-unsafe-")
+	must(err)
+	t.Cleanup(func() { os.RemoveAll(unsafeDir) })
+	must(os.Chmod(unsafeDir, 0700))
+	must(os.WriteFile(filepath.Join(unsafeDir, "config.json"), []byte("{"), 0600))
+	bad := exec.Command(bin)
+	bad.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + unsafeDir, "PROTONSYNC_DAV_ACTIVATED=1"}
+	ln, err := net.Listen("unix", filepath.Join(unsafeDir, "dav.sock"))
+	must(err)
+	file, err := ln.(*net.UnixListener).File()
+	must(err)
+	bad.ExtraFiles = []*os.File{file}
+	out, err := bad.CombinedOutput()
+	file.Close()
+	ln.Close()
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 3 || !strings.Contains(string(out), "dav-startup: invalid-config") || strings.Contains(string(out), "{") {
+		t.Fatal("malformed configuration did not fail closed", err, string(out))
+	}
+
+	linkDir, err := os.MkdirTemp("/tmp", "dav-link-")
+	must(err)
+	t.Cleanup(func() { os.RemoveAll(linkDir) })
+	must(os.Chmod(linkDir, 0700))
+	must(os.WriteFile(filepath.Join(linkDir, "real.json"), raw, 0600))
+	must(os.Symlink("real.json", filepath.Join(linkDir, "config.json")))
+	linked := exec.Command(bin)
+	linked.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + linkDir, "PROTONSYNC_DAV_ACTIVATED=1"}
+	ln, err = net.Listen("unix", filepath.Join(linkDir, "dav.sock"))
+	must(err)
+	file, err = ln.(*net.UnixListener).File()
+	must(err)
+	linked.ExtraFiles = []*os.File{file}
+	out, err = linked.CombinedOutput()
+	file.Close()
+	ln.Close()
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 3 || !strings.Contains(string(out), "dav-startup: unsafe-config") || strings.Contains(string(out), digest("fixture")) {
+		t.Fatal("symlinked configuration did not fail closed", err, string(out))
+	}
+
+	plain := exec.Command(bin, "serve")
+	plain.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir + "-missing"}
+	out, err = plain.CombinedOutput()
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 3 {
+		t.Fatal("non-activated missing configuration started", err, string(out))
+	}
 }
