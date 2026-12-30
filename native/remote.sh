@@ -16,18 +16,23 @@ load_config() {
     config=$(jq -Rec -s '
         def valid_host: length <= 253 and contains(".") and
             (split(".")|all(.[]; length<=63 and test("\\A[a-z0-9]([a-z0-9-]*[a-z0-9])?\\z")));
+        def valid_path: test("\\A/[A-Za-z0-9._/-]{1,511}\\z") and (contains("..")|not) and (contains("//")|not);
         def number_in($min;$max):
             if test("\\A[1-9][0-9]{0,6}\\z") and (tonumber >= $min and tonumber <= $max)
             then tonumber else error("invalid numeric setting") end;
         reduce (split("\n")[] | sub("\\r$";"") | select(test("^ *(#.*)?$")|not)) as $line
         ({};
-            ($line | [capture("^([ ]*)(?<key>[a-z_]+): +(?<value>[a-zA-Z0-9_.+@-]+|\\\"[a-zA-Z0-9_.+@-]+\\\")( +#.*)? *$")][0]) as $f |
+            ($line | [capture("^([ ]*)(?<key>[a-z_]+): +(?<value>[a-zA-Z0-9_.+@/-]+|\\\"[a-zA-Z0-9_.+@/-]+\\\")( +#.*)? *$")][0]) as $f |
             if $f==null or ($line|startswith(" ")) then error("expected a flat YAML scalar")
             elif has($f.key) then error("duplicate setting")
             else .[$f.key]=($f.value|gsub("\\\"";"")) end) |
-        if keys != (["auth_host","mcp_host","dav_host","sender","issuer_public_key","receiver_port",
-                     "connections_per_user","cpu_percent","memory_high_mib","memory_max_mib","sync_seconds"]|sort)
+        if ((keys - ["profile_sign_cert","profile_sign_key"]) != (["auth_host","mcp_host","dav_host","sender","issuer_public_key","receiver_port",
+                     "connections_per_user","cpu_percent","memory_high_mib","memory_max_mib","sync_seconds"]|sort))
         then error("unknown or missing setting") else . end |
+        if (has("profile_sign_cert") or has("profile_sign_key")) and
+           ((has("profile_sign_cert") and has("profile_sign_key") and
+             (.profile_sign_cert|valid_path) and (.profile_sign_key|valid_path))|not)
+        then error("invalid profile signing paths") else . end |
         if ([.auth_host,.mcp_host,.dav_host]|unique|length)!=3 or
            ([.auth_host,.mcp_host,.dav_host]|all(.[]; valid_host)|not) or
            (.sender|length>254 or (test("\\A[a-zA-Z0-9._+-]+@[a-z0-9.-]+\\z")|not) or (split("@")[1]|valid_host|not)) or
@@ -43,6 +48,49 @@ load_config() {
     ' < "$path") || die "Rejected remote YAML"
 }
 setting() { jq -er --arg name "$1" '.[$name]' <<< "$config"; }
+optional_setting() { jq -r --arg name "$1" '.[$name] // empty' <<< "$config"; }
+sign_group=protonsync-sign
+runtime_sign_cert=/run/protonsync-remote/profile-sign.crt
+runtime_sign_key=/run/protonsync-remote/profile-sign.key
+profile_sign_sources() {
+    local cert key
+    cert=${PROTONSYNC_PROFILE_SIGN_CERT:-$(optional_setting profile_sign_cert)}
+    key=${PROTONSYNC_PROFILE_SIGN_KEY:-$(optional_setting profile_sign_key)}
+    if [[ -z $cert && -z $key ]]; then return 1; fi
+    [[ -n $cert && -n $key ]] || die "Configure both profile signing certificate and key"
+    printf '%s\n%s\n' "$cert" "$key"
+}
+sync_profile_sign() {
+    local cert key sources
+    rm -f "$runtime_sign_cert" "$runtime_sign_key" "$runtime_sign_cert.extra"
+    if ! sources=$(profile_sign_sources); then return 0; fi
+    cert=${sources%%$'\n'*}
+    key=${sources#*$'\n'}
+    command -v openssl >/dev/null || die "Install openssl to sign iPhone profiles"
+    [[ $cert == /* && $key == /* && $cert != *..* && $key != *..* ]] || die "Invalid profile signing paths"
+    [[ -f $cert && ! -L $cert && -f $key && ! -L $key ]] || die "Profile signing files must be regular files"
+    getent group "$sign_group" >/dev/null || groupadd --system "$sign_group"
+    install -m644 -o root -g root "$cert" "$runtime_sign_cert.tmp"
+    install -m640 -o root -g "$sign_group" "$key" "$runtime_sign_key.tmp"
+    mv -fT "$runtime_sign_cert.tmp" "$runtime_sign_cert"
+    mv -fT "$runtime_sign_key.tmp" "$runtime_sign_key"
+    awk 'BEGIN{n=0} /BEGIN CERTIFICATE/{n++} n>1{print}' "$runtime_sign_cert" > "$runtime_sign_cert.extra.tmp"
+    if [[ -s $runtime_sign_cert.extra.tmp ]]; then
+        chmod 644 "$runtime_sign_cert.extra.tmp"
+        mv -fT "$runtime_sign_cert.extra.tmp" "$runtime_sign_cert.extra"
+    else
+        rm -f "$runtime_sign_cert.extra.tmp"
+    fi
+}
+allow_profile_sign() {
+    local owner=$1
+    getent group "$sign_group" >/dev/null || return 0
+    id -nG "$owner" | grep -qw "$sign_group" || usermod -aG "$sign_group" "$owner"
+}
+append_profile_sign_env() {
+    [[ -f $runtime_sign_cert && -f $runtime_sign_key ]] || return 0
+    printf 'PROTONSYNC_PROFILE_SIGN_CERT=%s\nPROTONSYNC_PROFILE_SIGN_KEY=%s\n' "$runtime_sign_cert" "$runtime_sign_key"
+}
 require_key() {
     [[ $(setting issuer_public_key) != pending ]] || die "Pin the issuer public key first"
 }
@@ -168,6 +216,8 @@ RemoveOnStop=yes
 [Install]
 WantedBy=sockets.target
 UNIT
+        local join_err=null
+        [[ $role == join ]] && join_err=journal
         cat > "$units/$name.service" <<UNIT
 [Unit]
 Requires=psr-config.service
@@ -181,7 +231,7 @@ Slice=protonsyncremote.slice
 Environment=HOME=$home XDG_RUNTIME_DIR=/run/user/$uid PROTONSYNC_AUTH_DIR=$home/.local/share/protonsync-auth
 EnvironmentFile=/run/protonsync-remote/worker.env
 StandardOutput=null
-StandardError=null
+StandardError=$join_err
 NoNewPrivileges=yes
 UMask=0077
 LimitCORE=0
@@ -283,6 +333,7 @@ provision() {
     # enable-linger can return before the user manager has bound its sockets.
     systemctl start "user@$uid.service"
     member_key "$owner" "$uid"
+    allow_profile_sign "$owner"
     install -d -m711 "$dir"
     printf '%s|%s\n' "$pin" "$expires" > "$dir/permit"
     chmod 440 "$dir/permit"
@@ -416,6 +467,10 @@ setup() {
     for dependency in base64 awk jq gpg gpg-connect-agent loginctl runuser caddy systemctl useradd timeout; do
         command -v "$dependency" >/dev/null || die "Missing dependency: $dependency"
     done
+    if profile_sign_sources >/dev/null; then
+        command -v openssl >/dev/null || die "Missing dependency: openssl"
+        command -v groupadd >/dev/null || die "Missing dependency: groupadd"
+    fi
     cd "$(dirname "$0")"
     sha256sum --check --quiet SHA256SUMS
     if [[ -e $bin || -e $base || -e $etc || -e /usr/local/bin/protonsync-agent || -L /usr/local/bin/protonsync-agent ]]; then
@@ -482,7 +537,9 @@ Reload the connector and check capabilities. Never read or print the connection 
 If checks fail, preserve existing access and report the failed step.
 GUIDE
     mv -f "$bin/portal/connect.txt.tmp" "$bin/portal/connect.txt"
+    sync_profile_sign
     render worker > /run/protonsync-remote/worker.env
+    append_profile_sign_env >> /run/protonsync-remote/worker.env
     render receiver | runuser -u psr-family -- /bin/bash -ec '
         umask 077
         cd "$1"
@@ -575,6 +632,7 @@ apply() {
         label=${record##*/}
         [[ $label =~ ^family-[0-9a-f]{16}$ ]] || die "Invalid label"
         [[ -f $etc/users/pso-$label.fp ]] || continue
+        allow_profile_sign "pso-$label"
         member_units "$label" "$(id -u "pso-$label")"
         worker "$label" "$(id -u "pso-$label")"
     done

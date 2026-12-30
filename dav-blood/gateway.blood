@@ -89,27 +89,84 @@ fn snapshot_cards(raw: str, identity: str, mut snapshot: Store) -> bool {
     load_cards(doc,identity,mut snapshot)
 }
 
+priv const CONTACT_LIMIT: u64 = 16384
+priv const CONTACT_BYTES: u64 = 67108864
+priv const CHECKPOINT_BYTES: u64 = 16777216
+
+priv fn snapshot_bytes(snapshot:Store,parent:str) -> u64 {
+    let size=0u64
+    for item in snapshot.items {
+        if item.parent==parent {size+=item.body.len()}
+    }
+    size
+}
+
+priv fn snapshot_cards_count(snapshot:Store,parent:str) -> u64 {
+    let n=0u64
+    for item in snapshot.items {
+        if item.parent==parent {n+=1}
+    }
+    n
+}
+
 priv fn load_cards(doc:std.json.Doc,identity:str,mut snapshot:Store) -> bool {
     if doc.is_empty() || field(doc.root(),"account_identity") != identity { return false }
     let .Some(rows) = doc.root().get("cards") else { return false }
-    if !rows.is_array() || rows.len() > 4096 { return false }
-    let size = 0u64
+    if !rows.is_array() || rows.len() > CONTACT_LIMIT { return false }
+    let size = snapshot_bytes(snapshot,"/protonsync/contacts/")
     let it = rows.elems()
     while it.next(rows) is .Some(row) {
         let body = row.as_str() ?? return false
+        if body=="" {continue}
         size += body.len()
-        if size > 4194304 { return false }
+        if size > CONTACT_BYTES { return false }
         let meta=configured_resource(body,true,true) ?? return false
         let item=record_item(body,true,meta)
         if !collect_item(mut snapshot,item) {return false}
     }
-    true
+    snapshot_cards_count(snapshot,"/protonsync/contacts/")<=CONTACT_LIMIT
+}
+
+fn load_card_fault(doc:std.json.Doc) -> str {
+    if doc.is_empty() {return "parse_error"}
+    let .Some(rows)=doc.root().get("cards") else {return "parse_error"}
+    if !rows.is_array() {return "parse_error"}
+    if rows.len()>CONTACT_LIMIT {return "count_limit"}
+    let size=0u64
+    let it=rows.elems()
+    while it.next(rows) is .Some(row) {
+        let body=row.as_str() ?? return "parse_error"
+        size+=body.len()
+        if size>CONTACT_BYTES {return "size_limit"}
+        if configured_resource(body,true,true).is_none() {return "parse_error"}
+    }
+    "inventory"
+}
+
+priv fn read_uids(doc:std.json.Doc) -> Option<Vec<str>> {
+    let .Some(rows)=doc.root().get("uids") else {return .None}
+    if !rows.is_array() || rows.len()>CONTACT_LIMIT {return .None}
+    let uids:Vec<str>=[]
+    let it=rows.elems()
+    while it.next(rows) is .Some(row) {
+        let uid=row.as_str() ?? return .None
+        if uid=="" || uid.len()>512 {return .None}
+        uids.push(move uid)
+    }
+    .Some(move uids)
+}
+
+fn reconcile_members(mut snapshot:Store,parent:str,uids:Vec<str>) {
+    let keep=Set.new<str>()
+    for uid in uids {let _=keep.insert(uid.clone())}
+    snapshot.items.retain(|item| item.parent!=parent || keep.contains(item.uid))
+    snapshot.conflicts.retain(|item| item.parent!=parent || keep.contains(item.uid))
 }
 
 priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store, mut failure:str,mut validation:ReportValidation,mut health:CollectionHealth) -> bool needs { std.os.Libc } {
     if card {
         let conditional=if validation.sent!="" {",\"report_lease\":\"${validation.sent}\""} else {""}
-        let args = "{\"address\":${std.json.encode(cfg.address)},\"account_identity\":\"${cfg.account_identity}\"$conditional}"
+        let args = "{\"address\":${std.json.encode(cfg.address)},\"account_identity\":\"${cfg.account_identity}\",\"offset\":${validation.cursor}$conditional}"
         let raw = call(conn,"contact_snapshot",args)
         // Legacy fixture owners return null for an unknown operation.
         // Transport errors and failed snapshots must never trigger a retry.
@@ -120,7 +177,7 @@ priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store
                 return false
             }
             let doc=std.json.Doc.parse(raw) ?? {
-                health.error="inventory"
+                health.error="parse_error"
                 return false
             }
             if !doc.is_empty() && doc.root().get("unchanged").is_some() {
@@ -134,9 +191,15 @@ priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store
                 if doc.root().get("complete") is .Some(flag) {
                     validation.complete=flag.as_bool() ?? true
                 }
-                if !validation.complete {
-                    if doc.root().get("page") is .Some(value) {validation.page=value.as_u64() ?? 0}
-                    if doc.root().get("pages") is .Some(value) {validation.pages=value.as_u64() ?? 0}
+                if doc.root().get("next") is .Some(value) {validation.cursor=value.as_u64() ?? validation.cursor}
+                if doc.root().get("page") is .Some(value) {validation.page=value.as_u64() ?? 0}
+                if doc.root().get("pages") is .Some(value) {validation.pages=value.as_u64() ?? 0}
+                if validation.complete {
+                    if read_uids(doc) is .Some(uids) {
+                        validation.uids=uids
+                        validation.prune=true
+                    }
+                } else {
                     health.step=validation.page
                     health.pages=validation.pages
                     health.error=""
@@ -146,7 +209,7 @@ priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store
             let reply=contact_failure(raw,false)
             if reply!="" {failure=move reply}
             let fault=contact_scan_fault(raw)
-            health.error=fault.0.clone()
+            health.error=if fault.0!="inventory" {fault.0.clone()} else {load_card_fault(doc)}
             if fault.1>0 {health.step=fault.1}
             if doc.root().get("pages") is .Some(value) {health.pages=value.as_u64() ?? health.pages}
             return false
@@ -238,6 +301,12 @@ fn cache_from_snapshot(snapshot:Store,parent:str,name:str,complete:bool) -> Coll
         if item.href==parent || item.parent==parent {items.push(item.clone())}
     }
     CollectionCache {name:name.clone(),complete,epoch:snapshot.epoch,items:move items,journal:snapshot.journal.clone()}
+}
+
+fn cache_from_snapshot_cursor(snapshot:Store,parent:str,name:str,complete:bool,cursor:u64) -> CollectionCache {
+    let cache=cache_from_snapshot(snapshot,parent,name,complete)
+    cache.cursor=cursor
+    cache
 }
 
 fn commit_index(mut index: Store, mut snapshot: Store, parent: str, allow_delete: bool) {
@@ -425,6 +494,7 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     let query=report_key(req,raw,body)
     let validation=ReportValidation {}
     if report_matches(work.prior,query,started) {validation.sent=work.prior.lease.clone()}
+    if work.prior_cache is .Some(prior) && !prior.complete {validation.cursor=prior.cursor}
     work.health.error=""
     if !inventory(conn,cfg,card,mut snapshot,mut unavailable,mut validation,mut work.health) {
         if work.health.error=="timeout" {
@@ -442,7 +512,7 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     if validation.hit {
         // The owner could have blocked while the checkpoint was changed
         // or the lease elapsed. No cached response can cover either event.
-        let ledger=private_file(work.dir,"sync-$key.json",4194304) ?? return unavailable
+        let ledger=private_file(work.dir,"sync-$key.json",CHECKPOINT_BYTES) ?? return unavailable
         if ledger=="" || digest(ledger)!=work.prior.checkpoint ||
            !report_matches(work.prior,query,std.perf.now_ns()) {return unavailable}
         work.next=work.prior.clone()
@@ -454,11 +524,11 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     if saved && persisted=="" {return unavailable}
     if !apply_names(mut snapshot,history,parent) { return unavailable }
     prefer_committed(mut snapshot,history,parent)
-    if !validation.complete {
-        if writing {return response("503 Service Unavailable","Retry-After: 1\r\n","",false)}
+    if !validation.complete || validation.prune {
+        if writing && !validation.complete {return response("503 Service Unavailable","Retry-After: 1\r\n","",false)}
         if work.prior_cache is .Some(prior) {
             merge_partial(mut snapshot,prior,parent)
-        } else if saved {
+        } else if saved && !validation.complete {
             let present=Set.new<str>()
             for item in snapshot.items {if item.parent==parent {let _=present.insert(item.href.clone())}}
             for old in history.items {
@@ -467,6 +537,7 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
                 }
             }
         }
+        if validation.prune {reconcile_members(mut snapshot,parent,validation.uids.clone())}
     }
     scanned(mut work.health,snapshot,parent,std.time.wall_ns()/1000000000)
     if !validation.complete {
@@ -505,8 +576,8 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     }
     let reply=dispatch(mut snapshot,req,body)
     work.snapshot=snapshot.clone()
-    work.published=.Some(cache_from_snapshot(snapshot,parent,work.health.name,validation.complete))
-    if query!="" && validation.complete && validation.issued!="" && reply.len()<=4194304 && reply.starts_with("HTTP/1.1 207 ") &&
+    work.published=.Some(cache_from_snapshot_cursor(snapshot,parent,work.health.name,validation.complete,validation.cursor))
+    if query!="" && validation.complete && validation.issued!="" && reply.len()<=CHECKPOINT_BYTES && reply.starts_with("HTTP/1.1 207 ") &&
        properties(body).operation=="A:addressbook-query" {
         work.next=ReportCache {query:move query,lease:move validation.issued,reply:reply.clone(),
             checkpoint:digest(persisted),until:started+5000000000}

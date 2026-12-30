@@ -38,6 +38,7 @@ export function createHumanVerify(env) {
     let tickTimer = null;
     let active = false;
     let listening = false;
+    let left = false;
 
     const remaining = () => {
         if (lastAt == null) return 0;
@@ -58,7 +59,7 @@ export function createHumanVerify(env) {
         wait.textContent = text || '';
     };
     const paintFallback = () => {
-        const show = opened && pendingCount > 0;
+        const show = opened;
         button.hidden = !show;
         if (!show) {
             button.disabled = true;
@@ -88,16 +89,6 @@ export function createHumanVerify(env) {
             scheduleTick();
         }, 250);
     };
-    const schedulePoll = () => {
-        clearTimer('poll');
-        if (!active || !opened || autoAttempts >= MAX_AUTO_ATTEMPTS) return;
-        if (doc.visibilityState === 'hidden') return;
-        const waitMs = lastAt == null ? MIN_INTERVAL_MS : remaining();
-        pollTimer = delay(() => {
-            pollTimer = null;
-            return request('auto');
-        }, Math.max(waitMs, 0));
-    };
     const scheduleReturn = () => {
         clearTimer('cool');
         const waitMs = remaining();
@@ -116,10 +107,9 @@ export function createHumanVerify(env) {
         if (remaining() > 0) {
             paintFallback();
             scheduleTick();
-            if (kind !== 'manual') schedulePoll();
             return;
         }
-        if (kind === 'auto' && autoAttempts >= MAX_AUTO_ATTEMPTS) return;
+        if ((kind === 'auto' || kind === 'return') && autoAttempts >= MAX_AUTO_ATTEMPTS) return;
         inFlight = (async () => {
             lastAt = now();
             setWait(CHECKING_TEXT);
@@ -133,7 +123,6 @@ export function createHumanVerify(env) {
                     setWait(PENDING_TEXT);
                     paintFallback();
                     scheduleTick();
-                    schedulePoll();
                     return result;
                 }
                 stop();
@@ -144,7 +133,6 @@ export function createHumanVerify(env) {
                     setWait(PENDING_TEXT);
                     paintFallback();
                     scheduleTick();
-                    schedulePoll();
                 }
                 return 'pending';
             } finally {
@@ -161,20 +149,28 @@ export function createHumanVerify(env) {
         if (!active) return;
         opened = true;
         persistOpened(true);
-        button.hidden = true;
         setWait(WAITING_TEXT);
-        schedulePoll();
+        paintFallback();
+        scheduleTick();
     };
     const onVisible = () => {
         if (!active || !opened) return;
         if (doc.visibilityState && doc.visibilityState !== 'visible') {
+            left = true;
             clearTimer('poll');
             return;
         }
+        if (!left) return;
+        left = false;
         scheduleReturn();
     };
-    const onFocus = () => {
+    const onBlur = () => {
         if (!active || !opened) return;
+        left = true;
+    };
+    const onFocus = () => {
+        if (!active || !opened || !left) return;
+        left = false;
         scheduleReturn();
     };
     const onManual = event => {
@@ -187,6 +183,7 @@ export function createHumanVerify(env) {
         link.addEventListener('click', onLink);
         button.addEventListener('click', onManual);
         doc.addEventListener('visibilitychange', onVisible);
+        win.addEventListener('blur', onBlur);
         win.addEventListener('focus', onFocus);
     };
     const unlisten = () => {
@@ -195,6 +192,7 @@ export function createHumanVerify(env) {
         link.removeEventListener('click', onLink);
         button.removeEventListener('click', onManual);
         doc.removeEventListener('visibilitychange', onVisible);
+        win.removeEventListener('blur', onBlur);
         win.removeEventListener('focus', onFocus);
     };
     function enter(restoreOpened) {
@@ -207,10 +205,7 @@ export function createHumanVerify(env) {
             setWait(pendingCount ? PENDING_TEXT : WAITING_TEXT);
             paintFallback();
             scheduleTick();
-            if (doc.visibilityState !== 'hidden') {
-                if (first && restoreOpened) scheduleReturn();
-                else schedulePoll();
-            }
+            if (first && restoreOpened && doc.visibilityState !== 'hidden') scheduleReturn();
         } else {
             button.hidden = true;
             button.disabled = true;
@@ -220,6 +215,7 @@ export function createHumanVerify(env) {
     function stop() {
         active = false;
         opened = false;
+        left = false;
         pendingCount = 0;
         autoAttempts = 0;
         lastAt = null;

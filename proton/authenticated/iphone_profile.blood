@@ -20,6 +20,58 @@ priv fn iphone_account(site:JoinSite,id:str,service:str,title:str) -> Option<str
     .Some(move xml)
 }
 
+priv fn profile_sign_path(value:str) -> bool {
+    if !value.starts_with("/") || value.len()<2 || value.len()>512 || value.contains("\x00") ||
+       value.contains("..") || value.contains("//") {return false}
+    for b in std.bytes.of_str(value) {
+        if b=='/' || b=='.' || b=='_' || b=='-' || std.text.is_ascii_alnum(b) {continue}
+        return false
+    }
+    true
+}
+
+// Signing material is optional. Join processes read only the copied runtime
+// bundle named by the environment, never Caddy's private certificate store.
+fn iphone_signing_ready() -> bool needs {std.sys.Env,std.os.Libc} {
+    let cert=std.sys.Env.var("PROTONSYNC_PROFILE_SIGN_CERT") ?? ""
+    let key=std.sys.Env.var("PROTONSYNC_PROFILE_SIGN_KEY") ?? ""
+    if !profile_sign_path(cert) || !profile_sign_path(key) {return false}
+    if !(std.os.exists("/usr/bin/openssl") ?? false) {return false}
+    (std.os.exists(cert) ?? false) && (std.os.exists(key) ?? false)
+}
+
+priv fn iphone_sign(xml:str) -> std.bytes.Bytes needs {std.sys.Env,std.sys.Process,std.os.Libc} {
+    let empty=std.bytes.Bytes.new()
+    if xml=="" || !iphone_signing_ready() {return empty}
+    let cert=std.sys.Env.var("PROTONSYNC_PROFILE_SIGN_CERT") ?? return empty
+    let key=std.sys.Env.var("PROTONSYNC_PROFILE_SIGN_KEY") ?? return empty
+    let extra="$cert.extra"
+    let args:Vec<str>=["cms","-sign","-binary","-nodetach","-outform","DER","-signer",cert.clone(),"-inkey",key]
+    if profile_sign_path(extra) && (std.os.exists(extra) ?? false) {
+        args.push("-certfile")
+        args.push(extra)
+    }
+    let cmd=std.sys.Command {program:"/usr/bin/openssl",args:move args,cwd:"",stdout:.Capture,stderr:.Null,timeout_ns:15000000000}
+    let opts=std.sys.SpawnOptions.piped()
+    opts.stderr=.Null
+    let child=std.sys.spawn_io(cmd,opts) ?? return empty
+    let out=std.bytes.Bytes.new()
+    if !process_session(mut child,std.bytes.of_str(xml).view_of(),mut out) {
+        child.abort()
+        return std.bytes.Bytes.new()
+    }
+    if (child.close_exit() ?? .Unknown) is .Code(0) && out.len()>32 && out.view_of()[0]==0x30 {return out}
+    std.bytes.Bytes.new()
+}
+
+// Return CMS DER when signing is configured and succeeds; otherwise the
+// original XML bytes. Callers must send the result as raw HTTP/mail bytes.
+fn iphone_payload_bytes(xml:str) -> std.bytes.Bytes needs {std.sys.Env,std.sys.Process,std.os.Libc} {
+    let signed=iphone_sign(xml)
+    if signed.len()>0 {return signed}
+    std.bytes.Bytes.from_vec(std.bytes.of_str(xml))
+}
+
 // The approving browser can download only its own password-free settings.
 // Socket activation starts a fresh process after the enrollment commits.
 fn iphone_profile(site:JoinSite,token:str) -> str needs {std.sys.Random,std.sys.Clock,std.os.Libc,PrivateOwner} {
@@ -33,6 +85,11 @@ fn iphone_profile(site:JoinSite,token:str) -> str needs {std.sys.Random,std.sys.
     if grant[2]=="true" || grant[2]=="false" {return iphone_xml(site,grant[2]=="true")}
     if !grant[2].starts_with("<?xml ") {return ""}
     grant[2].clone()
+}
+
+fn iphone_profile_bytes(site:JoinSite,token:str) -> std.bytes.Bytes
+    needs {std.sys.Random,std.sys.Clock,std.os.Libc,PrivateOwner,std.sys.Env,std.sys.Process} {
+    iphone_payload_bytes(iphone_profile(site,token))
 }
 
 fn iphone_xml(site:JoinSite,calendars:bool) -> str needs {std.sys.Random} {

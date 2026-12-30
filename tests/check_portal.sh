@@ -5,8 +5,9 @@ cd "$(dirname "$0")/.."
 html=native/portal/index.html
 css=native/portal/join.css
 js=native/portal/join.js
+flow=native/portal/join-flow.js
 watch=native/portal/human-verify.js
-[[ -s $html && -s $css && -s $js && -s $watch ]]
+[[ -s $html && -s $css && -s $js && -s $flow && -s $watch ]]
 grep -Fq 'Join ProtonSync' "$html"
 grep -Fq 'id="address"' "$html"
 grep -Fq 'Check verification again' "$html"
@@ -31,15 +32,35 @@ if grep -Eq 'style=' "$css"; then
     echo 'Portal CSS must stay in the stylesheet.' >&2
     exit 1
 fi
-grep -Fq 'protonsync-join' "$js"
+grep -Fq 'protonsync-join' "$flow"
 grep -Fq 'sessionStorage' "$js"
 grep -Fq "send('resume')" "$js"
+grep -Fq 'requestBody(action, ticket, nonce, fields)' "$js"
+grep -Fq 'loadJoinState(location.hash, sessionStorage)' "$js"
+grep -Fq 'noticeForBegin' "$js"
+grep -Fq 'noticeForRetry' "$js"
+grep -Fq 'Incorrect Proton password' "$flow"
+grep -Fq 'id="signError"' "$html"
+grep -Fq 'role="alert"' "$html"
+grep -Fq 'showSignError' "$js"
+grep -Fq "r.signed===true?'verified':'unsigned'" "$js"
+grep -Fq 'Proton rate-limited sign-in attempts (HTTP 429)' "$flow"
+grep -Fq 'nonce = undefined' "$js"
+if grep -Fq 'nonce = null' "$js" || grep -Fq 'ticket = nonce = null' "$js"; then
+    echo 'Enrollment recovery must reset nonce to undefined, never null.' >&2
+    exit 1
+fi
+if grep -Fq 'JSON.stringify({action, ticket, nonce' "$js"; then
+    echo 'Begin requests must omit nonce from the JSON body.' >&2
+    exit 1
+fi
 grep -Fq 'verifyOpened' "$js"
 grep -Fq 'createHumanVerify' "$js"
 grep -Fq 'Verification is not finished yet' "$js"
-grep -Fq 'family-[a-f0-9]{16}' "$js"
+grep -Fq 'family-[a-f0-9]{16}' "$flow"
 grep -Fq 'visibilitychange' "$watch"
 grep -Fq "addEventListener('focus'" "$watch"
+grep -Fq "addEventListener('blur'" "$watch"
 grep -Fq 'MIN_INTERVAL_MS' "$watch"
 if grep -Eq '\.style\.|style=' "$js" "$watch"; then
     echo 'Portal script must not assign inline styles.' >&2
@@ -50,4 +71,5 @@ if grep -Fq "addEventListener('pagehide',close)" "$js"; then
     exit 1
 fi
 node tests/check_human_verify.mjs
+node native/portal/join.test.mjs
 echo 'Portal enrollment markup, prefill, recovery and CSP checks passed.'

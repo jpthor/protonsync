@@ -300,7 +300,7 @@ priv fn take_invite(mut pending:Vec<InviteApproval>,token:str,now:u64) -> Option
     result
 }
 
-priv fn invitation_message(mut a:Account,p:InvitePlan,cancel:bool) -> bool needs {std.sys.Clock,Vault,ProtonCurl,std.sys.Random} {
+priv fn invitation_message(mut a:Account,p:InvitePlan,cancel:bool) -> bool needs {std.sys.Clock,std.sys.Env,std.sys.Process,std.os.Libc,Vault,ProtonCurl,std.sys.Random} {
     let audience=if cancel {p.removed.clone()} else {p.attending.clone()}
     let method=if cancel {"CANCEL"} else {"REQUEST"}
     let subject=if cancel {"Calendar cancellation"} else {"Invitation: ${p.title}"}
@@ -312,7 +312,7 @@ priv fn invitation_message(mut a:Account,p:InvitePlan,cancel:bool) -> bool needs
     !reply.is_empty() && provider_bool(reply.root(),"sent")
 }
 
-fn calendar_invitation(mut a:Account,args:std.json.DocNode) -> str needs {std.os.Libc,std.sys.Clock,Vault,ProtonCurl,std.sys.Random} {
+fn calendar_invitation(mut a:Account,args:std.json.DocNode) -> str needs {std.os.Libc,std.sys.Clock,std.sys.Env,std.sys.Process,Vault,ProtonCurl,std.sys.Random} {
     if !owner_fields(args,["action","fields"]) {return "null"}
     let fields=args.get("fields") ?? return "null"
     if !fields.is_object() {return "null"}

@@ -30,7 +30,7 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
                          const uint8_t *hv, size_t hv_len, uint8_t *out, size_t capacity, uint64_t *meta, size_t slots, uint64_t *state,size_t count) {
     (void)state; (void)count;
     finish_mock(NULL,0);
-    if (slots != 2 || (hv_len && !EQ(hv,hv_len,"synthetic-verification"))) return 0;
+    if (slots != 2 || (hv_len && !EQ(hv,hv_len,"synthetic-verification") && !EQ(hv,hv_len,"synthetic-verification-2"))) return 0;
     const char *file = NULL;
     const char *dir = getenv("PROTONSYNC_MOCK_DIR");
     if (!dir || !*dir || !capacity) return 0;
@@ -114,7 +114,7 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
             if(len>=sizeof url) return 0;
             memcpy(url,route,len);
             url[len]=0;
-            if(sscanf(url,"/contacts/v4/contacts/export?Page=%u&PageSize=50",&page)!=1 || page>100) return 0;
+            if(sscanf(url,"/contacts/v4/contacts/export?Page=%u&PageSize=50",&page)!=1 || page>400) return 0;
             snprintf(batch,sizeof batch,"bulk%u",page);
             file=batch;
             const char *pause=getenv("VM_EXPORT_DELAY_MS");
@@ -137,7 +137,7 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
             if(len>=sizeof url) return 0;
             memcpy(url,route,len);
             url[len]=0;
-            if(sscanf(url,"/contacts/v4/contacts?Page=%u&PageSize=500",&page)!=1 || page>8) return 0;
+            if(sscanf(url,"/contacts/v4/contacts?Page=%u&PageSize=500",&page)!=1 || page>32) return 0;
             snprintf(index_name,sizeof index_name,"index%u",page);
             file=index_name;
         }
@@ -257,10 +257,40 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
                 return strlen(response);
             }
             if (mode && !strcmp(mode,"pending") && hv_len && i==1) {
-                char ready[4096];
+                char flag[4096];
                 struct stat st;
-                int nready=snprintf(ready,sizeof ready,"%s/hv.ready",dir);
-                if (nready>0 && (size_t)nready<sizeof ready && stat(ready,&st)) {
+                int nflag=snprintf(flag,sizeof flag,"%s/hv.fail",dir);
+                if (nflag>0 && (size_t)nflag<sizeof flag && !stat(flag,&st)) {
+                    unsigned code=8002, status=422;
+                    FILE *fail=fopen(flag,"r");
+                    if (fail) {
+                        unsigned parsed=0;
+                        if (fscanf(fail,"%u",&parsed)==1) {
+                            if (parsed==429) { code=429; status=429; }
+                            else if (parsed>=1000 && parsed<1000000) {
+                                code=parsed;
+                                status=parsed==5003?500:422;
+                            }
+                        }
+                        fclose(fail);
+                    }
+                    char response[96];
+                    int nresp=snprintf(response,sizeof response,"{\"Code\":%u,\"Error\":\"PRIVATE\"}",code);
+                    if (nresp<0 || (size_t)nresp>=sizeof response || (size_t)nresp>capacity) return 0;
+                    meta[0]=status;
+                    memcpy(out,response,(size_t)nresp);
+                    return (uint64_t)nresp;
+                }
+                nflag=snprintf(flag,sizeof flag,"%s/hv.rotate",dir);
+                if (nflag>0 && (size_t)nflag<sizeof flag && !stat(flag,&st)) {
+                    const char *response="{\"Code\":9001,\"Details\":{\"HumanVerificationMethods\":[\"captcha\"],\"HumanVerificationToken\":\"synthetic-verification-2\",\"WebUrl\":\"https://verify.proton.me/?fixture-rotated\"}}";
+                    meta[0]=422;
+                    if (strlen(response)>capacity) return 0;
+                    memcpy(out,response,strlen(response));
+                    return strlen(response);
+                }
+                nflag=snprintf(flag,sizeof flag,"%s/hv.ready",dir);
+                if (nflag>0 && (size_t)nflag<sizeof flag && stat(flag,&st)) {
                     const char *response="{\"Code\":9001,\"Details\":{\"HumanVerificationMethods\":[\"captcha\"],\"HumanVerificationToken\":\"synthetic-verification\",\"WebUrl\":\"https://verify.proton.me/?fixture\"}}";
                     meta[0]=422;
                     if (strlen(response)>capacity) return 0;

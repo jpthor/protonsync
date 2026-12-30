@@ -54,9 +54,14 @@ func mockEnroll(step int, body []byte) fixtureReply {
 	}
 	switch step {
 	case 1:
-		if req.Username != enrollmentUser || fixtureSRP != nil {
+		if req.Username != enrollmentUser {
 			return nil
 		}
+		// A fresh begin after recovery starts a new SRP session.
+		fixtureSRP = nil
+		fixtureFactor = false
+		fixturePrivate = ""
+		fixtureSalt = nil
 		salt := make([]byte, 10)
 		if _, err := rand.Read(salt); err != nil {
 			return nil

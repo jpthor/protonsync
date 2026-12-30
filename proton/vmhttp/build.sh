@@ -3,16 +3,19 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export BLOOD_CPU=generic
 mkdir -p ../build
+# Concurrent owner and alias builds share this archive.
+exec 9>"../build/vmhttp.lock"
+flock 9
 blood pkg fetch
 blood check
-if [[ " $* " == *" --check "* ]]; then
+if [[ " $* " == *" --check "* && ${PROTONSYNC_SKIP_LIB_RECHECK:-} != 1 ]]; then
     blood test --frozen
     blood test --asan
     blood test --release
 fi
 blood build vmhttp --emit staticlib --rt-prefix vmhttp --release \
     --emit-header ../build/vmhttp.h -o ../build/libvmhttp.a
-if [[ " $* " == *" --check "* ]]; then
+if [[ " $* " == *" --check "* && ${PROTONSYNC_SKIP_LIB_RECHECK:-} != 1 ]]; then
     # Only the offline archive may trust the synthetic CA or dial loopback.
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT

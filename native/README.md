@@ -14,7 +14,7 @@ Use Blood 0.0.22, Go 1.25+ with cgo and the Clang AddressSanitizer runtime.
 On Ubuntu 24.04 install `build-essential libssl-dev openssl sqlite3 clang-18 libclang-rt-18-dev`.
 Blood HTTP frames requests and responses over verified OpenSSL connections.
 The build does not need curl source archives or a source repository.
-The first build fetches dependencies. Run as a regular user from the repository root.
+The first build fetches dependencies. Run as a regular user from the repository root. Independent native programs compile concurrently with a bounded job pool so a 4-core builder is not oversubscribed.
 
 ```sh
 ./install.sh --build

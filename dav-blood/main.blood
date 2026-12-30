@@ -315,6 +315,19 @@ fn metadata_only(req:Request,collection:str) -> bool {
         (req.method=="OPTIONS" || (req.method=="PROPFIND" && req.depth=="0"))
 }
 
+test "warmup skip and retry stay scoped to one tenant collection" {
+    let store=empty_store(1)
+    store.health.push(CollectionHealth {name:"contacts"})
+    let skip=Map.new<str,i64>()
+    skip.insert("0:contacts",30)
+    assert !warm_ready(store,"contacts",10,skip,0)
+    assert warm_ready(store,"contacts",10,skip,1)
+    store.health[0].retry=20
+    assert !warm_ready(store,"contacts",10,skip,1)
+    store.health[0].retry=0
+    assert warm_ready(store,"contacts",31,skip,0)
+}
+
 test "a busy collection only serves nonrecursive metadata" {
     for method in ["OPTIONS","PROPFIND","REPORT","GET","PUT","DELETE"] {
         let req=Request {method:method.clone(),path:"/protonsync/contacts/",depth:"0"}

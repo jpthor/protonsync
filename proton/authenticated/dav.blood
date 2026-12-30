@@ -69,7 +69,7 @@ test "handle eviction preserves the recent entry and retires all associated stat
 fn dav_request(mut a: Account, op: str, args: std.json.DocNode) -> str needs { Vault, ProtonCurl, std.sys.Random } {
     let account = binding(a,false)
     if op == "contact_snapshot" && a.contact_access {
-        if !owner_fields(args,["address","account_identity","report_lease"]) ||
+        if !owner_fields(args,["address","account_identity","report_lease","offset"]) ||
            !std.crypto.ct_eq(provider_string(args,"account_identity"),account) ||
            filter_fold(provider_string(args,"address")) != filter_fold(a.address) { return "{}" }
         if args.get("report_lease").is_some() {
@@ -79,7 +79,9 @@ fn dav_request(mut a: Account, op: str, args: std.json.DocNode) -> str needs { V
                 return "{\"account_identity\":\"$account\",\"report_lease\":\"$lease\",\"unchanged\":true}"
             }
         }
-        return contact_snapshot(mut a, account)
+        let offset=unsigned_arg(args,"offset",0)
+        if args.get("offset").is_some() && offset>16384 {return "{\"contact_error\":\"parse_error\"}"}
+        return contact_snapshot(mut a, account, offset, args.get("offset").is_some())
     }
     if op == "check_contact_account" && a.contact_access && owner_fields(args,["address"]) {
         if filter_fold(provider_string(args,"address")) != filter_fold(a.address) { return "{\"matches\":false}" }
@@ -238,7 +240,13 @@ struct ContactCache {
     scan_total:u64=0,
     scan_bulk_size:u64=0,
     scan_until:u64=0,
-    scan_index_page:u64=0,
+    // Arrival-ordered bodies already decrypted during this scan. Snapshot
+    // replies hand off a bounded slice so each IPC payload stays O(batch).
+    scan_ready_ids:Vec<str>=[],
+    scan_ready_bodies:Vec<str>=[],
+    deliver_at:u64=0,
+    ready_complete:bool=false,
+    ready_until:u64=0,
 }
 
 // A conditional DAV query may reuse the latest successful snapshot only.
@@ -272,24 +280,85 @@ fn contact_scan_budget(a:Account) -> u64 {
     10000000000
 }
 
-priv fn contact_snapshot(mut a: Account, account: str) -> str needs { Vault, ProtonCurl, std.sys.Random } {
-    let deadline = std.perf.now_ns() + contact_scan_budget(a)
-    let .Some(cards)=inventory_cards(mut a,deadline,false) else {
-        if a.fetch_error!="" {return a.fetch_error.clone()}
-        return "{}"
+priv const SNAPSHOT_BATCH: u64 = 50
+priv const SNAPSHOT_BATCH_BYTES: u64 = 1048576
+priv const SNAPSHOT_FRAME: u64 = 8388608
+
+priv fn snapshot_slice(bodies:Vec<str>,offset:u64) -> (Vec<str>,u64) {
+    let out:Vec<str>=[]
+    let size=0u64
+    let next=offset
+    if offset>bodies.len() {return (move out,bodies.len())}
+    for i in offset..bodies.len() {
+        if out.len()>=SNAPSHOT_BATCH {break}
+        let body=bodies[i].clone()
+        if out.len()>0 && size+body.len()>SNAPSHOT_BATCH_BYTES {break}
+        size+=body.len()
+        out.push(move body)
+        next=i+1
     }
-    let result="{\"account_identity\":\"$account\",\"cards\":${std.json.encode(cards.bodies)}}"
-    if result.len()>=8388608 {a.contact_cache=ContactCache {};return "{}"}
-    if !cards.complete {
-        return "${result[0..result.len()-1]},\"complete\":false,\"page\":${cards.page},\"pages\":${cards.pages}}"
+    (move out,next)
+}
+
+priv fn snapshot_uids(bodies:Vec<str>) -> Vec<str> {
+    let uids:Vec<str>=[]
+    for body in bodies {
+        let uid=rendered_uid(body)
+        if uid!="" {uids.push(move uid)}
     }
+    uids
+}
+
+priv fn contact_snapshot(mut a: Account, account: str, offset: u64, sliced: bool) -> str needs { Vault, ProtonCurl, std.sys.Random } {
+    let now=std.perf.now_ns()
+    let cards=CardInventory {}
+    let delivering=(sliced && offset>0) || (!sliced && a.contact_cache.deliver_at>0)
+    if delivering && a.contact_cache.ready_complete && now<a.contact_cache.ready_until && a.contact_cache.scan_ready_bodies.len()>0 {
+        cards.ids=a.contact_cache.scan_ready_ids.clone()
+        cards.bodies=a.contact_cache.scan_ready_bodies.clone()
+        cards.complete=true
+    } else {
+        let deadline = now + contact_scan_budget(a)
+        let .Some(found)=inventory_cards(mut a,deadline,false) else {
+            if a.fetch_error!="" {return a.fetch_error.clone()}
+            return "{\"contact_error\":\"parse_error\"}"
+        }
+        cards=found
+        let ready_ids=if cards.complete {cards.ids.clone()} else {a.contact_cache.scan_ready_ids.clone()}
+        let ready_bodies=if cards.complete {cards.bodies.clone()} else {cards.bodies.clone()}
+        if cards.complete {
+            a.contact_cache.scan_ready_ids=ready_ids.clone()
+            a.contact_cache.scan_ready_bodies=ready_bodies.clone()
+            a.contact_cache.ready_complete=true
+            a.contact_cache.ready_until=std.perf.now_ns()+600000000000
+        }
+    }
+    let ready_bodies=cards.bodies.clone()
+    let requested=if sliced {offset} else {a.contact_cache.deliver_at}
+    // A refresh can rebuild the ready list more slowly than the caller
+    // cursor. Keep the requested offset instead of rewinding to zero.
+    let start=if requested>ready_bodies.len() {ready_bodies.len()} else {requested}
+    let batched=sliced || ready_bodies.len()>SNAPSHOT_BATCH
+    let delivered=if batched {snapshot_slice(ready_bodies.clone(),start)} else {(ready_bodies.clone(),ready_bodies.len())}
+    let batch=delivered.0
+    let next=delivered.1
+    let done=cards.complete && next>=ready_bodies.len()
+    let result="{\"account_identity\":\"$account\",\"cards\":${std.json.encode(batch)}}"
+    if result.len()>=SNAPSHOT_FRAME {return "{\"contact_error\":\"payload_limit\"}"}
+    if !sliced {a.contact_cache.deliver_at=if done {0u64} else {next}}
+    if !done {
+        return "${result[0..result.len()-1]},\"complete\":false,\"page\":${cards.page},\"pages\":${cards.pages},\"offset\":$start,\"next\":$next}"
+    }
+    let uids=snapshot_uids(ready_bodies)
+    let finished="${result[0..result.len()-1]},\"complete\":true,\"uids\":${std.json.encode(uids)},\"offset\":$start,\"next\":$next}"
+    if finished.len()>=SNAPSHOT_FRAME {return "{\"contact_error\":\"payload_limit\"}"}
     // Leave near-limit and slow responses usable without a lease.
-    if result.len()+100<8388608 && std.perf.now_ns()<a.contact_cache.until {
-        let lease=owner_nonce() ?? return result
+    if finished.len()+100<SNAPSHOT_FRAME && std.perf.now_ns()<a.contact_cache.until {
+        let lease=owner_nonce() ?? return finished
         a.contact_cache.report_lease=lease.clone()
-        return "${result[0..result.len()-1]},\"report_lease\":\"$lease\"}"
+        return "${finished[0..finished.len()-1]},\"report_lease\":\"$lease\"}"
     }
-    result
+    finished
 }
 
 test "cached decryption requires identical source and unexpired generation" {

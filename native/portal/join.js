@@ -4,41 +4,31 @@ import { CryptoProxy } from '@protontech/crypto';
 import { Api } from '@protontech/crypto/proxy/endpoint/api.ts';
 import { getSrp, computeKeyPassword } from '@protontech/crypto/srp';
 import { createHumanVerify } from './human-verify.js';
+import {
+    JOIN_MESSAGES, dropStore, liveNonce, loadJoinState, noticeForBegin, noticeForRetry, persistPayload, requestBody, writeStore
+} from './join-flow.js';
 
 const el = id => document.getElementById(id);
-const storeKey = 'protonsync-join';
-const parseInvite = hash => {
-    const match = /^#(family-[a-f0-9]{16})\.([a-f0-9]{64})(?:\.([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+))?$/.exec(hash || '');
-    if (!match) return null;
-    let address = '';
-    if (match[3]) {
-        try { address = decodeURIComponent(match[3]); } catch { address = match[3]; }
-    }
-    return {label: match[1], ticket: match[2], address};
-};
-const readStore = () => {
-    try { return JSON.parse(sessionStorage.getItem(storeKey) || 'null'); } catch { return null; }
-};
-const writeStore = data => {
-    try { sessionStorage.setItem(storeKey, JSON.stringify(data)); } catch { /* private mode */ }
-};
-const dropStore = () => { try { sessionStorage.removeItem(storeKey); } catch { /* ignore */ } };
-
-const fromHash = parseInvite(location.hash);
-if (fromHash) history.replaceState(null, '', location.pathname);
-const saved = fromHash || readStore() || {};
-let label = saved.label, ticket = saved.ticket, nonce = saved.nonce, expected, password, info, salt;
-let busy = false, canSend = false, setupLink = false, setupMail = false, step = saved.step || 'welcome';
-let verifyOpened = saved.verifyOpened === true;
-if (saved.address) el('address').value = saved.address;
-const persist = () => writeStore({label, ticket, nonce, address: el('address').value.trim(), step, verifyOpened});
+const loaded = loadJoinState(location.hash, sessionStorage);
+if (loaded.fromHash) history.replaceState(null, '', location.pathname);
+let label = loaded.label, ticket = loaded.ticket, nonce = liveNonce(loaded.nonce), expected, password, info, salt;
+let busy = false, canSend = false, setupLink = false, setupMail = false, step = loaded.step || 'welcome';
+let verifyOpened = loaded.verifyOpened === true;
+if (loaded.address) el('address').value = loaded.address;
+const persist = () => writeStore(sessionStorage, persistPayload({label, ticket, nonce, address: el('address').value.trim(), step, verifyOpened}));
 const notice = text => { el('message').textContent = text; };
+const showSignError = text => {
+    const banner = el('signError');
+    banner.textContent = text || '';
+    banner.hidden = !text;
+};
 let human;
 const show = (id, progress) => {
     if (human && id !== 'human') human.stop();
     document.querySelectorAll('section').forEach(section => section.hidden = section.id !== id);
     el('progress').textContent = progress;
     el('cancel').hidden = ['welcome', 'finish', 'closed', 'pairing'].includes(id);
+    if (id !== 'sign') showSignError('');
     step = id;
     persist();
     window.scrollTo(0, 0);
@@ -60,8 +50,9 @@ const clearSecrets = () => {
 };
 const close = () => {
     clearSecrets();
-    ticket = nonce = null;
-    dropStore();
+    ticket = null;
+    nonce = undefined;
+    dropStore(sessionStorage);
     notice('');
     show('closed', 'Finished');
 };
@@ -70,8 +61,12 @@ const friendly = {
     confirm: 'That authenticator code did not work. Wait for a new 6-digit code and try again.',
     unlock: 'That mailbox password did not work. Check it and try again.',
     proof: 'Sign-in did not finish. Check the password and try again.',
-    begin: 'Could not start sign-in. Confirm the invited address and try again.',
-    expired: 'This sign-in timed out. Confirm the invited address to start again.',
+    password: JOIN_MESSAGES.password,
+    begin: JOIN_MESSAGES.begin,
+    expired: JOIN_MESSAGES.expired,
+    invalid_link: JOIN_MESSAGES.invalid_link,
+    address: JOIN_MESSAGES.address,
+    attempts: JOIN_MESSAGES.attempts,
     network: 'The connection dropped. Stay on this page and try again.',
     busy: 'Still working. Wait a moment, then try again.'
 };
@@ -107,7 +102,7 @@ async function send(action, fields = {}) {
     const request = () => fetch('/join/' + label, {
         method:'POST', credentials:action==='approve'?'same-origin':'omit', redirect:'error', cache:'no-store',
         headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({action, ticket, nonce, ...fields})
+        body:JSON.stringify(requestBody(action, ticket, nonce, fields))
     });
     let response;
     for (let i=0; i<3; i++) {
@@ -144,7 +139,7 @@ async function recover(err) {
         } catch { /* keep the invite and let the user retry */ }
     }
     if (ticket) {
-        nonce = null;
+        nonce = undefined;
         persist();
         el('intro').hidden = true;
         el('begin').hidden = false;
@@ -218,8 +213,18 @@ function detail(title, value, container=el('details')) {
 }
 async function advance(r) {
     if (!r || !r.step) throw Error('begin');
+    const beginNotice = noticeForBegin(r);
+    if (beginNotice) {
+        nonce = undefined;
+        persist();
+        el('intro').hidden = true;
+        el('begin').hidden = false;
+        show('welcome', 'Try again');
+        notice(beginNotice);
+        return;
+    }
     if (r.step==='expired' && !r.link) {
-        nonce = null;
+        nonce = undefined;
         persist();
         el('begin').hidden = false;
         show('welcome', 'Try again');
@@ -227,11 +232,31 @@ async function advance(r) {
         return;
     }
     if (r.step==='begin' && r.retry) {
-        nonce = null;
+        nonce = undefined;
         persist();
+        if (Number(r.proton_code) === 8002 && el('address').value.trim()) {
+            const text = noticeForRetry(r) || JOIN_MESSAGES.password;
+            try {
+                const next = await send('begin', {address: el('address').value.trim()});
+                if (next && next.step === 'proof') {
+                    await advance(next);
+                    showSignError(text);
+                    return;
+                }
+                await advance(next);
+                notice(text);
+                return;
+            } catch {
+                el('intro').hidden = true;
+                el('begin').hidden = false;
+                show('welcome', 'Try again');
+                notice(text);
+                return;
+            }
+        }
         el('begin').hidden = false;
         show('welcome', 'Try again');
-        notice(friendly.proof);
+        notice(noticeForRetry(r) || friendly.proof);
         return;
     }
     switch(r.step) {
@@ -317,7 +342,8 @@ async function advance(r) {
         case 'done':
             clearSecrets();
             ticket=null;
-            dropStore();
+            nonce=undefined;
+            dropStore(sessionStorage);
             show('finish','3 / 3 · Done');
             el('result').textContent='Setup ready';
             el('save').textContent=[
@@ -362,7 +388,7 @@ async function advance(r) {
                     install.rel='noopener noreferrer';
                     install.textContent='Install on iPhone';
                     const how=document.createElement('p');
-                    how.textContent='Tap Allow in Safari, then Settings → Profile Downloaded → Install. Check the unsigned profile lists '+dav.hostname+'. Enter the password above when asked.';
+                    how.textContent='Tap Allow in Safari, then Settings → Profile Downloaded → Install. Check the '+(r.signed===true?'verified':'unsigned')+' profile lists '+dav.hostname+'. Enter the password above when asked.';
                     const expires=Date.now()+900000;
                     install.onclick=event=>{
                         if (Date.now()>=expires) {
@@ -403,6 +429,7 @@ async function advance(r) {
 }
 run('begin',()=>send('begin',{address:el('address').value.trim()}));
 run('secret',async ()=>{
+    showSignError('');
     password=el('password').value;
     el('password').value='';
     const proof=await getSrp(info,{username:el('address').value.trim(),password});

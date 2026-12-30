@@ -13,6 +13,7 @@ struct JoinState {
     challenge:str="",pending:str="",retry:str="",answers:u64=0,inventory:OwnerInventory=OwnerInventory {},
     key:str="",mode:u64=0,second:bool=false,
     info:str="",url:str="",proof:str="",salt:str="",key_id:str="",view:str="",
+    http_status:u64=0,proton_code:u64=0,fail_reason:str="",
 }
 
 // Only the signed-in member can create or inspect an offer. The bot receives
@@ -146,23 +147,24 @@ priv fn join_read(client:std.os.Fd,site:JoinSite,mut http:JoinHttp) -> str needs
 }
 
 priv fn join_client(move client:std.os.Fd,site:JoinSite,mut s:JoinState) -> bool
-    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Fs,Vault,PrivateOwner,ProtonCurl} fails {std.os.Errno} {
+    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Process,Vault,PrivateOwner,ProtonCurl} fails {std.os.Errno} {
     defer std.os.close(move client)?
     std.os.set_nonblocking(client)?
     let http=JoinHttp {}
     let input=join_read(client,site,mut http)?
-    let result=if http.profile!="" {iphone_profile(site,http.profile)} else {join_dispatch(site,mut s,input)}
+    let body=if http.profile!="" {iphone_profile_bytes(site,http.profile)} else {std.bytes.Bytes.from_vec(std.bytes.of_str(join_dispatch(site,mut s,input)))}
     let headers="Content-Type: application/json"
-    if result!="" && http.profile!="" {
+    if body.len()>0 && http.profile!="" {
         headers="Content-Type: application/x-apple-aspen-config\r\nContent-Disposition: attachment; filename=\"ProtonSync.mobileconfig\"\r\nX-Content-Type-Options: nosniff"
         s.step="done"
     } else if s.step=="done" && s.profile!="" {
         headers.push("\r\nSet-Cookie: __Host-protonsync-${site.label}=${s.profile}; Max-Age=900; Path=/; Secure; HttpOnly; SameSite=Strict")
     }
     std.text.zeroize(mut input)
-    let status=if result=="" {"403 Forbidden"} else {"200 OK"}
-    let response="HTTP/1.1 $status\r\n$headers\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ${result.len()}\r\n\r\n$result"
-    let bytes=std.bytes.of_str(response)
+    let status=if body.len()==0 {"403 Forbidden"} else {"200 OK"}
+    let head="HTTP/1.1 $status\r\n$headers\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ${body.len()}\r\n\r\n"
+    let bytes=std.bytes.Bytes.from_vec(std.bytes.of_str(head))
+    bytes.push_bytes(body.view_of())
     let deadline=std.perf.now_ns()+5000000000
     let pos=0u64
     while pos<bytes.len() {
@@ -174,7 +176,7 @@ priv fn join_client(move client:std.os.Fd,site:JoinSite,mut s:JoinState) -> bool
     true
 }
 
-fn web_join() -> u8 needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Env,std.sys.Fs,Vault,PrivateOwner,ProtonCurl} fails {std.os.Errno} {
+fn web_join() -> u8 needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Stdio,std.sys.Process,Vault,PrivateOwner,ProtonCurl} fails {std.os.Errno} {
     let site=join_site() ?? return 2
     let listener=std.os.from_raw(3)
     defer std.os.close(move listener)?
@@ -200,31 +202,45 @@ priv fn join_reset(mut s:JoinState) needs {ProtonCurl} {
     s=JoinState {attempts:attempts}
 }
 
+priv fn join_begin_retry(s:JoinState,failed:str) -> str {
+    let reason=if s.fail_reason!="" {s.fail_reason.clone()} else if failed=="verify" {"verify"} else {"proof"}
+    if failed=="verify" || s.http_status!=0 || s.proton_code!=0 {
+        return "{\"step\":\"begin\",\"retry\":true,\"reason\":${quoted(reason)},\"http_status\":${s.http_status},\"proton_code\":${s.proton_code}}"
+    }
+    r#"{"step":"begin","retry":true}"#
+}
+
 priv fn join_dispatch(site:JoinSite,mut s:JoinState,body:str) -> str
-    needs {std.os.Libc,std.sys.Clock,std.sys.Random,std.sys.Fs,PrivateOwner,Vault,ProtonCurl} {
+    needs {std.os.Libc,std.sys.Clock,std.sys.Random,std.sys.Fs,std.sys.Stdio,std.sys.Env,PrivateOwner,Vault,ProtonCurl} {
     let doc=obj(body)
     if doc.is_empty() {return ""}
     let req=doc.root()
     let ticket=provider_string(req,"ticket")
     let now=join_now()
+    let action=provider_string(req,"action")
     // An approved bot handoff has its own lifetime, independent of the
     // original sign-in ticket. It cannot start or modify enrollment.
-    if s.step=="begin" && provider_string(req,"action")=="pair" {
+    if s.step=="begin" && action=="pair" {
         let result=join_claim(site,req,now) ?? ""
         if result!="" {s.step="done"}
         return move result
     }
-    if now==0 || now>=site.until || site.until-now>86400 {return ""}
-    if provider_string(req,"action")=="pair" {return join_pair(mut s,req,now)}
-    if !join_hex(ticket) ||
-       !std.crypto.ct_eq(fixture_digest(ticket),site.pin) {return ""}
+    let live=now!=0 && now<site.until && site.until-now<=86400
+    let ticket_ok=false
+    if join_hex(ticket) {ticket_ok=std.crypto.ct_eq(fixture_digest(ticket),site.pin)}
+    // Begin failures stay generic about account state, but the browser needs
+    // a distinct step for an expired or replaced invitation ticket.
+    if action=="begin" && (!live || !ticket_ok) {return r#"{"step":"invalid_link"}"#}
+    if !live {return ""}
+    if action=="pair" {return join_pair(mut s,req,now)}
+    if !ticket_ok {return ""}
     if (std.os.exists("${site.home}/policy.json") ?? true) {return r#"{"step":"used"}"#}
-    let action=provider_string(req,"action")
     if action=="begin" {
-        if !owner_fields(req,["ticket","action","address"]) || s.attempts>=4 {return ""}
+        if !owner_fields(req,["ticket","action","address"]) {return ""}
+        if s.attempts>=4 {return r#"{"step":"attempts"}"#}
         let address=filter_fold(provider_string(req,"address"))
         let hash=fixture_digest(address)
-        if !family_agent_address(address) || site.label!="family-${hash[0..16]}" {return ""}
+        if !family_agent_address(address) || site.label!="family-${hash[0..16]}" {return r#"{"step":"address"}"#}
         join_reset(mut s)
         s.attempts+=1
         s.nonce=owner_nonce() ?? return ""
@@ -279,9 +295,11 @@ priv fn join_dispatch(site:JoinSite,mut s:JoinState,body:str) -> str
     }
     // Keep the join process alive. A consumed SRP proof or identity failure
     // returns the browser to a fresh start instead of wedging psjoin.
-    if s.step=="proof" || s.step=="confirm" || s.step=="unlock" {
+    if s.step=="proof" || s.step=="verify" || s.step=="confirm" || s.step=="unlock" {
+        let failed=s.step.clone()
+        let retry=join_begin_retry(s,failed)
         join_reset(mut s)
-        return r#"{"step":"begin","retry":true}"#
+        return move retry
     }
     ""
 }

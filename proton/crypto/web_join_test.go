@@ -126,8 +126,12 @@ func webJoin(t *testing.T, all bool, mode string) {
 	bearer := "vm1_" + strings.Repeat("a", 64)
 	binding := digest("protonsync-agent-v1|" + label + "|auth.example.invalid|mcp.example.invalid|" + bearer)
 	call("pair", record{"digest": binding}, 403)
-	call("begin", record{"address": "wrong@example.invalid"}, 403)
-	call("begin", record{"address": enrollmentUser, "ticket": strings.Repeat("1", 64)}, 403)
+	if wrong := call("begin", record{"address": "wrong@example.invalid"}, 200); wrong["step"] != "address" {
+		t.Fatal("wrong address was not distinguished", wrong)
+	}
+	if stale := call("begin", record{"address": enrollmentUser, "ticket": strings.Repeat("1", 64)}, 200); stale["step"] != "invalid_link" {
+		t.Fatal("superseded ticket was not distinguished", stale)
+	}
 	call("begin", record{"address": enrollmentUser, "password": "unexpected"}, 403)
 	begin := call("begin", record{"address": enrollmentUser}, 200)
 	nonce = begin["nonce"].(string)
@@ -235,7 +239,9 @@ func webJoin(t *testing.T, all bool, mode string) {
 		// An expired invitation cannot start a login but must not shorten the independently authorized link.
 		write("test/permit", digest(ticket)+"|1")
 		claim := serve()
-		call("begin", record{"address": enrollmentUser}, 403)
+		if expired := call("begin", record{"address": enrollmentUser}, 200); expired["step"] != "invalid_link" {
+			t.Fatal("expired invitation started login", expired)
+		}
 		call("pair", record{"digest": binding, "link": ticket}, 403)
 		call("pair", record{"digest": binding, "link": secret, "extra": true}, 403)
 		write("auth/pending-agent", strings.Replace(pending, fmt.Sprint(until), "1", 1))
@@ -275,6 +281,9 @@ func webJoin(t *testing.T, all bool, mode string) {
 	}
 	if done["iphone_profile"] != true || len(cookies) != 1 {
 		t.Fatal("missing profile handoff")
+	}
+	if done["signed"] != nil {
+		t.Fatal("unsigned deployment claimed a signed profile")
 	}
 	cookie := cookies[0]
 	if cookie.Name != "__Host-protonsync-"+label || cookie.Path != "/" || cookie.Domain != "" || !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != 900 || len(cookie.Value) != 64 || cookie.Value == ticket || cookie.Value == nonce {
@@ -528,6 +537,386 @@ func TestWebJoinRecovery(t *testing.T) {
 	}
 }
 
+func TestWebJoinVerify(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN")
+	if bin == "" || os.Getuid() == 0 {
+		t.Skip("requires nonroot mock owner")
+	}
+	root := fixture[string](t)(os.MkdirTemp("/tmp", "join-verify-"))
+	defer os.RemoveAll(root)
+	home := root + "/auth"
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	label := "family-" + digest(enrollmentUser)[:16]
+	ticket := strings.Repeat("c", 64)
+	if err := os.MkdirAll(root+"/test/access", 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(root+"/"+name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("test/permit", fmt.Sprintf("%s|%d", digest(ticket), time.Now().Unix()+3600))
+	write("calendars.json", `{"Code":1000,"Calendars":[{"ID":"original","Members":[{"Email":"fixture@example.invalid","Name":"Mine","Color":"#273eb2"}]}]}`)
+	socket := root + "/socket"
+	listener := fixture[*net.UnixListener](t)(net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"}))
+	defer listener.Close()
+	start := func() *exec.Cmd {
+		file := fixture[*os.File](t)(listener.File())
+		defer file.Close()
+		cmd := exec.Command(bin, "--web-join")
+		cmd.ExtraFiles = []*os.File{file}
+		cmd.Env = []string{"PROTONSYNC_AUTH_DIR=" + home, "PROTONSYNC_MOCK_DIR=" + root, "VM_ENROLL_FIXTURE=1", "VM_MOCK_HV=pending",
+			"PROTONSYNC_JOIN_FP=" + strings.Repeat("F", 40), "PROTONSYNC_REMOTE_LABEL=" + label,
+			fmt.Sprintf("PROTONSYNC_JOIN_WORKER=%d", os.Getuid()+1), "PROTONSYNC_AUTH_HOST=auth.example.invalid",
+			"PROTONSYNC_MCP_HOST=mcp.example.invalid", "PROTONSYNC_DAV_HOST=dav.example.invalid"}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+		return cmd
+	}
+	nonce := ""
+	call := func(action string, fields record, status int) record {
+		t.Helper()
+		c := fixture[net.Conn](t)(net.Dial("unix", socket))
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(10 * time.Second))
+		fields["action"] = action
+		if fields["ticket"] == nil {
+			fields["ticket"] = ticket
+		}
+		if nonce != "" && action != "begin" {
+			fields["nonce"] = nonce
+		}
+		data := driveJSON(fields)
+		fmt.Fprintf(c, "POST /join/%s HTTP/1.1\r\nHost: auth.example.invalid\r\nOrigin: https://auth.example.invalid\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", label, len(data), data)
+		resp := fixture[*http.Response](t)(http.ReadResponse(bufio.NewReader(c), nil))
+		defer resp.Body.Close()
+		if resp.StatusCode != status || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected %s response %d", action, resp.StatusCode)
+		}
+		if status != 200 {
+			return nil
+		}
+		var result record
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	prove := func() record {
+		t.Helper()
+		begin := call("begin", record{"address": enrollmentUser}, 200)
+		nonce = begin["nonce"].(string)
+		info := begin["info"].(map[string]any)
+		auth := fixture[*srp.Auth](t)(srp.NewAuth(4, enrollmentUser, []byte(enrollmentPassword), info["Salt"].(string), info["Modulus"].(string), info["ServerEphemeral"].(string)))
+		proofs := fixture[*srp.Proofs](t)(auth.GenerateProofs(2048))
+		return call("proof", record{"client": proofs.ClientEphemeral, "proof": proofs.ClientProof}, 200)
+	}
+
+	cmd := start()
+	challenge := prove()
+	if challenge["step"] != "verify" || challenge["url"] == nil {
+		t.Fatal("expected verification challenge", challenge)
+	}
+	write("hv.rotate", "1")
+	rotated := call("verify", record{}, 200)
+	if rotated["step"] != "verify" || rotated["url"] == challenge["url"] || !strings.Contains(fmt.Sprint(rotated["url"]), "fixture-rotated") {
+		t.Fatal("rotated verification URL was discarded", rotated)
+	}
+	if err := os.Remove(root + "/hv.rotate"); err != nil {
+		t.Fatal(err)
+	}
+	write("hv.ready", "1")
+	confirm := call("verify", record{}, 200)
+	if confirm["step"] != "confirm" {
+		t.Fatal("rotated challenge could not continue", confirm)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Wait()
+
+	_ = os.Remove(root + "/hv.ready")
+	nonce = ""
+	start()
+	challenge = prove()
+	if challenge["step"] != "verify" {
+		t.Fatal("expected verification challenge", challenge)
+	}
+	write("hv.fail", "1")
+	failed := call("verify", record{}, 200)
+	if failed["step"] != "begin" || failed["retry"] != true {
+		t.Fatal("non-9001 verification error stayed on verify", failed)
+	}
+	if failed["reason"] != "verify" {
+		t.Fatal("missing verification failure reason", failed)
+	}
+	if failed["http_status"] != float64(422) || failed["proton_code"] != float64(8002) {
+		t.Fatal("missing numeric verification failure codes", failed)
+	}
+	nonce = ""
+	again := call("begin", record{"address": enrollmentUser}, 200)
+	if again["step"] != "proof" {
+		t.Fatal("begin after verification failure failed", again)
+	}
+}
+
+func TestWebJoinAuthCodes(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN")
+	if bin == "" || os.Getuid() == 0 {
+		t.Skip("requires nonroot mock owner")
+	}
+	cases := []struct {
+		name, fail         string
+		httpStatus, proton float64
+		direct             bool
+	}{
+		{"wrong password", "8002", 422, 8002, false},
+		{"expired session", "10001", 422, 10001, false},
+		{"consumed session", "2001", 422, 2001, false},
+		{"verification token", "12087", 422, 12087, false},
+		{"rate limited", "429", 429, 429, false},
+		{"generic upstream", "5003", 500, 5003, false},
+		{"direct proof", "", 422, 8002, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fixture[string](t)(os.MkdirTemp("/tmp", "join-codes-"))
+			defer os.RemoveAll(root)
+			home := root + "/auth"
+			digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+			label := "family-" + digest(enrollmentUser)[:16]
+			ticket := strings.Repeat("c", 64)
+			if err := os.MkdirAll(root+"/test/access", 0700); err != nil {
+				t.Fatal(err)
+			}
+			write := func(name, data string) {
+				t.Helper()
+				if err := os.WriteFile(root+"/"+name, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("test/permit", fmt.Sprintf("%s|%d", digest(ticket), time.Now().Unix()+3600))
+			write("calendars.json", `{"Code":1000,"Calendars":[{"ID":"original","Members":[{"Email":"fixture@example.invalid","Name":"Mine","Color":"#273eb2"}]}]}`)
+			socket := root + "/socket"
+			listener := fixture[*net.UnixListener](t)(net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"}))
+			defer listener.Close()
+			file := fixture[*os.File](t)(listener.File())
+			defer file.Close()
+			var stderr bytes.Buffer
+			cmd := exec.Command(bin, "--web-join")
+			cmd.ExtraFiles = []*os.File{file}
+			cmd.Stderr = &stderr
+			mode := "VM_MOCK_HV=pending"
+			if tc.direct {
+				mode = "VM_MOCK_HV=reject"
+			}
+			cmd.Env = []string{"PROTONSYNC_AUTH_DIR=" + home, "PROTONSYNC_MOCK_DIR=" + root, "VM_ENROLL_FIXTURE=1", mode,
+				"PROTONSYNC_JOIN_FP=" + strings.Repeat("F", 40), "PROTONSYNC_REMOTE_LABEL=" + label,
+				fmt.Sprintf("PROTONSYNC_JOIN_WORKER=%d", os.Getuid()+1), "PROTONSYNC_AUTH_HOST=auth.example.invalid",
+				"PROTONSYNC_MCP_HOST=mcp.example.invalid", "PROTONSYNC_DAV_HOST=dav.example.invalid"}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+			nonce := ""
+			call := func(action string, fields record) record {
+				t.Helper()
+				c := fixture[net.Conn](t)(net.Dial("unix", socket))
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(10 * time.Second))
+				fields["action"] = action
+				fields["ticket"] = ticket
+				if nonce != "" && action != "begin" {
+					fields["nonce"] = nonce
+				}
+				data := driveJSON(fields)
+				fmt.Fprintf(c, "POST /join/%s HTTP/1.1\r\nHost: auth.example.invalid\r\nOrigin: https://auth.example.invalid\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", label, len(data), data)
+				resp := fixture[*http.Response](t)(http.ReadResponse(bufio.NewReader(c), nil))
+				defer resp.Body.Close()
+				if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != "no-store" {
+					t.Fatalf("unexpected %s response %d", action, resp.StatusCode)
+				}
+				var result record
+				if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+					t.Fatal(err)
+				}
+				return result
+			}
+			begin := call("begin", record{"address": enrollmentUser})
+			nonce = begin["nonce"].(string)
+			info := begin["info"].(map[string]any)
+			auth := fixture[*srp.Auth](t)(srp.NewAuth(4, enrollmentUser, []byte(enrollmentPassword), info["Salt"].(string), info["Modulus"].(string), info["ServerEphemeral"].(string)))
+			proofs := fixture[*srp.Proofs](t)(auth.GenerateProofs(2048))
+			var failed record
+			if tc.direct {
+				failed = call("proof", record{"client": proofs.ClientEphemeral, "proof": proofs.ClientProof})
+			} else {
+				challenge := call("proof", record{"client": proofs.ClientEphemeral, "proof": proofs.ClientProof})
+				if challenge["step"] != "verify" {
+					t.Fatal("expected verification challenge", challenge)
+				}
+				write("hv.fail", tc.fail)
+				failed = call("verify", record{})
+			}
+			if failed["step"] != "begin" || failed["retry"] != true {
+				t.Fatal("auth failure did not reset to begin", failed)
+			}
+			wantReason := "verify"
+			if tc.direct {
+				wantReason = "proof"
+			}
+			if failed["reason"] != wantReason || failed["http_status"] != tc.httpStatus || failed["proton_code"] != tc.proton {
+				t.Fatal("missing numeric auth failure codes", failed)
+			}
+			raw, _ := json.Marshal(failed)
+			for _, secret := range []string{enrollmentUser, enrollmentPassword, ticket, nonce, "PRIVATE", "fixture-access", "fixture-refresh"} {
+				if bytes.Contains(raw, []byte(secret)) {
+					t.Fatal("secret in retry response")
+				}
+			}
+			if tc.proton == 8002 {
+				nonce = ""
+				again := call("begin", record{"address": enrollmentUser})
+				if again["step"] != "proof" || again["nonce"] == nil {
+					t.Fatal("bad password could not restart sign-in for the invited address", again)
+				}
+			}
+			if err := cmd.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			cmd.Wait()
+			diag := stderr.String()
+			wantStep := "verify"
+			if tc.direct {
+				wantStep = "proof"
+			}
+			want := fmt.Sprintf("web-join upstream failure step=%s stage=proof http=%d code=%d", wantStep, int(tc.httpStatus), int(tc.proton))
+			if !strings.Contains(diag, want) {
+				t.Fatal("missing sanitized diagnostic", diag)
+			}
+			for _, secret := range []string{enrollmentUser, enrollmentPassword, ticket, "PRIVATE", "fixture-access", "synthetic-verification"} {
+				if strings.Contains(diag, secret) {
+					t.Fatal("secret in diagnostic", diag)
+				}
+			}
+		})
+	}
+}
+
+func TestWebJoinBegin(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN")
+	if bin == "" || os.Getuid() == 0 {
+		t.Skip("requires nonroot mock owner")
+	}
+	root := fixture[string](t)(os.MkdirTemp("/tmp", "join-begin-"))
+	defer os.RemoveAll(root)
+	home := root + "/auth"
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	label := "family-" + digest(enrollmentUser)[:16]
+	ticket := strings.Repeat("c", 64)
+	if err := os.MkdirAll(root+"/test/access", 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(root+"/"+name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("test/permit", fmt.Sprintf("%s|%d", digest(ticket), time.Now().Unix()+3600))
+	write("calendars.json", `{"Code":1000,"Calendars":[{"ID":"original","Members":[{"Email":"fixture@example.invalid","Name":"Mine","Color":"#273eb2"}]}]}`)
+	socket := root + "/socket"
+	listener := fixture[*net.UnixListener](t)(net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"}))
+	defer listener.Close()
+	serve := func() *exec.Cmd {
+		file := fixture[*os.File](t)(listener.File())
+		defer file.Close()
+		cmd := exec.Command(bin, "--web-join")
+		cmd.ExtraFiles = []*os.File{file}
+		cmd.Env = []string{"PROTONSYNC_AUTH_DIR=" + home, "PROTONSYNC_MOCK_DIR=" + root, "VM_ENROLL_FIXTURE=1",
+			"PROTONSYNC_JOIN_FP=" + strings.Repeat("F", 40), "PROTONSYNC_REMOTE_LABEL=" + label,
+			fmt.Sprintf("PROTONSYNC_JOIN_WORKER=%d", os.Getuid()+1), "PROTONSYNC_AUTH_HOST=auth.example.invalid",
+			"PROTONSYNC_MCP_HOST=mcp.example.invalid", "PROTONSYNC_DAV_HOST=dav.example.invalid"}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+		return cmd
+	}
+	cmd := serve()
+	post := func(body string, status int) (record, []byte) {
+		t.Helper()
+		c := fixture[net.Conn](t)(net.Dial("unix", socket))
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(10 * time.Second))
+		fmt.Fprintf(c, "POST /join/%s HTTP/1.1\r\nHost: auth.example.invalid\r\nOrigin: https://auth.example.invalid\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", label, len(body), body)
+		resp := fixture[*http.Response](t)(http.ReadResponse(bufio.NewReader(c), nil))
+		defer resp.Body.Close()
+		raw := fixture[[]byte](t)(io.ReadAll(resp.Body))
+		if resp.StatusCode != status || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected begin response %d %s", resp.StatusCode, raw)
+		}
+		if status != 200 {
+			if len(raw) != 0 {
+				t.Fatalf("rejected begin leaked a body %s", raw)
+			}
+			return nil, raw
+		}
+		var result record
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result, raw
+	}
+	beginBody := func(extra string) string {
+		body := fmt.Sprintf(`{"action":"begin","ticket":"%s","address":"%s"%s}`, ticket, enrollmentUser, extra)
+		return body
+	}
+
+	if _, raw := post(fmt.Sprintf(`{"action":"begin","ticket":"%s","address":"wrong@example.invalid"}`, ticket), 200); !bytes.Contains(raw, []byte(`"step":"address"`)) || bytes.Contains(raw, []byte(enrollmentUser)) {
+		t.Fatal("address mismatch response", string(raw))
+	}
+	if stale, raw := post(fmt.Sprintf(`{"action":"begin","ticket":"%s","address":"%s"}`, strings.Repeat("1", 64), enrollmentUser), 200); stale["step"] != "invalid_link" || bytes.Contains(raw, []byte(ticket)) {
+		t.Fatal("superseded ticket response", stale, string(raw))
+	}
+	post(beginBody(`,"nonce":null`), 403)
+	post(beginBody(`,"nonce":"`+strings.Repeat("d", 64)+`"`), 403)
+
+	first, _ := post(beginBody(""), 200)
+	if first["step"] != "proof" || first["nonce"] == nil {
+		t.Fatal("begin without nonce failed", first)
+	}
+	retry, _ := post(beginBody(""), 200)
+	if retry["step"] != "proof" || retry["nonce"] == first["nonce"] {
+		t.Fatal("post-recovery begin retry failed", retry)
+	}
+	if third, _ := post(beginBody(""), 200); third["step"] != "proof" {
+		t.Fatal("third begin failed", third)
+	}
+	if fourth, _ := post(beginBody(""), 200); fourth["step"] != "proof" {
+		t.Fatal("fourth begin failed", fourth)
+	}
+	limited, raw := post(beginBody(""), 200)
+	if limited["step"] != "attempts" || bytes.Contains(raw, []byte(enrollmentUser)) {
+		t.Fatal("attempt limit was not distinguished", limited, string(raw))
+	}
+
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Wait()
+	write("test/permit", digest(ticket)+"|1")
+	serve()
+	expired, raw := post(beginBody(""), 200)
+	if expired["step"] != "invalid_link" || bytes.Contains(raw, []byte(ticket)) || bytes.Contains(raw, []byte(enrollmentUser)) {
+		t.Fatal("expired invitation response", expired, string(raw))
+	}
+}
+
 func checkSetupMail(t *testing.T, root string, ring *pgp.KeyRing, label, mode string, done record, secrets []string) string {
 	t.Helper()
 	draft := mailRecord(t, root, "draft.request")["Message"].(record)
@@ -596,3 +985,201 @@ func checkSetupMail(t *testing.T, root string, ring *pgp.KeyRing, label, mode st
 	}
 	return xml
 }
+
+func generateProfileSignChain(t *testing.T, dir string) (cert, key, ca string) {
+	t.Helper()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("openssl", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("openssl %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("ca.cnf", "[req]\ndistinguished_name=dn\nx509_extensions=v3_ca\nprompt=no\n[dn]\nCN=ProtonSync Profile Test CA\n[v3_ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n")
+	write("int.cnf", "[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=ProtonSync Profile Intermediate\n[v3_int]\nbasicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n")
+	write("leaf.cnf", "[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=auth.example.invalid\n[v3_leaf]\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=emailProtection\n")
+	run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-config", "ca.cnf", "-keyout", "ca.key", "-out", "ca.crt")
+	run("req", "-newkey", "rsa:2048", "-nodes", "-config", "int.cnf", "-keyout", "intermediate.key", "-out", "intermediate.csr")
+	run("x509", "-req", "-in", "intermediate.csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", "int.cnf", "-extensions", "v3_int", "-out", "intermediate.crt")
+	run("req", "-newkey", "rsa:2048", "-nodes", "-config", "leaf.cnf", "-keyout", "leaf.key", "-out", "leaf.csr")
+	run("x509", "-req", "-in", "leaf.csr", "-CA", "intermediate.crt", "-CAkey", "intermediate.key", "-CAcreateserial", "-days", "2", "-extfile", "leaf.cnf", "-extensions", "v3_leaf", "-out", "leaf.crt")
+	leaf := fixture[[]byte](t)(os.ReadFile(filepath.Join(dir, "leaf.crt")))
+	intermediate := fixture[[]byte](t)(os.ReadFile(filepath.Join(dir, "intermediate.crt")))
+	chain := append(append([]byte{}, leaf...), intermediate...)
+	if err := os.WriteFile(filepath.Join(dir, "chain.crt"), chain, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "chain.crt.extra"), intermediate, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "chain.crt"), filepath.Join(dir, "leaf.key"), filepath.Join(dir, "ca.crt")
+}
+
+func TestWebJoinSignedProfile(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_AUTH_MOCK_BIN")
+	if bin == "" || os.Getuid() == 0 {
+		t.Skip("requires nonroot mock owner")
+	}
+	if _, err := exec.LookPath("openssl"); err != nil {
+		t.Skip("requires openssl")
+	}
+	root := fixture[string](t)(os.MkdirTemp("/tmp", "join-signed-"))
+	defer os.RemoveAll(root)
+	home := root + "/auth"
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	label := "family-" + digest(enrollmentUser)[:16]
+	ticket := strings.Repeat("c", 64)
+	if err := os.MkdirAll(root+"/test/access", 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(root+"/"+name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("test/permit", fmt.Sprintf("%s|%d", digest(ticket), time.Now().Unix()+3600))
+	write("calendars.json", `{"Code":1000,"Calendars":[{"ID":"original","Members":[{"Email":"fixture@example.invalid","Name":"Mine","Color":"#273eb2"}]}]}`)
+	_, _, pub := mailFixture(t)
+	write("keys.json", string(driveJSON(record{"Code": 1000, "RecipientType": 1, "Keys": []record{{"PublicKey": pub}}})))
+	cert, key, ca := generateProfileSignChain(t, root)
+	socket := root + "/socket"
+	listener := fixture[*net.UnixListener](t)(net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"}))
+	defer listener.Close()
+	serve := func(sign bool) *exec.Cmd {
+		file := fixture[*os.File](t)(listener.File())
+		defer file.Close()
+		cmd := exec.Command(bin, "--web-join")
+		cmd.ExtraFiles = []*os.File{file}
+		cmd.Env = []string{"PROTONSYNC_AUTH_DIR=" + home, "PROTONSYNC_MOCK_DIR=" + root, "VM_ENROLL_FIXTURE=1",
+			"PROTONSYNC_JOIN_FP=" + strings.Repeat("F", 40), "PROTONSYNC_REMOTE_LABEL=" + label,
+			fmt.Sprintf("PROTONSYNC_JOIN_WORKER=%d", os.Getuid()+1), "PROTONSYNC_AUTH_HOST=auth.example.invalid",
+			"PROTONSYNC_MCP_HOST=mcp.example.invalid", "PROTONSYNC_DAV_HOST=dav.example.invalid"}
+		if sign {
+			cmd.Env = append(cmd.Env, "PROTONSYNC_PROFILE_SIGN_CERT="+cert, "PROTONSYNC_PROFILE_SIGN_KEY="+key)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+		return cmd
+	}
+	nonce := ""
+	var cookies []*http.Cookie
+	call := func(action string, fields record) record {
+		t.Helper()
+		c := fixture[net.Conn](t)(net.Dial("unix", socket))
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(10 * time.Second))
+		fields["action"] = action
+		fields["ticket"] = ticket
+		if action != "begin" && nonce != "" {
+			fields["nonce"] = nonce
+		}
+		data := driveJSON(fields)
+		fmt.Fprintf(c, "POST /join/%s HTTP/1.1\r\nHost: auth.example.invalid\r\nOrigin: https://auth.example.invalid\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", label, len(data), data)
+		resp := fixture[*http.Response](t)(http.ReadResponse(bufio.NewReader(c), nil))
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected %s response %d", action, resp.StatusCode)
+		}
+		if action == "approve" {
+			cookies = resp.Cookies()
+		}
+		var result record
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	finish := func(sign bool) (record, []byte) {
+		t.Helper()
+		cmd := serve(sign)
+		begin := call("begin", record{"address": enrollmentUser})
+		nonce = begin["nonce"].(string)
+		info := begin["info"].(map[string]any)
+		auth := fixture[*srp.Auth](t)(srp.NewAuth(4, enrollmentUser, []byte(enrollmentPassword), info["Salt"].(string), info["Modulus"].(string), info["ServerEphemeral"].(string)))
+		proofs := fixture[*srp.Proofs](t)(auth.GenerateProofs(2048))
+		challenge := call("proof", record{"client": proofs.ClientEphemeral, "proof": proofs.ClientProof})
+		if challenge["second"] != true {
+			t.Fatal("missing factor", challenge)
+		}
+		unlock := call("confirm", record{"factor": "123456"})
+		salt := fixture[[]byte](t)(base64.StdEncoding.DecodeString(unlock["salt"].(string)))
+		derived := fixture[[]byte](t)(srp.MailboxPassword([]byte(enrollmentPassword), salt))
+		if choice := call("unlock", record{"derived": string(derived[len(derived)-31:])}); choice["step"] != "approve" {
+			t.Fatal("no consent prompt", choice)
+		}
+		done := call("approve", record{"consent": true, "permissions": record{"iphone": true}, "calendars": []string{}})
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		if done["iphone_profile"] != true || len(cookies) != 1 {
+			t.Fatal("missing profile handoff", done)
+		}
+		getter := serve(sign)
+		c := fixture[net.Conn](t)(net.Dial("unix", socket))
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		fmt.Fprintf(c, "GET /join/%s?iphone.mobileconfig HTTP/1.1\r\nHost: auth.example.invalid\r\nCookie: %s=%s\r\n\r\n", label, cookies[0].Name, cookies[0].Value)
+		resp := fixture[*http.Response](t)(http.ReadResponse(bufio.NewReader(c), nil))
+		defer resp.Body.Close()
+		body := fixture[[]byte](t)(io.ReadAll(resp.Body))
+		if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/x-apple-aspen-config" {
+			t.Fatalf("profile response %d", resp.StatusCode)
+		}
+		if err := getter.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		return done, body
+	}
+
+	done, signed := finish(true)
+	if done["signed"] != true {
+		t.Fatal("approval omitted signed profile flag", done)
+	}
+	if bytes.HasPrefix(signed, []byte("<?xml ")) {
+		t.Fatal("signed profile was served as raw XML")
+	}
+	signedPath := filepath.Join(root, "signed.der")
+	xmlPath := filepath.Join(root, "verified.xml")
+	if err := os.WriteFile(signedPath, signed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	verify := exec.Command("openssl", "cms", "-verify", "-inform", "DER", "-in", signedPath, "-CAfile", ca, "-purpose", "any", "-out", xmlPath)
+	if out, err := verify.CombinedOutput(); err != nil {
+		t.Fatalf("CMS verify failed: %v\n%s", err, out)
+	}
+	xml := string(fixture[[]byte](t)(os.ReadFile(xmlPath)))
+	if !strings.HasPrefix(xml, "<?xml ") || !strings.Contains(xml, "com.apple.carddav.account") || !strings.Contains(xml, label) {
+		t.Fatal("verified CMS payload is not the mobileconfig XML", xml)
+	}
+	if strings.Contains(xml, enrollmentUser) || strings.Contains(xml, enrollmentPassword) {
+		t.Fatal("secret in signed profile")
+	}
+
+	if err := os.RemoveAll(home); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(root+"/test/access", 0700); err != nil {
+		t.Fatal(err)
+	}
+	write("test/permit", fmt.Sprintf("%s|%d", digest(ticket), time.Now().Unix()+3600))
+	nonce = ""
+	cookies = nil
+	unsignedDone, unsigned := finish(false)
+	if unsignedDone["signed"] != nil {
+		t.Fatal("unsigned fallback claimed a signature", unsignedDone)
+	}
+	if !bytes.HasPrefix(unsigned, []byte("<?xml ")) || !strings.Contains(string(unsigned), "com.apple.carddav.account") {
+		t.Fatal("unsigned fallback did not return XML")
+	}
+}
+
