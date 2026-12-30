@@ -706,6 +706,9 @@ upgrade() {
     printf 'Remote executable and proxy snapshot: %s\n' "$backup"
     cp -a "$bin" "$backup/bin"
     cp -a "$etc/auth" "$backup/auth"
+    if [[ -f $units/psr-sync.path ]]; then
+        systemctl stop psr-sync.path
+    fi
     systemctl stop psr-sync.timer psr-sync.service psr-family.service
     if [[ -f $units/psr-welcome.socket ]]; then
         systemctl disable --now psr-welcome.socket
@@ -738,11 +741,14 @@ upgrade() {
     done
     systemctl restart psr-config.service
     reconcile_profile_sign_members restart
+    write_units
+    systemctl daemon-reload
     systemctl start psr-family.service
     migrate_member_units
     recover_members
     caddy validate --config /etc/caddy/Caddyfile >/dev/null
     systemctl reload caddy
+    systemctl enable --now psr-sync.path
     systemctl start psr-sync.timer
     status
 }
@@ -790,8 +796,8 @@ UNIT
     echo '# No enrolled devices yet' > "$etc/dav/initial.caddy"
     write_units
     systemctl daemon-reload
-    systemctl enable --now psr-config.service psr-family.service psr-sync.timer
-    systemctl is-active psr-family.service psr-sync.timer psr-config.service
+    systemctl enable --now psr-config.service psr-family.service psr-sync.timer psr-sync.path
+    systemctl is-active psr-family.service psr-sync.timer psr-sync.path psr-config.service
 }
 startup() {
     load_config "$etc/remote.yaml"
@@ -910,6 +916,16 @@ AccuracySec=5s
 [Install]
 WantedBy=timers.target
 UNIT
+    cat > "$units/psr-sync.path" <<UNIT
+[Unit]
+Requires=psr-config.service
+After=psr-config.service
+[Path]
+PathModified=$base/receiver/.tickets
+Unit=psr-sync.service
+[Install]
+WantedBy=multi-user.target
+UNIT
 }
 apply() {
     local record label
@@ -933,6 +949,7 @@ apply() {
     restart_profile_sign_joins
     systemctl start psr-family.service
     systemctl restart psr-sync.timer
+    systemctl enable --now psr-sync.path
     for record in "$etc"/ready/family-*; do
         [[ -f $record ]] || continue
         systemctl restart "psr-${record##*/}.socket"
@@ -1012,7 +1029,7 @@ migrate_member_units() {
     done
 }
 status() {
-    systemctl is-active psr-family.service psr-sync.timer psr-config.service
+    systemctl is-active psr-family.service psr-sync.timer psr-sync.path psr-config.service
     local record label home
     for record in "$etc"/ready/family-*; do
         [[ -f $record ]] || continue
