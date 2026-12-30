@@ -33,6 +33,33 @@ jobs:
           arch: ${{ matrix.arch }}
           sha: ${{ matrix.sha }}
           runner-temp: ${{ runner.temp }}
+      # Reuse the signed Ubuntu index from setup. Only the systemd fixture needs Caddy.
+      - name: Identify the Ubuntu Caddy package
+        id: caddy
+        run: |
+          digest=$(apt-cache --no-all-versions show caddy | awk '/^SHA256: / {print $2}')
+          [[ $digest =~ ^[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/fixture/caddy.deb
+          key: caddy-${{ matrix.arch }}-${{ steps.caddy.outputs.digest }}
+      - name: Prepare the disposable host fixture
+        run: |
+          mkdir -p "$RUNNER_TEMP/fixture"
+          cd "$RUNNER_TEMP/fixture"
+          if [[ ! -f caddy.deb ]]; then
+            apt-get download caddy
+            mv caddy_*.deb caddy.deb
+          fi
+          echo "${{ steps.caddy.outputs.digest }}  caddy.deb" > caddy.sha256
+          sha256sum --check caddy.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: caddy-${{ matrix.arch }}
+          path: ${{ runner.temp }}/fixture
+          if-no-files-found: error
+          compression-level: 0
       - name: Check application sources and build the native distribution
         run: |
           git ls-files -z | native/check-sources.sh
@@ -165,10 +192,17 @@ jobs:
         with:
           name: suite-linux-${{ matrix.arch }}
           path: verified
+      - uses: actions/download-artifact@v4
+        with:
+          name: caddy-${{ matrix.arch }}
+          path: fixture
       - name: Verify installation on a disposable runner
         run: |
-          sudo apt-get update
-          sudo apt-get install -y jq openssl
+          (cd fixture && sha256sum --check caddy.sha256)
+          if ! command -v jq >/dev/null || ! command -v openssl >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y jq openssl
+          fi
           mkdir -p dist
           cp "verified/protonsync-suite-linux-${{ matrix.arch }}.tar.gz" "dist/protonsync-native-linux-${{ matrix.arch }}.tar.gz"
           install -m755 verified/test-alias-peer dist/test-alias-peer
@@ -177,7 +211,7 @@ jobs:
           sudo bash tests/native_install_linux.sh --disposable-guest
           sudo bash tests/native_access_linux.sh --disposable-guest
           sudo bash tests/native_upgrade_linux.sh --disposable-guest "$PWD/protonsync-native"
-          sudo bash native/remote-linux-test.sh --disposable-guest
+          sudo bash native/remote-linux-test.sh --disposable-guest "$PWD/fixture/caddy.deb"
 
   tini:
     needs: offline

@@ -6,8 +6,12 @@ suite=$PWD/protonsync-native
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
-apt-get download caddy
-dpkg-deb -x caddy_*.deb pkg
+if [[ -n ${2:-} ]]; then
+    dpkg-deb -x "$2" pkg
+else
+    apt-get download caddy
+    dpkg-deb -x caddy_*.deb pkg
+fi
 install -m755 pkg/usr/bin/caddy /usr/local/bin/caddy
 useradd --system -U -m -s /usr/sbin/nologin caddy
 mkdir /etc/caddy
