@@ -42,6 +42,27 @@ priv fn verify_member(proof:str,key:[u8;32],sender:str,origin:str,hash:str,agent
     "{\"agents\":$agents,\"claims\":${claims.root().encode()},\"sender\":${quoted(sender)},\"origin\":${quoted(origin)},\"now\":$now,\"policy\":\"$hash\"}"
 }
 
+// Rewrite a private trigger so the root reconcile path unit can publish the
+// matching permit without waiting for the periodic timer. Ticket reads must
+// not touch this file, or reconcile would retrigger itself.
+priv fn family_signal_tickets(dir:std.os.DirFd) -> bool needs {std.sys.Clock,std.os.Libc} {
+    let flags=std.os.O_WRONLY|std.os.O_CREAT|std.os.O_TRUNC|std.os.o_nofollow()|std.os.O_CLOEXEC|std.os.O_NONBLOCK
+    let fd=dir.open_at_bytes(std.bytes.of_str(".tickets"),flags,0o600) ?? return false
+    let uid=std.os.current_euid() ?? 0
+    let ok=try {
+        let st=fd.fstat()?
+        if uid==0 || std.sys.stat_uid(st)!=uid || std.sys.stat_mode(st)!=0o100600 || std.sys.stat_nlink(st)!=1 {false}
+        else {
+            let stamp=(std.time.wall_ns()/1000000000).to_u64()
+            std.os.write_all(fd,std.bytes.of_str("$stamp\n"))?
+            std.os.sync(fd)?
+            true
+        }
+    } catch {_=>false}
+    let closed=try {std.os.close(move fd)?;true} catch {_=>false}
+    ok && closed
+}
+
 fn family_storage(root:str,req:std.json.DocNode) -> str needs {std.sys.Clock,InviteDB,std.os.Libc} {
     let dir=owner_directory(root) ?? return ""
     defer dir.close_quiet()
@@ -113,6 +134,7 @@ fn family_storage(root:str,req:std.json.DocNode) -> str needs {std.sys.Clock,Inv
     }
     if prior!="" {
         if agents && (prior!=label || !ledger_exec(db,"COMMIT",[])) {return ""}
+        if agents {let _=family_signal_tickets(dir)}
         return prior.clone()
     }
     if !member_record(mut members,label,address) {return ""}
@@ -122,6 +144,7 @@ fn family_storage(root:str,req:std.json.DocNode) -> str needs {std.sys.Clock,Inv
     } catch {err=>err.code==std.os.ENOENT}
     if !absent || !ledger_exec(db,"INSERT INTO members VALUES(?,?,?)",[label.clone(),address,origin]) ||
         !ledger_exec(db,"COMMIT",[]) {return ""}
+    if agents {let _=family_signal_tickets(dir)}
     label
 }
 

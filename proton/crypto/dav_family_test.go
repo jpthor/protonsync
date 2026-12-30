@@ -115,12 +115,42 @@ func TestDAVFamily(t *testing.T) {
 	}
 	data := driveJSON([]any{"protonsync-agent-join-v2", origin, sender, recipient, now})
 	agentProof := fmt.Sprintf("%x.%x", data, ed25519.Sign(key, data))
+	if _, err := os.Lstat(filepath.Join(dir, ".tickets")); !os.IsNotExist(err) {
+		t.Fatal("DAV registration wrote a ticket trigger")
+	}
 	if call(agentProof) != expected || call(agentProof) != expected {
 		t.Fatal("agent receipt or replay")
+	}
+	trigger, err := os.ReadFile(filepath.Join(dir, ".tickets"))
+	if err != nil || len(strings.TrimSpace(string(trigger))) == 0 {
+		t.Fatal("agent ticket did not signal reconcile", err)
+	}
+	info, err := os.Lstat(filepath.Join(dir, ".tickets"))
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("ticket trigger mode", err)
+	}
+	before := info.ModTime()
+	time.Sleep(1100 * time.Millisecond)
+	if call(agentProof) != expected {
+		t.Fatal("replayed agent ticket")
+	}
+	replayed, err := os.Lstat(filepath.Join(dir, ".tickets"))
+	if err != nil || !replayed.ModTime().After(before) {
+		t.Fatal("reissued ticket did not refresh the trigger", err)
 	}
 	index := exec.Command(bin, "--family-agents")
 	index.Env = []string{"PROTONSYNC_DAV_FAMILY_DIR=" + dir}
 	if got := string(fixture[[]byte](t)(index.Output())); strings.TrimSpace(got) != fmt.Sprintf("[%q]", expected) {
 		t.Fatal("unexpected slot index")
+	}
+	tickets := exec.Command(bin, "--family-tickets")
+	tickets.Env = []string{"PROTONSYNC_DAV_FAMILY_DIR=" + dir}
+	listed := strings.TrimSpace(string(fixture[[]byte](t)(tickets.Output())))
+	if !strings.Contains(listed, expected+"|") {
+		t.Fatal("ticket index missing registered slot", listed)
+	}
+	afterList, err := os.Lstat(filepath.Join(dir, ".tickets"))
+	if err != nil || !afterList.ModTime().Equal(replayed.ModTime()) {
+		t.Fatal("listing tickets rewrote the trigger", err)
 	}
 }

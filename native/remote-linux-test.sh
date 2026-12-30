@@ -47,6 +47,7 @@ hex() { od -An -v -tx1 | tr -d ' \n'; }
 key=$(openssl pkey -in test.key -pubout -outform DER | tail -c 32 | hex)
 sed -e "s|pending|$key|" -e "s|bot@|invites@|" -e "s|5242|15242|" "$suite/remote.example.yaml" > remote.yaml
 "$suite/remote.sh" install "$PWD/remote.yaml"
+systemctl is-active --quiet psr-sync.path
 systemctl stop psr-sync.timer psr-sync.service
 cmp "$suite/LICENSE" /opt/protonsync-remote/licenses/ProtonSync-LICENSE
 systemctl start caddy
@@ -57,6 +58,7 @@ printf '%s\n' 'outdated portal' >/opt/protonsync-remote/portal/index-join.html
 printf '%s\n' 'outdated notice' >/opt/protonsync-remote/licenses/ProtonSync-NOTICE
 "$suite/remote.sh" upgrade
 cmp "$suite/NOTICE" /opt/protonsync-remote/licenses/ProtonSync-NOTICE
+systemctl is-active --quiet psr-sync.path
 systemctl stop psr-sync.timer psr-sync.service
 cmp /etc/protonsync-remote/remote.yaml remote.yaml
 http auth connect.txt > client
@@ -70,6 +72,12 @@ printf '["protonsync-agent-join-v2","https://auth.example.invalid","invites@exam
 sig=$(openssl pkeyutl -sign -inkey test.key -rawin -in claims | hex)
 label=family-$(printf test@example.invalid | sha256sum | cut -c1-16)
 [[ $(http auth family/agents -H 'Content-Type: application/octet-stream' --data-binary "$(hex < claims).$sig") == "$label" ]]
+# The periodic timer is stopped. The path unit must publish the permit.
+for _ in $(seq 1 90); do
+    [[ -f /var/lib/protonsync-remote/$label/permit && -f /etc/protonsync-remote/ready/$label ]] && break
+    sleep 1
+done
+[[ -f /var/lib/protonsync-remote/$label/permit && -f /etc/protonsync-remote/ready/$label ]]
 "$suite/remote.sh" reconcile
 "$suite/remote.sh" reconcile
 http auth join.js > js
@@ -209,5 +217,16 @@ chmod 600 "$store/profile-sign.test.key"
 /opt/protonsync-remote/remote.sh reconcile
 [[ $(sha256sum /run/protonsync-remote/profile-sign.crt | cut -d' ' -f1) == "$custom" ]]
 [[ $(sha256sum /etc/protonsync-remote/profile-sign.crt | cut -d' ' -f1) == "$custom" ]]
-systemctl stop psr-family.service "psjoin-$label.socket" "psjoin-$label.service" "psdav-$label.socket" "psr-$label.socket" caddy.service
+# Re-issued tickets must refresh the permit without waiting for the timer.
+old_permit=$(cat "/var/lib/protonsync-remote/$label/permit")
+sleep 1
+printf '["protonsync-agent-join-v2","https://auth.example.invalid","invites@example.invalid","test@example.invalid",%s]' "$(date +%s)" > claims
+sig=$(openssl pkeyutl -sign -inkey test.key -rawin -in claims | hex)
+[[ $(http auth family/agents -H 'Content-Type: application/octet-stream' --data-binary "$(hex < claims).$sig") == "$label" ]]
+for _ in $(seq 1 90); do
+    [[ $(cat "/var/lib/protonsync-remote/$label/permit") != "$old_permit" ]] && break
+    sleep 1
+done
+[[ $(cat "/var/lib/protonsync-remote/$label/permit") != "$old_permit" ]]
+systemctl stop psr-sync.path psr-family.service "psjoin-$label.socket" "psjoin-$label.service" "psdav-$label.socket" "psr-$label.socket" caddy.service
 echo 'Signed invite, systemd provisioning and Caddy routing passed'

@@ -195,10 +195,11 @@ The direct invitation link works without this optional homepage change.
    submission, not completed enrollment. Do not poll for replies or call
    `verify_dav_reply` in agent mode. Legacy phone invitations keep their
    existing reply-based flow.
-3. The systemd timer prepares the account with a locked, non-login
-   service identity, encryption key, isolated sockets and Caddy routes.
-   Allow one timer interval. Check the redacted status if provisioning
-   stalls. An inactive owner is normal until approval. Status also reports
+3. The receiver records the ticket and signals an immediate reconcile.
+   systemd prepares the account with a locked, non-login service identity,
+   encryption key, isolated sockets and Caddy routes. The periodic timer
+   remains a fallback if that signal is missed. Check the redacted status
+   if provisioning stalls. An inactive owner is normal until approval. Status also reports
    each member DAV and join socket or service, and marks enrollment as
    `pending`, `ready` or `invalid`. A phone that connects before enrollment
    receives `401` until the member finishes setup. Upgrade and the periodic
@@ -334,6 +335,9 @@ Never request the connection file or expose it to a shared bot.
 The installer saves /etc/protonsync-remote/remote.yaml as root with mode 0600.
 At boot psr-config.service validates it and prepares worker hosts and receiver
 settings before activation. Missing or invalid settings prevent startup.
+`psr-sync.path` watches the receiver ticket trigger and starts
+`psr-sync.service` as soon as a family invite is issued or re-issued.
+`psr-sync.timer` still reconciles on the configured interval.
 For changes, back up the YAML, drain requests and validate the edited file
 with `sudo /opt/protonsync-remote/remote.sh check /etc/protonsync-remote/remote.yaml`.
 Use `sudo /opt/protonsync-remote/remote.sh apply` in a maintenance window to
