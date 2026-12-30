@@ -198,8 +198,13 @@ The direct invitation link works without this optional homepage change.
 3. The systemd timer prepares the account with a locked, non-login
    service identity, encryption key, isolated sockets and Caddy routes.
    Allow one timer interval. Check the redacted status if provisioning
-   stalls. An inactive owner is normal until approval. Never open the
-   invitation link or request an authentication value from the member.
+   stalls. An inactive owner is normal until approval. Status also reports
+   each member DAV and join socket or service, and marks enrollment as
+   `pending`, `ready` or `invalid`. A phone that connects before enrollment
+   receives `401` until the member finishes setup. Upgrade and the periodic
+   reconcile reset failed member DAV sockets after that window and leave
+   intentionally stopped sockets inactive. Never open the invitation link
+   or request an authentication value from the member.
 
 ## In the member's browser
 

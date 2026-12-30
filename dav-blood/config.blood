@@ -6,6 +6,45 @@ fn private_config(dir: str) -> str needs { std.os.Libc } fails { std.os.Errno } 
     private_file(dir,"config.json",65536)?
 }
 
+// Socket-activated family DAV may start before enrollment writes config.json.
+// Absence is pending. Any other unexpected layout stays fail-closed.
+@derive(Copy, Eq)
+enum DavConfigState { Pending, Unsafe, Invalid, Ready }
+
+fn classify_dav_config(dir: str) -> DavConfigState needs { std.os.Libc } {
+    if !dir.starts_with("/") || dir.ends_with("/") { return .Unsafe }
+    let .Some(uid) = std.os.current_euid() else { return .Unsafe }
+    let owner = try { std.os.lstat(dir)? } catch { e => return if e.code == std.os.ENOENT { .Pending } else { .Unsafe } }
+    if std.sys.stat_uid(owner) != uid || std.sys.stat_mode(owner) != 0o040700 { return .Unsafe }
+    let entry = try { std.os.lstat("$dir/config.json")? } catch { e => return if e.code == std.os.ENOENT { .Pending } else { .Unsafe } }
+    let mode = std.sys.stat_mode(entry)
+    if std.sys.stat_uid(entry) != uid || (mode != 0o100600 && mode != 0o100400) ||
+        std.sys.stat_nlink(entry) != 1 || std.sys.stat_size(entry) <= 0 || std.sys.stat_size(entry).to_u64() > 65536 {
+        return .Unsafe
+    }
+    let raw = private_config(dir) ?? return .Unsafe
+    if raw == "" { return .Unsafe }
+    if parse_config(raw).is_none() { return .Invalid }
+    .Ready
+}
+
+fn dav_startup_category(state: DavConfigState) -> str {
+    match state {
+        .Pending => "pending-enrollment",
+        .Unsafe => "unsafe-config",
+        .Invalid => "invalid-config",
+        .Ready => "ready",
+    }
+}
+
+test "DAV startup categories stay fixed and sanitized" {
+    assert dav_startup_category(.Pending) == "pending-enrollment"
+    assert dav_startup_category(.Unsafe) == "unsafe-config"
+    assert dav_startup_category(.Invalid) == "invalid-config"
+    assert dav_startup_category(.Ready) == "ready"
+    assert !dav_startup_category(.Pending).contains("/")
+}
+
 fn private_file(dir:str, name:str, limit:u64) -> str needs { std.os.Libc } fails { std.os.Errno } {
     if !dir.starts_with("/") || dir.ends_with("/") { return "" }
     let .Some(uid) = std.os.current_euid() else { return "" }

@@ -83,6 +83,16 @@ dir=/var/lib/protonsync-remote/$label/access
 [[ $(getent passwd "$owner" | cut -d: -f7) == /usr/sbin/nologin ]]
 if runuser -u psr-family -- test -r "$dir"; then exit 1; fi
 ! systemctl is-active --quiet "$owner.service"
+pending_auth="Basic $(printf '%s:pending' "$label" | base64 -w0)"
+"$suite/remote.sh" status > status
+grep -F "$label owner=pso-$label" status | grep -F 'enrollment=pending' | grep -F 'dav_socket=active'
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    code=$(http dav .well-known/carddav -H "Authorization: $pending_auth" -D headers -o /dev/null -w '%{http_code}')
+    [[ $code == 401 ]]
+    grep -Fiq 'WWW-Authenticate: Basic realm="ProtonSync"' headers
+done
+systemctl is-active --quiet "psdav-$label.socket"
+! systemctl is-failed --quiet "psdav-$label.socket"
 # Only this disposable host gets a synthetic phone. Exercise the same Caddy
 # Basic routing, Unix listener and multi-calendar discovery used on iOS.
 home="/home/$owner/.local/share/protonsync-auth"
@@ -102,11 +112,32 @@ JSON
 printf '{"%s":{"title":"Personal","color":"#273EB2"}}' "$first" > labels.json
 install -m600 -o "$owner" phone.json "$home/config.json"
 install -m600 -o "$owner" labels.json "$home/calendar-labels.json"
+"$suite/remote.sh" status > status
+grep -F "$label owner=pso-$label" status | grep -F 'enrollment=ready'
 [[ $(http dav .well-known/caldav -H "Authorization: $auth" -X PROPFIND -H 'Depth: 0' -o /dev/null -w '%{http_code}') == 307 ]]
 [[ $(http dav protonsync/ -H "Authorization: $auth" -X PROPFIND -H 'Depth: 1' -o discovery -w '%{http_code}') == 207 ]]
 for prop in 'calendar-home-set' 'Personal' 'Team' '#273EB2FF' '#8080FFFF' '/protonsync/calendar-2/'; do
     grep -Fq "$prop" discovery
 done
+install -d "/etc/systemd/system/psdav-$label.service.d"
+printf '[Service]\nExecStart=\nExecStart=/bin/false\n' > "/etc/systemd/system/psdav-$label.service.d/fail.conf"
+systemctl daemon-reload
+systemctl stop "psdav-$label.service" || true
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do
+    http dav .well-known/carddav -H "Authorization: $auth" -o /dev/null -w '%{http_code}' >/dev/null || true
+done
+systemctl is-failed --quiet "psdav-$label.socket" || systemctl is-failed --quiet "psdav-$label.service"
+rm -f "/etc/systemd/system/psdav-$label.service.d/fail.conf"
+rmdir "/etc/systemd/system/psdav-$label.service.d"
+systemctl daemon-reload
+"$suite/remote.sh" reconcile
+systemctl is-active --quiet "psdav-$label.socket"
+[[ $(http dav .well-known/caldav -H "Authorization: $auth" -X PROPFIND -H 'Depth: 0' -o /dev/null -w '%{http_code}') == 307 ]]
+systemctl stop "psdav-$label.socket" "psdav-$label.service"
+"$suite/remote.sh" reconcile
+! systemctl is-active --quiet "psdav-$label.socket"
+systemctl start "psdav-$label.socket"
+[[ $(http dav .well-known/caldav -H "Authorization: $auth" -X PROPFIND -H 'Depth: 0' -o /dev/null -w '%{http_code}') == 307 ]]
 systemctl stop "psdav-$label.socket" "psdav-$label.service"
 status_out=$(/opt/protonsync-remote/remote.sh status || true)
 grep -Fxq 'profile_sign=off' <<<"$status_out"

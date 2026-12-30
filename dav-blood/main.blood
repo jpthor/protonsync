@@ -34,15 +34,26 @@ fn launch()->u8 needs {std.tasks.Tasks,std.os.Libc,std.sys.Env,std.sys.Stdio,std
             let .Some(valid) = configured_port(text) else { return 2 }
             port = valid
         }
-        let raw = private_config(dir) ?? return 3
-        let .Some(cfg) = parse_config(raw) else { return 3 }
+        if std.sys.Env.var("PROTONSYNC_DAV_ACTIVATED")==.Some("1") {
+            if setting.is_some() {return 2}
+            return serve_family_activated(dir) ?? 3
+        }
+        let state = classify_dav_config(dir)
+        if !(state is .Ready) {
+            note_dav_startup(state)
+            return 3
+        }
+        let raw = private_config(dir) ?? {
+            note_dav_startup(.Unsafe)
+            return 3
+        }
+        let .Some(cfg) = parse_config(raw) else {
+            note_dav_startup(.Invalid)
+            return 3
+        }
         let index = mounted_store(cfg,std.perf.now_ns())
         index.config_dir = move dir
         index.binding_id = binding(cfg)
-        if std.sys.Env.var("PROTONSYNC_DAV_ACTIVATED")==.Some("1") {
-            if setting.is_some() {return 2}
-            return serve_activated(mut index) ?? 3
-        }
         return serve_configured(mut index,port) ?? 1
     }
     if setting.is_some() || (std.sys.Env.var("PROTONSYNC_DAV_SYNTHETIC") ?? "") != "1" { return 2 }
@@ -55,9 +66,69 @@ fn launch()->u8 needs {std.tasks.Tasks,std.os.Libc,std.sys.Env,std.sys.Stdio,std
     run(mut store, 0,mut family) ?? 1
 }
 
-priv fn serve_activated(mut index:Store) -> u8 needs {std.tasks.Tasks,std.sys.Random,std.sys.Clock,std.os.Libc} fails {std.os.Errno} {
+fn note_dav_startup(state:DavConfigState) needs {std.sys.Stdio} {
+    std.sys.Stdio.eprintln("dav-startup: ${dav_startup_category(state)}")
+}
+
+priv fn load_ready_store(dir:str) -> Store needs {std.os.Libc} fails {std.os.Errno} {
+    let raw=private_config(dir)?
+    let .Some(cfg)=parse_config(raw) else {return empty_store(0)}
+    let index=mounted_store(cfg,std.perf.now_ns())
+    index.config_dir=dir.clone()
+    index.binding_id=binding(cfg)
+    index
+}
+
+priv fn serve_family_activated(dir:str) -> u8 needs {std.tasks.Tasks,std.sys.Random,std.sys.Clock,std.os.Libc,std.sys.Stdio} fails {std.os.Errno} {
     let server=std.os.from_raw(3)
     defer std.os.close(move server)?
+    let state=classify_dav_config(dir)
+    if state is .Unsafe || state is .Invalid {
+        note_dav_startup(state)
+        return 3
+    }
+    if state is .Pending {
+        note_dav_startup(.Pending)
+        let pending=std.sync.Mutex.new(ServerState {store:empty_store(std.perf.now_ns()),family:FamilyState {},pending:true})
+        let idle_until=std.perf.now_ns()+120000000000
+        loop {
+            let current=classify_dav_config(dir)
+            if current is .Unsafe || current is .Invalid {
+                note_dav_startup(current)
+                let _=std.sync.Mutex.into_inner(move pending)
+                return 3
+            }
+            if current is .Ready {break}
+            let now=std.perf.now_ns()
+            if now>=idle_until {
+                let _=std.sync.Mutex.into_inner(move pending)
+                return 0
+            }
+            let remain_ms=((idle_until-now+999999)/1000000).to_i32()
+            let wait=if remain_ms<1000 {remain_ms} else {1000}
+            if std.os.term_poll(server.borrow().raw_fd(),std.os.POLLIN,wait)<=0 {continue}
+            if classify_dav_config(dir) is .Ready {break}
+            let client=std.os.unix_accept(server) ?? break
+            let _=serve(move client,pending) ?? false
+            idle_until=std.perf.now_ns()+120000000000
+        }
+        let _=std.sync.Mutex.into_inner(move pending)
+        if classify_dav_config(dir) is .Pending {return 0}
+    }
+    if !(classify_dav_config(dir) is .Ready) {
+        note_dav_startup(classify_dav_config(dir))
+        return 3
+    }
+    let index=load_ready_store(dir)?
+    if index.config_dir=="" || index.binding_id=="" {
+        note_dav_startup(.Invalid)
+        return 3
+    }
+    note_dav_startup(.Ready)
+    serve_activated(server,mut index)?
+}
+
+priv fn serve_activated(server:std.os.Fd,mut index:Store) -> u8 needs {std.tasks.Tasks,std.sys.Random,std.sys.Clock,std.os.Libc} fails {std.os.Errno} {
     let lock=std.os.open("${index.config_dir}/sync.lock",std.os.O_CREAT|std.os.O_CLOEXEC|std.os.O_WRONLY|std.os.O_NONBLOCK|std.os.o_nofollow(),0o600)?
     defer std.os.close(move lock)?
     let st=lock.fstat()?
@@ -148,6 +219,7 @@ struct ServerState {
     warming:Set<str> = Set.new<str>(),
     stop:bool=false,
     warm_skip:Map<str,i64> = Map.new<str,i64>(),
+    pending:bool = false,
 }
 
 fn listener(server:std.os.Fd,gate:std.sync.Mutex<ServerState>) needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
@@ -159,6 +231,7 @@ fn listener(server:std.os.Fd,gate:std.sync.Mutex<ServerState>) needs {std.sys.Ra
 
 fn prepare_request(mut state:ServerState,mut job:Pending,request:Request,body:str) -> str needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
     let req=request
+    if state.pending {return response("401 Unauthorized","WWW-Authenticate: Basic realm=\"ProtonSync\"\r\n","",false)}
     if !state.family.gateways.is_empty() {return site_route(mut state.setup,mut job,mut state.family,mut state.store,req,body)}
     if state.store.config_dir!="" {
         if browser_route(mut state.setup,state.store.config_dir,req,body) is .Some(reply) {return move reply}

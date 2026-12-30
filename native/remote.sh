@@ -478,7 +478,7 @@ UNIT
 # These two listeners share only the individual owner's security boundary.
 # Neither the agent nor another account can open either Unix socket.
 member_units() {
-    local label=$1 uid=$2 owner=pso-$1 home=/home/pso-$1 fp role name prefix
+    local label=$1 uid=$2 start=${3:-start} owner=pso-$1 home=/home/pso-$1 fp role name prefix
     fp=$(cat "$etc/users/$owner.fp")
     [[ $fp =~ ^[A-F0-9]{40}$ || $fp =~ ^[A-F0-9]{64}$ ]] || die "Missing service key"
     for role in join dav; do
@@ -493,8 +493,6 @@ RemoveOnStop=yes
 [Install]
 WantedBy=sockets.target
 UNIT
-        local join_err=null
-        [[ $role == join ]] && join_err=journal
         cat > "$units/$name.service" <<UNIT
 [Unit]
 Requires=psr-config.service
@@ -508,7 +506,7 @@ Slice=protonsyncremote.slice
 Environment=HOME=$home XDG_RUNTIME_DIR=/run/user/$uid PROTONSYNC_AUTH_DIR=$home/.local/share/protonsync-auth
 EnvironmentFile=/run/protonsync-remote/worker.env
 StandardOutput=null
-StandardError=$join_err
+StandardError=journal
 NoNewPrivileges=yes
 UMask=0077
 LimitCORE=0
@@ -547,7 +545,10 @@ CADDY
         fi
     done
     systemctl daemon-reload
-    systemctl enable --now "psjoin-$label.socket" "psdav-$label.socket"
+    systemctl enable "psjoin-$label.socket" "psdav-$label.socket"
+    if [[ $start == start ]]; then
+        systemctl start "psjoin-$label.socket" "psdav-$label.socket"
+    fi
 }
 member_key() {
     local owner=$1 uid=$2 home=/home/$1 fp
@@ -661,6 +662,7 @@ reconcile() {
     while IFS="|" read -r label pin expires; do
         if [[ -n $label ]]; then provision "$label" "$pin" "$expires"; fi
     done <<<"$list"
+    recover_members
     if [[ -f $etc/reload ]]; then
         caddy validate --config /etc/caddy/Caddyfile >/dev/null
         systemctl reload caddy
@@ -691,6 +693,11 @@ upgrade() {
         cmp -s libexec/protonsync-blood "$bin/protonsync-blood" && cmp -s libexec/protonsync-dav-blood "$bin/protonsync-dav-blood" &&
         [[ -d $bin/licenses ]] && diff -qr licenses "$bin/licenses" >/dev/null &&
         diff -qr -x connect.txt portal "$bin/portal" >/dev/null && [[ -s $bin/portal/connect.txt ]]; then
+        recover_members
+        migrate_member_units
+        recover_members
+        caddy validate --config /etc/caddy/Caddyfile >/dev/null
+        systemctl reload caddy
         status
         return
     fi
@@ -732,6 +739,8 @@ upgrade() {
     systemctl restart psr-config.service
     reconcile_profile_sign_members restart
     systemctl start psr-family.service
+    migrate_member_units
+    recover_members
     caddy validate --config /etc/caddy/Caddyfile >/dev/null
     systemctl reload caddy
     systemctl start psr-sync.timer
@@ -928,16 +937,92 @@ apply() {
         [[ -f $record ]] || continue
         systemctl restart "psr-${record##*/}.socket"
     done
+    recover_members
     caddy validate --config /etc/caddy/Caddyfile >/dev/null
     systemctl reload caddy
 }
-status() {
-    systemctl is-active psr-family.service psr-sync.timer psr-config.service
+unit_state() {
+    local state
+    state=$(systemctl is-active "$1" 2>/dev/null || true)
+    [[ -n $state ]] || state=unknown
+    printf '%s' "$state"
+}
+enrollment_state() {
+    local home=$1 mode uid size
+    if [[ -L $home || ( -e $home && ! -d $home ) ]]; then
+        printf 'invalid'
+        return
+    fi
+    if [[ ! -e $home && ! -L $home ]]; then
+        printf 'pending'
+        return
+    fi
+    [[ $(stat -c '%a' "$home") == 700 ]] || { printf 'invalid'; return; }
+    uid=$(stat -c '%u' "$home")
+    if [[ -L $home/config.json || ( -e $home/config.json && ! -f $home/config.json ) ]]; then
+        printf 'invalid'
+        return
+    fi
+    if [[ ! -e $home/config.json ]]; then
+        printf 'pending'
+        return
+    fi
+    mode=$(stat -c '%a' "$home/config.json")
+    size=$(stat -c '%s' "$home/config.json")
+    if [[ $mode != 600 && $mode != 400 ]] || [[ $(stat -c '%u' "$home/config.json") != "$uid" ]] ||
+       [[ $(stat -c '%h' "$home/config.json") != 1 ]] || (( size < 1 || size > 65536 )); then
+        printf 'invalid'
+        return
+    fi
+    jq -e 'type=="object"' "$home/config.json" >/dev/null 2>&1 || { printf 'invalid'; return; }
+    printf 'ready'
+}
+recover_socket() {
+    local socket=$1 service=${1%.socket}.service
+    if systemctl is-failed --quiet "$socket" || systemctl is-failed --quiet "$service"; then
+        systemctl reset-failed "$socket" "$service" >/dev/null 2>&1 || true
+        if ! systemctl is-active --quiet "$socket"; then
+            systemctl start "$socket" >/dev/null 2>&1 || true
+        fi
+    fi
+}
+recover_member() {
+    local label=$1
+    recover_socket "psdav-$label.socket"
+    recover_socket "psjoin-$label.socket"
+}
+recover_members() {
     local record label
     for record in "$etc"/ready/family-*; do
         [[ -f $record ]] || continue
         label=${record##*/}
-        printf '%s owner=pso-%s worker_uid=%s adapter=%s\n' "$label" "$label" "$(id -u "psr-$label")" "$(systemctl is-active "pso-$label.service")"
+        [[ $label =~ ^family-[0-9a-f]{16}$ ]] || die "Invalid label"
+        [[ -f $etc/users/pso-$label.fp ]] || continue
+        recover_member "$label"
+    done
+}
+migrate_member_units() {
+    local record label
+    for record in "$etc"/ready/family-*; do
+        [[ -f $record ]] || continue
+        label=${record##*/}
+        [[ $label =~ ^family-[0-9a-f]{16}$ ]] || die "Invalid label"
+        [[ -f $etc/users/pso-$label.fp ]] || continue
+        member_units "$label" "$(id -u "pso-$label")" nostart
+    done
+}
+status() {
+    systemctl is-active psr-family.service psr-sync.timer psr-config.service
+    local record label home
+    for record in "$etc"/ready/family-*; do
+        [[ -f $record ]] || continue
+        label=${record##*/}
+        home=/home/pso-$label/.local/share/protonsync-auth
+        printf '%s owner=pso-%s worker_uid=%s adapter=%s dav_socket=%s dav_service=%s join_socket=%s join_service=%s enrollment=%s\n' \
+            "$label" "$label" "$(id -u "psr-$label")" "$(unit_state "pso-$label.service")" \
+            "$(unit_state "psdav-$label.socket")" "$(unit_state "psdav-$label.service")" \
+            "$(unit_state "psjoin-$label.socket")" "$(unit_state "psjoin-$label.service")" \
+            "$(enrollment_state "$home")"
     done
     report_profile_sign_status
 }
