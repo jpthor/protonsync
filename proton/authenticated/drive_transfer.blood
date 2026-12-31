@@ -111,7 +111,7 @@ fn drive_store_in(mut a: Account,parent: DriveNode,name: str,encoded: str,mime: 
     let verify=obj(drive_api(mut a,"$base/links/$id/revisions/$rev/verification","GET",""))
     if verify.is_empty() {return "null"}
     let code=provider_string(verify.root(),"VerificationCode")
-    let .Some(data)=drive_seal_blocks(encoded,code,node,parent.signer,packet) else {return "null"}
+    let .Some(data)=drive_seal_blocks(encoded,code,node,parent.signer,packet,0) else {return "null"}
     let register="{\"AddressID\":${quoted(parent.address_id)},\"ShareID\":${quoted(parent.share)},\"LinkID\":\"$id\",\"RevisionID\":\"$rev\",\"BlockList\":${data.info}}"
     let upload=obj(drive_api(mut a,"/drive/blocks","POST",register))
     if upload.is_empty() {return "null"}

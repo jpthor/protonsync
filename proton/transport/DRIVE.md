@@ -173,3 +173,23 @@ Verify the new listing after a write, including on ambiguous acknowledgement.
 The provider contracts follow Proton's [volume listing](https://github.com/ProtonMail/WebClients/blob/main/packages/shared/lib/api/drive/volume.ts),
 [Trash response](https://github.com/ProtonMail/WebClients/blob/main/packages/shared/lib/interfaces/drive/volume.ts)
 and [restore method](https://github.com/ProtonMail/WebClients/blob/main/packages/shared/lib/api/drive/link.ts).
+
+### Resumable uploads for a new file
+
+`upload_file_block` accepts a nonempty file up to 128 MiB. To begin,
+supply a new relative path, total byte count and optional bare MIME type.
+Keep the returned transfer handle private. Only one upload can be active
+per account. Repeat the original fields and handle for every call.
+
+Supply `block` using the returned `next_block` and encode exactly 4 MiB
+of raw input as `content_base64`, except for the shorter final block.
+After an interrupted connection, query progress with the handle and
+original fields, omitting block and content. Resume at the indicated
+index only. Acknowledged blocks cannot be replayed. A successful final
+commit has `committed=true` and `verified=false`. Use `download_file_block`
+to verify the content against the source before reporting end-to-end success.
+
+The owner retains one cursor and encrypted draft metadata in memory for
+ten minutes since the last accepted block. Restart, expiry or an ambiguous
+provider write ends that transfer. An incomplete provider draft may remain.
+Check Drive before retrying. No automatic cleanup, overwrite or replay occurs.

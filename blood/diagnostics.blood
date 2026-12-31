@@ -57,6 +57,9 @@ test "untrusted contact diagnostics are sanitized and retain recovery details" {
 }
 
 fn mutation_error(obj:std.json.DocNode) -> str {
+    if string_field(obj,"write_error")=="drive-block" {
+        return "Drive upload stopped. Check for a draft or committed file before retrying. Do not replay the block."
+    }
     if string_field(obj,"write_error")=="drive-copy" {
         let completed=number(obj,"completed",0)
         let planned=number(obj,"planned",0)

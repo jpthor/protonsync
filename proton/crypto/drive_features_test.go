@@ -130,3 +130,104 @@ func TestDriveFeatureContracts(t *testing.T) {
 		})
 	}
 }
+
+func TestDriveMultipartRoundTrip(t *testing.T) {
+	grants := []string{"tree", "upload", "download"}
+	dir, write, _ := startDriveFixture(t, record{"drive_root": "/", "drive_grants": grants})
+	mcp := featureClient(t, dir, record{"services": []string{"drive"}, "grants": grants}, true)
+	key := func(route string) string { return fmt.Sprintf("drive-%x", sha256.Sum256([]byte(route))) }
+	capture := func(route string) []byte {
+		t.Helper()
+		file := filepath.Join(dir, key(route)+".request")
+		data := fixture[[]byte](t)(os.ReadFile(file))
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	const create = "POST /drive/shares/S/files"
+	const commit = "PUT /drive/shares/S/files/N/revisions/W"
+	const block = "POST /drive/blocks"
+	const upload = "upload_file_block"
+	const path = "new.dat"
+	parts := []string{strings.Repeat("x", 4<<20), strings.Repeat("z", 2<<20)}
+	const size = 6 << 20
+	write(key(create), record{"Code": 1000, "File": record{"ID": "N", "RevisionID": "W"}})
+	write(key("GET /drive/shares/S/links/N/revisions/W/verification"), record{"Code": 1000, "VerificationCode": []byte("check")})
+	write(key(commit), record{"Code": 1000})
+	args := record{"path": path, "total_bytes": size}
+	start := mcp(upload, args, true)
+	mcp(upload, args, false)
+	args["transfer"] = strings.Repeat("c", 64)
+	mcp(upload, args, false)
+	args["transfer"] = start["transfer"]
+	args["path"] = "different.dat"
+	mcp(upload, args, false)
+	args["path"] = path
+	args["block"] = 2
+	args["content_base64"] = "eA=="
+	mcp(upload, args, false)
+	args["block"] = 1
+	mcp(upload, args, false)
+	if _, err := os.Stat(dir + "/" + key(create) + ".request"); !os.IsNotExist(err) {
+		t.Fatal("invalid block wrote draft")
+	}
+	var blocks []record
+	for i, part := range parts {
+		dest := fmt.Sprintf("https://cdn.proton.me/new-%d", i)
+		write(key(block), record{"Code": 1000, "UploadLinks": []record{{"BareURL": dest, "Token": "fixture-block"}}})
+		write(key("POST "+dest), record{"Code": 1000})
+		args["block"] = i + 1
+		args["content_base64"] = base64.StdEncoding.EncodeToString([]byte(part))
+		progress := mcp(upload, args, true)
+		if progress["committed"] != (i == 1) || progress["verified"] != false {
+			t.Fatal("unexpected commit status")
+		}
+		delete(args, "block")
+		delete(args, "content_base64")
+		if mcp(upload, args, true)["next_block"] != progress["next_block"] {
+			t.Fatal("lost cursor")
+		}
+		var reg struct{ BlockList []record }
+		if err := json.Unmarshal(capture(block), &reg); err != nil || len(reg.BlockList) != 1 || reg.BlockList[0]["Index"] != float64(i+1) {
+			t.Fatal("invalid registration")
+		}
+		data := capture("POST " + dest)
+		digest := sha256.Sum256(data)
+		hash := base64.StdEncoding.EncodeToString(digest[:])
+		if reg.BlockList[0]["Hash"] != hash {
+			t.Fatal("upload hash mismatch")
+		}
+		if err := os.WriteFile(dir+"/"+key("GET "+dest), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		blocks = append(blocks, record{"Index": i + 1, "Hash": hash, "BareURL": dest, "Token": "fixture-block"})
+	}
+	var manifest struct {
+		BlockList         []record
+		ManifestSignature string
+	}
+	if err := json.Unmarshal(capture(commit), &manifest); err != nil || len(manifest.BlockList) != 2 || manifest.ManifestSignature == "" {
+		t.Fatal("incomplete manifest")
+	}
+	var link record
+	if err := json.Unmarshal(capture(create), &link); err != nil {
+		t.Fatal(err)
+	}
+	link["FileProperties"] = record{"ActiveRevision": record{"ID": "W"}, "ContentKeyPacket": link["ContentKeyPacket"]}
+	link["State"] = 1
+	link["LinkID"] = "N"
+	link["Type"] = 2
+	link["Size"] = size
+	write(key("GET /drive/shares/S/folders/R/children?Page=0&PageSize=100"), record{"Code": 1000, "Links": []record{link}})
+	req := record{"path": path}
+	for i, part := range parts {
+		write(key(fmt.Sprintf("GET /drive/shares/S/files/N/revisions/W?FromBlockIndex=%d&PageSize=50", i+1)), record{"Code": 1000, "Blocks": blocks[i:]})
+		read := mcp("download_file_block", req, true)
+		if read["base64"] != base64.StdEncoding.EncodeToString([]byte(part)) {
+			t.Fatal("readback differs")
+		}
+		req["block"] = read["next_block"]
+		req["revision"] = read["revision"]
+	}
+}

@@ -44,6 +44,7 @@ struct Account {
     calendar_delete: bool = false,
     grants: Vec<str> = [],
     drive_review: RuleReview = RuleReview {},
+    drive_upload_state: DriveUploadState = DriveUploadState {},
     mail_review: RuleReview = RuleReview {},
     review: RuleReview = RuleReview {},
     senders: Vec<str> = [],

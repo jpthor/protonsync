@@ -8,7 +8,7 @@ fn drive_operation(op: str, args: std.json.DocNode) -> bool {
         "list_file_versions" | "snapshot_file" | "restore_file_version" |
         "list_share_destinations" | "list_shared_files" | "share_file" | "unshare_file" => true,
         "probe" => provider_string(args,"service")=="drive",
-        "drive" | "search_files" | "download_file_block" | "stat_drive_item" | "download_file" | "upload_file" |
+        "drive" | "search_files" | "download_file_block" | "stat_drive_item" | "download_file" | "upload_file_block" | "upload_file" |
         "create_folder" | "rename_file" | "trash_file" | "copy_file" => true,
         _ => false,
     }
@@ -23,7 +23,7 @@ fn drive_permitted(grants: Vec<str>, op: str) -> bool {
         "probe" | "drive" => true,
         "stat_drive_item" | "search_files" => grants.contains("tree"),
         "download_file_block" | "download_file" => grants.contains("download"),
-        "upload_file" | "create_folder" => grants.contains("upload"),
+        "upload_file" | "create_folder" | "upload_file_block" => grants.contains("upload"),
         "rename_file" | "trash_file" => grants.contains("file_edit"),
         "copy_file" => grants.contains("upload") && grants.contains("download"),
         _ => false,
@@ -227,6 +227,7 @@ fn drive_request(mut a: Account, op: str, args: std.json.DocNode) -> str needs {
         "list_drive_acl" | "manage_drive_acl" => drive_acl(mut a,op,args),
         "probe" | "drive" | "search_files" => drive_listing(mut a,op,args),
         "rename_file" | "trash_file" | "create_folder" => drive_change(mut a,op,args),
+        "upload_file_block" => drive_upload_block(mut a,args),
         "download_file_block" => drive_read_block(mut a,args),
         "stat_drive_item" => drive_stat(mut a,args),
         "download_file" => {
