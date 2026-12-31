@@ -525,9 +525,12 @@ Old, foreign or invalid tokens require an initial sync.
 
 The configured loopback and enrolled socket-activated gateways each have
 four HTTP workers and allow up to three independent collection scans.
-A family service stays up during requests and active scans. Client traffic
-and background progress reset its 15-minute idle timer after enrollment. Failed retries
-without progress do not keep an unused service running indefinitely. The standalone server also enforces the lower
+A family service stays up during requests and while any collection is
+loading, syncing, or retrying with unfinished pages. The 15-minute idle
+countdown starts only after every collection is ready, or after a bounded
+failure backoff with no progress. Client traffic then renews that timer.
+Failed retries without progress do not keep an unused service running
+indefinitely. The standalone server also enforces the lower
 limit when `max_parallel` is below three. Up to two calendar REPORT or Depth 1
 PROPFIND requests can wait for an active scan of the same account and
 calendar. They wait up to 15 seconds, then recheck access and validate

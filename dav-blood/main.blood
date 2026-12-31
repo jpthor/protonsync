@@ -79,7 +79,7 @@ priv fn load_ready_store(dir:str) -> Store needs {std.os.Libc} fails {std.os.Err
     index
 }
 
-priv fn serve_family_activated(dir:str) -> u8 needs {std.tasks.Tasks,std.sys.Random,std.sys.Clock,std.os.Libc,std.sys.Stdio} fails {std.os.Errno} {
+priv fn serve_family_activated(dir:str) -> u8 needs {std.tasks.Tasks,std.sys.Random,std.sys.Clock,std.os.Libc,std.sys.Stdio,std.sys.Env} fails {std.os.Errno} {
     let server=std.os.from_raw(3)
     defer std.os.close(move server)?
     let state=classify_dav_config(dir)
@@ -128,7 +128,7 @@ priv fn serve_family_activated(dir:str) -> u8 needs {std.tasks.Tasks,std.sys.Ran
     serve_activated(server,mut index)?
 }
 
-priv fn serve_activated(server:std.os.Fd,mut index:Store) -> u8 needs {std.tasks.Tasks,std.sys.Random,std.sys.Clock,std.os.Libc} fails {std.os.Errno} {
+priv fn serve_activated(server:std.os.Fd,mut index:Store) -> u8 needs {std.tasks.Tasks,std.sys.Random,std.sys.Clock,std.os.Libc,std.sys.Env} fails {std.os.Errno} {
     let lock=std.os.open("${index.config_dir}/sync.lock",std.os.O_CREAT|std.os.O_CLOEXEC|std.os.O_WRONLY|std.os.O_NONBLOCK|std.os.o_nofollow(),0o600)?
     defer std.os.close(move lock)?
     let st=lock.fstat()?
@@ -139,7 +139,11 @@ priv fn serve_activated(server:std.os.Fd,mut index:Store) -> u8 needs {std.tasks
     // Match the TCP listener's bounded parallelism. A slow owner RPC must
     // leave capacity for discovery and requests to other collections.
     std.os.set_nonblocking(server)?
-    let gate=std.sync.Mutex.new(ServerState {store:index.clone(),family:FamilyState {},idle_until:std.perf.now_ns()+IDLE_NS})
+    let raw=private_config(index.config_dir)?
+    let .Some(cfg)=parse_config(raw) else {return 3}
+    let now=std.perf.now_ns()
+    let gate=std.sync.Mutex.new(ServerState {store:index.clone(),family:FamilyState {},activated:true,
+        idle_span:configured_idle_ns(),needed:collection_names(cfg),progress_at:now})
     scope {
         let w=fork {warmer(gate)}
         let a=fork {activated_listener(server,gate)}
@@ -226,13 +230,98 @@ struct ServerState {
     warm_skip:Map<str,i64> = Map.new<str,i64>(),
     pending:bool = false,
     idle_until:u64=0,serving:u64=0,
+    activated:bool=false,idle_span:u64=0,progress_at:u64=0,
+    needed:Vec<str>=[],
 }
 
 priv const IDLE_NS:u64=900000000000
 
-// One idle deadline for the entire activated service. Only client traffic
-// and advancing background scans renew it, never a failed retry loop.
+fn parse_idle_ms(text:str) -> Option<u64> {
+    if text.is_empty() || text.len()>6 || text.starts_with("0") {return .None}
+    for c in std.bytes.of_str(text) {
+        if !std.text.is_ascii_digit(c) {return .None}
+    }
+    let ms=std.num.parse_u64(text) ?? return .None
+    if ms<200 || ms>900000 {return .None}
+    .Some(ms)
+}
+
+fn configured_idle_ns() -> u64 needs {std.sys.Env} {
+    if std.sys.Env.var("PROTONSYNC_DAV_IDLE_MS") is .Some(text) {
+        if parse_idle_ms(text) is .Some(ms) {return ms*1000000}
+    }
+    IDLE_NS
+}
+
+fn idle_span(s:ServerState) -> u64 {
+    if s.idle_span!=0 {s.idle_span} else {IDLE_NS}
+}
+
+fn collection_names(cfg:Config) -> Vec<str> {
+    let names:Vec<str>=[]
+    if cfg.calendars.is_empty() {
+        if cfg.calendar_identity!="" {names.push("default")}
+    } else {
+        for mount in cfg.calendars {names.push(mount.alias.clone())}
+    }
+    names.push("contacts")
+    names
+}
+
+fn collection_pending(store:Store,name:str) -> bool {
+    if !collection_complete(store,name) {return true}
+    for h in store.health {
+        if h.name==name && (h.phase=="loading" || h.phase=="syncing" || h.phase=="retrying") {return true}
+    }
+    false
+}
+
+fn store_pending(store:Store,needed:Vec<str>) -> bool {
+    if needed.is_empty() {
+        if store.caches.is_empty() {return true}
+        for cache in store.caches {
+            if !cache.complete || cache.rebuilding || cache.refresh {return true}
+        }
+        for h in store.health {
+            if h.phase=="loading" || h.phase=="syncing" || h.phase=="retrying" {return true}
+        }
+        return false
+    }
+    for name in needed {
+        if collection_pending(store,name) {return true}
+    }
+    false
+}
+
+fn collections_pending(s:ServerState) -> bool {
+    if s.family.gateways.is_empty() {return store_pending(s.store,s.needed)}
+    for store in s.family.gateways {
+        if store_pending(store,s.needed) {return true}
+    }
+    false
+}
+
+// Hold the activated process while clients are connected or any collection is
+// still loading, syncing, or retrying with unfinished work. The idle countdown
+// starts only after every collection is ready, or after a bounded stall.
+fn activated_hold(s:ServerState,now:u64) -> bool {
+    if s.serving>0 || !s.warming.is_empty() || !s.active.is_empty() {return true}
+    if collections_pending(s) {
+        let span=idle_span(s)
+        if s.progress_at==0 || now<s.progress_at+span {return true}
+    }
+    false
+}
+
+// One idle deadline for the entire activated service. Client traffic renews it
+// after collections settle. Failed retries without progress do not keep an
+// unused service running indefinitely.
 fn activated_idle(mut s:ServerState,now:u64) -> bool {
+    if s.activated && activated_hold(s,now) {
+        s.idle_until=0
+        return s.stop
+    }
+    if s.idle_until==0 {s.idle_until=now+idle_span(s)}
     if s.serving==0 && s.warming.is_empty() && now>=s.idle_until {s.stop=true}
     s.stop
 }
@@ -247,21 +336,54 @@ priv fn activated_listener(server:std.os.Fd,gate:std.sync.Mutex<ServerState>) ne
         let _=serve(move client,gate) ?? false
         gate.with {mut s=>
             s.serving-=1
-            s.idle_until=std.perf.now_ns()+IDLE_NS
+            let now=std.perf.now_ns()
+            if s.activated && collections_pending(s) {s.idle_until=0}
+            else {s.idle_until=now+idle_span(s)}
         }
     }
 }
 
+test "idle override accepts only a bounded canonical millisecond timeout" {
+    assert parse_idle_ms("200") == .Some(200)
+    assert parse_idle_ms("1500") == .Some(1500)
+    assert parse_idle_ms("900000") == .Some(900000)
+    for invalid in ["", "0", "199", "0200", "900001", "15m", "-1", "1.5"] {
+        assert parse_idle_ms(invalid).is_none()
+    }
+}
+
 test "activated listeners share a deadline and never retire an active request" {
-    let s=ServerState {store:empty_store(1),family:FamilyState {},idle_until:100,serving:1}
+    let s=ServerState {store:empty_store(1),family:FamilyState {},activated:true,idle_span:100,idle_until:100,serving:1,progress_at:1,needed:["contacts"]}
     assert !activated_idle(mut s,101)
     s.serving=0
     let _=s.warming.insert("0:contacts")
     assert !activated_idle(mut s,102)
     let _=s.warming.remove("0:contacts")
+    s.store.health.push(CollectionHealth {name:"contacts",phase:"syncing",step:12,pages:60,records:600})
+    s.store.caches.push(CollectionCache {name:"contacts",complete:false,cursor:600})
+    s.progress_at=100
     s.idle_until=200
     assert !activated_idle(mut s,199)
-    assert activated_idle(mut s,200)
+    assert s.idle_until==0
+    s.store.health[0].phase="retrying"
+    assert !activated_idle(mut s,199)
+    s.store.health[0].phase="ready"
+    s.store.caches[0].complete=true
+    s.idle_until=0
+    assert !activated_idle(mut s,300)
+    assert s.idle_until==400
+    assert !activated_idle(mut s,399)
+    assert activated_idle(mut s,400)
+}
+
+test "stalled initial sync holds idle only through the failure backoff" {
+    let s=ServerState {store:empty_store(1),family:FamilyState {},activated:true,idle_span:100,progress_at:50,needed:["contacts"]}
+    s.store.health.push(CollectionHealth {name:"contacts",phase:"retrying",step:9,pages:60})
+    assert !activated_idle(mut s,149)
+    assert s.idle_until==0
+    assert !activated_idle(mut s,150)
+    assert s.idle_until==250
+    assert activated_idle(mut s,250)
 }
 
 fn listener(server:std.os.Fd,gate:std.sync.Mutex<ServerState>) needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
@@ -358,7 +480,7 @@ fn warm_name(store:Store,cfg:Config,now:i64,skip:Map<str,i64>,tenant:u64) -> str
 }
 
 fn begin_warm(mut s:ServerState) -> Pending needs {std.os.Libc,std.sys.Clock} {
-    if s.idle_until!=0 && activated_idle(mut s,std.perf.now_ns()) {return Pending {}}
+    if s.activated && activated_idle(mut s,std.perf.now_ns()) {return Pending {}}
     if s.family.gateways.is_empty() {
         return warm_store(mut s,0,true)
     }
@@ -436,7 +558,10 @@ fn warm_tick(gate:std.sync.Mutex<ServerState>) -> bool needs {std.sys.Random,std
     gate.with {mut s=>
         let _=s.warming.remove(key)
         let _=s.active.remove(key)
-        if progress && s.idle_until!=0 {s.idle_until=std.perf.now_ns()+IDLE_NS}
+        if progress {
+            s.progress_at=std.perf.now_ns()
+            if s.activated && collections_pending(s) {s.idle_until=0}
+        }
         if status!=207 && status!=200 && !recovering(work) {s.warm_skip.insert(key.clone(),now+1)}
         if s.family.gateways.is_empty() {complete_scan(mut s.store,work)}
         else {complete_scan(mut s.family.gateways[p.tenant],work)}
