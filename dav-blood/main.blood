@@ -36,7 +36,7 @@ fn launch()->u8 needs {std.tasks.Tasks,std.os.Libc,std.sys.Env,std.sys.Stdio,std
         }
         if std.sys.Env.var("PROTONSYNC_DAV_ACTIVATED")==.Some("1") {
             if setting.is_some() {return 2}
-            return serve_family_activated(dir) ?? 3
+            return serve_family_activated(dir,std.sys.Env.var("PROTONSYNC_DAV_FAMILY")==.Some("1")) ?? 3
         }
         let state = classify_dav_config(dir)
         if !(state is .Ready) {
@@ -52,6 +52,7 @@ fn launch()->u8 needs {std.tasks.Tasks,std.os.Libc,std.sys.Env,std.sys.Stdio,std
             return 3
         }
         let index = mounted_store(cfg,std.perf.now_ns())
+        index.all_dates=std.sys.Env.var("PROTONSYNC_DAV_FAMILY")==.Some("1")
         index.config_dir = move dir
         index.binding_id = binding(cfg)
         return serve_configured(mut index,port) ?? 1
@@ -79,7 +80,7 @@ priv fn load_ready_store(dir:str) -> Store needs {std.os.Libc} fails {std.os.Err
     index
 }
 
-priv fn serve_family_activated(dir:str) -> u8 needs {std.tasks.Tasks,std.sys.Random,std.sys.Clock,std.os.Libc,std.sys.Stdio} fails {std.os.Errno} {
+priv fn serve_family_activated(dir:str,all_dates:bool) -> u8 needs {std.tasks.Tasks,std.sys.Random,std.sys.Clock,std.os.Libc,std.sys.Stdio} fails {std.os.Errno} {
     let server=std.os.from_raw(3)
     defer std.os.close(move server)?
     let state=classify_dav_config(dir)
@@ -125,6 +126,7 @@ priv fn serve_family_activated(dir:str) -> u8 needs {std.tasks.Tasks,std.sys.Ran
         return 3
     }
     note_dav_startup(.Ready)
+    index.all_dates=all_dates
     serve_activated(server,mut index)?
 }
 
@@ -375,6 +377,7 @@ fn warm_store(mut s:ServerState,tenant:u64,single:bool) -> Pending needs {std.os
     let epoch=if single {s.store.epoch} else {s.family.gateways[tenant].epoch}
     let raw=private_config(dir) ?? return pending
     let .Some(cfg)=parse_config(raw) else {return pending}
+    cfg.all_dates=single && s.store.all_dates
     let expected=if single {s.store.binding_id.clone()} else {s.family.gateways[tenant].binding_id.clone()}
     if binding(cfg)!=expected {return pending}
     let now=std.time.wall_ns()/1000000000

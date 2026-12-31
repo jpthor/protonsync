@@ -226,6 +226,15 @@ priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store
         health.error=""
         return true
     }
+    if !card && cfg.all_dates {
+        if !pin(generation) || !family_inventory(conn,cfg,mut snapshot,mut health) {return false}
+        health.error="calendar_recheck"
+        let final_generation=""
+        if !pinned(conn,cfg,false,mut final_generation) || generation!=final_generation {return false}
+        validation.issued=move generation
+        health.error=""
+        return true
+    }
     if !card {health.error="calendar_list"}
     let handles: Vec<str> = []
     let key = if card { "contact_id" } else { "event_id" }
@@ -397,6 +406,7 @@ fn gateway_request(mut pending:Pending,mut index: Store, request: Request, body:
     let unavailable = error_reply("503 Service Unavailable")
     let raw = private_config(index.config_dir) ?? return unavailable
     let .Some(cfg) = parse_config(raw) else { return unavailable }
+    cfg.all_dates=index.all_dates
     let req = request.clone()
     let now=std.perf.now_ns()
     if !allow_auth(mut index,now) {
@@ -527,6 +537,16 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     let conn = Connection { path: cfg.socket.clone(), uid: cfg.uid, key: cfg.token.clone(), deadline }
     let parent = if card { "/protonsync/contacts/" } else { "/protonsync/$alias/" }
     let key=checkpoint_key(cfg,parent,card)
+    // A process launched without the explicit family setting must not
+    // turn a previously expanded index into a wave of tombstones.
+    let mode="calendar-full-$key"
+    if !card {
+        work.health.all_dates=cfg.all_dates
+        if !cfg.all_dates && (std.os.exists("${work.dir}/$mode.json") ?? true) {
+            work.health.error="calendar_scope"
+            return response("503 Service Unavailable","Retry-After: 60\r\n","",false)
+        }
+    }
     let query=report_key(req,raw,body)
     let validation=ReportValidation {}
     // Many phones request small, disjoint groups of hrefs back-to-back.
@@ -641,6 +661,9 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     if writing && target<snapshot.items.len() && snapshot.items[target].quarantined {return error_reply("409 Conflict")}
     let ci=find_index(history.items,parent)
     let version=history.items[ci].revision
+    if !card && cfg.all_dates && !(std.os.exists("${work.dir}/$mode.json") ?? return unavailable) {
+        if !(replace_record(work.dir,mode,r#"{"coverage":"all_dates"}"#) ?? false) {return unavailable}
+    }
     commit_index(mut history,mut snapshot,parent,validation.complete)
     if !saved || history.items[ci].revision!=version {
         persisted=save_checkpoint(history,work.dir,parent,key) ?? return unavailable

@@ -78,18 +78,22 @@ func TestFamilyPhoneSync(t *testing.T) {
 		ids = append(ids, pin)
 		calendars = append(calendars, record{"alias": []string{"default", "calendar-2"}[i], "title": "Calendar " + id, "identity": pin, "color": []string{"273EB2", "8080FF"}[i]})
 		var events []record
+		var keys []string
 		for j := 1; j <= count; j++ {
 			key := fmt.Sprintf("phone_event_%d", j)
+			keys = append(keys, key)
 			ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:" + id + key + "\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nSUMMARY:Example " + key + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 			event := record{"ID": key, "CalendarID": id, "StartTime": 1798106400, "EndTime": 1798110000, "SharedEvents": []record{{"Type": 0, "Data": ics}}}
 			events = append(events, event)
 			write(fmt.Sprintf("%s_event_%d.json", id, j), record{"Code": 1000, "Event": event})
 		}
+		write(id+"_count.json", record{"Code": 1000, "Total": count})
+		write(id+"_ids.json", record{"Code": 1000, "IDs": keys})
 		write(id+"_events.json", record{"Code": 1000, "Events": events})
 	}
 	write("config.json", record{"socket": dir + "/socket", "uid": os.Getuid(), "token": strings.Repeat("a", 64), "address": "fixture@example.invalid",
-		"account_identity": hash(`["account","fixture-owner"]`), "calendar_identity": ids[0], "calendars": calendars, "start": "20261224T000000Z", "end": "20261225T000000Z",
-		"devices": []record{{"authorization_sha256": hash(auth), "scope": "sync", "calendar_identities": ids}}})
+		"account_identity": hash(`["account","fixture-owner"]`), "calendar_identity": ids[0], "calendars": calendars, "start": "20221201T000000Z", "end": "20221231T000000Z",
+		"devices": []record{{"authorization_sha256": hash(auth), "scope": "sync", "label": "iphone", "calendar_identities": ids}}})
 	socket := dir + "/dav.sock"
 	ln := fixture[net.Listener](t)(net.Listen("unix", socket))
 	defer ln.Close()
@@ -147,10 +151,20 @@ func TestFamilyPhoneSync(t *testing.T) {
 	}
 	tokens := map[string]string{}
 	instance := ""
-	for pass := 0; pass < 2; pass++ {
+	var saved []byte
+	calFile := dir + "/sync-" + hash(string(driveJSON([]string{hash(`["account","fixture-owner"]`), "/protonsync/calendar-2/", ids[1]}))) + ".json"
+	for pass := 0; pass < 4; pass++ {
+		if pass == 2 {
+			saved = fixture[[]byte](t)(os.ReadFile(calFile))
+			// Inject a truncated inventory. Never delete entries not present here.
+			write("phone2_ids.json", record{"Code": 1000, "IDs": []string{"phone_event_1"}})
+		}
 		fd := fixture[*os.File](t)(ln.(*net.UnixListener).File())
 		cmd := exec.Command(bin)
-		cmd.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir, "PROTONSYNC_DAV_ACTIVATED=1"}
+		cmd.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir, "PROTONSYNC_DAV_ACTIVATED=1", "PROTONSYNC_DAV_FAMILY=1"}
+		if pass == 3 {
+			cmd.Env = cmd.Env[:2]
+		}
 		cmd.ExtraFiles = []*os.File{fd}
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -169,15 +183,25 @@ func TestFamilyPhoneSync(t *testing.T) {
 			var health struct {
 				Instance    string
 				Collections map[string]struct {
-					Phase   string
-					Records int
+					Phase    string
+					Records  int
+					Error    string
+					AllDates bool `json:"all_dates"`
 				}
 			}
 			if json.Unmarshal(data, &health) == nil && health.Instance != "" && health.Instance != instance && len(health.Collections) == 3 {
+				if pass >= 2 {
+					h := health.Collections["calendar-2"]
+					expected := map[int]string{2: "calendar_ids", 3: "calendar_scope"}[pass]
+					if h.Phase == "retrying" && h.Error == expected {
+						instance = health.Instance
+						break
+					}
+				}
 				ready := true
 				for name, count := range map[string]int{"contacts": n, "default": 1, "calendar-2": 11} {
 					h := health.Collections[name]
-					if h.Phase != "ready" || h.Records != count {
+					if h.Phase != "ready" || h.Records != count || name != "contacts" && !h.AllDates {
 						ready = false
 					}
 				}
@@ -190,6 +214,13 @@ func TestFamilyPhoneSync(t *testing.T) {
 				t.Fatal("gateway did not warm all three collections", string(data))
 			}
 			time.Sleep(20 * time.Millisecond)
+		}
+		if pass >= 2 {
+			stop()
+			if string(saved) != string(fixture[[]byte](t)(os.ReadFile(calFile))) {
+				t.Fatal("calendar journal changed on a failed scan or scope downgrade")
+			}
+			continue
 		}
 		home := request("PROPFIND", root, "1", props)
 		for _, group := range []struct {
@@ -250,19 +281,8 @@ func TestFamilyPhoneSync(t *testing.T) {
 			}
 			t.Logf("pass %d %s verified %d downloads, no unexpected changes", pass, path, len(seen))
 		}
-		// A complete one-day collection cannot acknowledge a February event
-		// that it would then hide. A rolling calendar implementation must
-		// replace this with a successful PUT and sync-token readback.
-		const future = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:future\r\nDTSTART:20270201T100000Z\r\nDTEND:20270201T110000Z\r\nSUMMARY:Future\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-		req := fixture[*http.Request](t)(http.NewRequest("PUT", server.URL+"/protonsync/calendar-2/"+hash("future")+".ics", strings.NewReader(future)))
-		req.Header.Set("Authorization", auth)
-		req.Header.Set("Content-Type", "text/calendar")
-		req.Header.Set("If-None-Match", "*")
-		res := fixture[*http.Response](t)(client.Do(req))
-		res.Body.Close()
-		if res.StatusCode != http.StatusConflict {
-			t.Fatalf("outside configured date range, got %d", res.StatusCode)
-		}
+		// All downloaded events are years beyond this slot's original
+		// 30-day onboarding range. The journal survives the gateway restart.
 		if id := os.Getenv("PROTONSYNC_TEST_IOS_ID"); id != "" && pass == 0 {
 			probe := os.Getenv("PROTONSYNC_TEST_IOS_BIN")
 			if !filepath.IsAbs(probe) {

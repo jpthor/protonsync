@@ -166,11 +166,19 @@ fn http_read_route(route: str) -> bool {
         return !plain && canonical_search(parts[3]) && parts[3].contains("%40") && http_query("events",fields[1])
     }
     if parts[1] != "calendar" || parts[2] != "v1" || !valid_handle(parts[3]) { return false }
+    if plain && parts[4]=="modelevents" {return parts.len()==6 && parts[5]=="latest"}
     if plain && parts[4]=="members" {return parts.len()==6 && parts[5]=="all"}
     if plain && parts[4]=="invitations" {return parts.len()==5}
     if parts[4] == "bootstrap" { return plain && parts.len() == 5 }
     if parts[4] != "events" { return false }
     if plain { return parts.len() == 6 && valid_handle(parts[5]) }
+    if parts.len()==6 && parts[5]=="ids" {
+        if fields[1]=="Limit=100" {return true}
+        let prefix="Limit=100&AfterID="
+        if !fields[1].starts_with(prefix) {return false}
+        let token=fields[1][prefix.len()..fields[1].len()].clone()
+        return !token.contains("=") && valid_handle(token.replace("%3D","="))
+    }
     parts.len() == 5 && http_query("events", fields[1])
 }
 
@@ -301,6 +309,7 @@ fn revoke_partial(uid: str, access: str) needs { ProtonCurl } {
 
 test "Proton HTTPS accepts only bounded reads at the intended origin" {
     for path in ["/core/v4/users", "/core/v4/addresses", "/core/v4/keys/salts",
+        "/calendar/v1/cal_1/events/ids?Limit=100", "/calendar/v1/cal_1/events/ids?Limit=100&AfterID=test1%3D",
         "/calendar/v1", "/calendar/v1/cal_1/bootstrap", "/calendar/v1/cal_1/events/evt==",
         "/calendar/v1/cal_1/events?Start=1&End=2000&Timezone=UTC&PageSize=100&Type=4&Page=0",
         "/contacts/v4/contacts/emails?PageSize=1&Page=0",
@@ -313,6 +322,7 @@ test "Proton HTTPS accepts only bounded reads at the intended origin" {
         "/core/v4/users?", "/core/v4/users#fragment", "/mail/v4/messages",
         "/mail/v4/messages?LabelID=0&Page=0&Page=1&PageSize=100",
         "/contacts/v4/contacts/export?Page=0&PageSize=1000", "/contacts/v4/contacts?Page=0&PageSize=1001",
+        "/calendar/v1/a/events/ids?Limit=100&AfterID=abc%26evil", "/calendar/v1/a/events/ids?Limit=100&AfterID=abc&x=1",
         "/contacts/v4/contacts/export", "/calendar/v1/../events/e1",
         "/calendar/v1/a/events?Start=1&End=2&Page=0&PageSize=100&Type=7",
         "/mail/v4/messages/%2f", "/mail/v4/messages/hello\n", "/mail/v4/messages/.."] {

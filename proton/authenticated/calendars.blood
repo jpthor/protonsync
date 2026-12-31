@@ -48,7 +48,7 @@ fn calendar_slot(a:Account,op:str,args:std.json.DocNode) -> Option<u64> {
 fn calendar_change_request(op:str,args:std.json.DocNode) -> bool {
     if op=="bound_calendar" {
         let action=provider_string(args,"action")
-        return action!="calendar" && action!="read_event"
+        return action!="phone_export" && action!="calendar" && action!="read_event"
     }
     op=="write_event" || op=="create_event" || op=="update_event" || op=="save_event" ||
         op=="delete_event" || op=="rsvp_event" || op=="calendar_invitation" || caladmin_op(op) ||

@@ -163,7 +163,7 @@ priv fn abort_scan(mut a:Account,generation:str,ids:Vec<str>,revisions:Map<str,s
 
 // Space inventory reads per account, including page boundaries and fallback
 // lookups. No parallel requests. A slow fetch already consumes its interval.
-priv fn scan_fetch(mut a:Account,route:str) -> str needs {Vault,ProtonCurl,std.sys.Random} {
+fn scan_fetch(mut a:Account,route:str) -> str needs {Vault,ProtonCurl,std.sys.Random} {
     let now=std.perf.now_ns()
     if a.scan_next>now && now>=a.sync_resume {ProtonCurl.wait_ms((a.scan_next-now+999999)/1000000)}
     a.scan_next=std.perf.now_ns()+a.scan_gap

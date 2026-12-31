@@ -43,7 +43,7 @@ fn call(conn: Connection, op: str, args: str) -> str needs { std.os.Libc } {
     let key = std.json.encode(conn.key)
     let line = "[$key,\"$op\",$args]\n"
     // A snapshot can contain 1 MiB of vCards plus JSON escaping.
-    let cap = if op == "contact_snapshot" { 8388608u64 } else { 524288u64 }
+    let cap = if op == "contact_snapshot" || op=="bound_calendar" { 8388608u64 } else { 524288u64 }
     frame(conn.path, conn.uid, line, conn.deadline, cap) ?? ""
 }
 

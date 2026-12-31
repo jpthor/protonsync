@@ -69,6 +69,7 @@ struct Account {
     contact_cache: ContactCache = ContactCache {},
     scan_budget: u64 = 10000000000,
     calendar_version:u64=0,
+    phone_scans:Map<str,PhoneScan>=Map.new<str,PhoneScan>(),
     scan_gap:u64=250000000,
     scan_next:u64=0,
     scan_listener:i32=-1,

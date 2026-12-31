@@ -1,0 +1,137 @@
+namespace proton
+
+// Family phone calendars use the provider's export inventory. Keep the
+// continuation in the owner, never in a phone, on disk or in an MCP result.
+struct PhoneScan {
+    version:u64=0, until:u64=0, bytes:u64=0, cursor:str="",
+    ids:Vec<str>=[], records:Vec<str>=[], children:Vec<str>=[],
+}
+
+// A large calendar can span several HTTP request deadlines. Only reuse
+// its previously fetched records while the provider model cursor agrees.
+// Absent cursor support disables reuse. It never validates a cache hit.
+priv fn model_cursor(mut a:Account) -> str needs {Vault,ProtonCurl,std.sys.Random} {
+    let doc=obj(scan_fetch(mut a,"/calendar/v1/${a.calendar}/modelevents/latest"))
+    if doc.is_empty() || unsigned_arg(doc.root(),"Code",0)!=1000 {return ""}
+    let key=provider_string(doc.root(),"CalendarModelEventID")
+    if key=="" || key.len()>512 {return ""}
+    fixture_digest(key)
+}
+
+priv fn export_ids(mut a:Account,mut fault:str) -> Option<Vec<str>> needs {Vault,ProtonCurl,std.sys.Random} {
+    let base="/calendar/v1/${a.calendar}/events"
+    let count=obj(scan_fetch(mut a,"$base/count"))
+    if count.is_empty() || unsigned_arg(count.root(),"Code",0)!=1000 {return .None}
+    let n=unsigned_arg(count.root(),"Total",std.u64.MAX)
+    if n>512 {
+        if n!=std.u64.MAX {fault="calendar_limit"}
+        return .None
+    }
+    let ids:Vec<str>=[]
+    let seen=Set.new<str>()
+    // Even an empty count must agree with the first ID page.
+    for i in 0..6 {
+        let route="$base/ids?Limit=100"
+        if i>0 {
+            route.push("&AfterID=")
+            std.enc.push_percent(mut route,ids[ids.len()-1],.Component)
+        }
+        let doc=obj(scan_fetch(mut a,route))
+        if doc.is_empty() || unsigned_arg(doc.root(),"Code",0)!=1000 {return .None}
+        let rows=doc.root().get("IDs") ?? return .None
+        if !rows.is_array() || rows.len()!=std.num.min(100,n-ids.len()) {return .None}
+        let it=rows.elems()
+        while it.next(rows) is .Some(v) {
+            let id=v.as_str() ?? return .None
+            if !valid_handle(id) || !seen.insert(id.clone()) {return .None}
+            ids.push(move id)
+        }
+        if ids.len()==n {break}
+    }
+    if ids.len()!=n {return .None}
+    .Some(move ids)
+}
+
+priv fn phone_manifest(mut a:Account,scan:PhoneScan) -> Option<str> needs {Vault,ProtonCurl,std.sys.Random} {
+    let matches=Set.new<str>()
+    let out:Vec<str>=[]
+    let size=0u64
+    for i in 0..scan.ids.len() {
+        let id=scan.ids[i]
+        if scan.children.contains(id) {continue}
+        let raw=scan.records[i]
+        let doc=obj(raw)
+        if doc.is_empty() {return .None}
+        let row=doc.root().get("Event") ?? return .None
+        let body=opened_resource(mut a,raw,id,true)
+        if body=="" {return .None}
+        let path=issue_handle(mut a,"event-${a.calendar_alias}",id)
+        if path=="" {return .None}
+        let content=body.clone()
+        if body.contains("\r\nRRULE:") {
+            let series=expand_series(mut a,body,scan.children,scan) ?? return .None
+            for child in series.children {
+                if !matches.insert(child.id.clone()) {return .None}
+            }
+            content=series.content.clone()
+            a.handles.insert("range:$path","all:${std.text.join(scan.children,",")}")
+        }
+        let card=phone_view(content,row)
+        size+=card.len()
+        if size>2097152 {return .None}
+        out.push("{\"path\":\"$path\",\"content\":${quoted(card)}}")
+    }
+    if matches.len()!=scan.children.len() {return .None}
+    let fault=""
+    let check=export_ids(mut a,mut fault) ?? return .None
+    if scan.cursor!="" && scan.cursor!=model_cursor(mut a) {return .None}
+    if check!=scan.ids || a.calendar_version!=scan.version {return .None}
+    .Some("{\"complete\":true,\"total\":${out.len()},\"items\":[${std.text.join(out,",")}]}")
+}
+
+fn phone_export(mut a:Account) -> str needs {Vault,ProtonCurl,std.sys.Random} {
+    let id=a.calendar.clone()
+    let now=std.perf.now_ns()
+    let scan=a.phone_scans.get(id) ?? PhoneScan {}
+    let _=a.phone_scans.remove(id)
+    if scan.until>now && scan.version==a.calendar_version && scan.records.len()==scan.ids.len() {
+        if scan.cursor=="" || scan.cursor!=model_cursor(mut a) {scan=PhoneScan {}}
+    }
+    if scan.until<=now || scan.version!=a.calendar_version {
+        let fault="calendar_ids"
+        let ids=export_ids(mut a,mut fault) ?? {return "{\"fault\":\"$fault\"}"}
+        scan=PhoneScan {ids:move ids,version:a.calendar_version}
+        if scan.ids.len()>16 {scan.cursor=model_cursor(mut a)}
+    }
+    // Yield the owner socket at least every four records. The gateway
+    // cannot commit an incomplete result, including after a timeout.
+    for i in scan.records.len()..std.num.min(scan.records.len()+4,scan.ids.len()) {
+        let key=scan.ids[i]
+        let raw=scan_fetch(mut a,"/calendar/v1/$id/events/$key")
+        let doc=obj(raw)
+        if doc.is_empty() || unsigned_arg(doc.root(),"Code",0)!=1000 {return "null"}
+        let row=doc.root().get("Event") ?? return "null"
+        if provider_string(row,"ID")!=key || provider_string(row,"CalendarID")!=id {return "null"}
+        if row.get("RecurrenceID") is .Some(at) && !at.is_null() {
+            if at.as_u64().is_none() || scan.children.len()>=128 {return "null"}
+            scan.children.push(key.clone())
+        }
+        scan.bytes+=raw.len()
+        if scan.bytes>8388608 {return r#"{"fault":"calendar_size"}"#}
+        scan.records.push(move raw)
+    }
+    if scan.version!=a.calendar_version {return "null"}
+    if scan.records.len()!=scan.ids.len() {
+        let result="{\"complete\":false,\"step\":${scan.records.len()},\"total\":${scan.ids.len()}}"
+        scan.until=std.perf.now_ns()+300000000000
+        a.phone_scans.insert(id.clone(),move scan)
+        return result
+    }
+    let reply=phone_manifest(mut a,scan) ?? return r#"{"fault":"calendar_recheck"}"#
+    if scan.cursor!="" {
+        // Do not let repeated validation renew the original expiry.
+        if scan.until==0 {scan.until=std.perf.now_ns()+300000000000}
+        a.phone_scans.insert(id.clone(),move scan)
+    }
+    move reply
+}

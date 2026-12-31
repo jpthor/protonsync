@@ -76,6 +76,7 @@ struct Device {
 struct CalendarMount { alias:str, identity:str, title:str, color:str }
 
 struct Config {
+    all_dates:bool=false,
     calendars:Vec<CalendarMount> = [],
     selected:str = "default",
     socket: str,
