@@ -97,8 +97,10 @@ fn removed(store: Store, parent: str, since: u64) -> Vec<str> {
     missing
 }
 
-// Writes require a unique strong tag for replacement or deletion, or the
-// exclusive creation guard. In particular, If-Match: * cannot overwrite.
+// PUT writes require a unique strong tag for replacement or the exclusive
+// creation guard (If-Match: * cannot overwrite). Authorized DELETE permits
+// unconditional requests from native DAV clients (pinned server-side to the
+// fresh snapshot) while still enforcing If-Match whenever supplied.
 @derive(Copy)
 struct Intent {
     writable: bool,
@@ -107,8 +109,13 @@ struct Intent {
 
 fn precondition(intent: Intent, prior: str, matching: str, excluding: str) -> str {
     if !intent.writable { return "403 Forbidden" }
-    if matching.is_empty() && excluding.is_empty() { return "428 Precondition Required" }
     if !matching.is_empty() && !excluding.is_empty() { return "400 Bad Request" }
+    if matching.is_empty() && excluding.is_empty() {
+        if intent.deleting {
+            return if prior.is_empty() { "404 Not Found" } else { "" }
+        }
+        return "428 Precondition Required"
+    }
     if prior.is_empty() {
         if !intent.deleting && excluding == "*" { return "" }
     } else if matching == prior { return "" }

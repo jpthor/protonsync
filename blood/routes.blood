@@ -20,6 +20,12 @@ fn present(obj: std.json.DocNode, name: str) -> bool {
     !v.is_null()
 }
 
+fn has_entries(obj: std.json.DocNode, name: str) -> bool {
+    let .Some(v) = obj.get(name) else { return false }
+    if v.is_null() { return false }
+    !(v.is_array() && v.len() == 0)
+}
+
 fn number(obj: std.json.DocNode, key: str, fallback: u64) -> u64 {
     let .Some(v) = obj.get(key) else { return fallback }
     v.as_u64() ?? fallback
@@ -105,7 +111,7 @@ fn route(scope: Scope, name: str, args: std.json.DocNode) -> Route {
     let events: Vec<str> = ["create_event", "update_event", "save_event", "delete_event"]
     let event = events.contains(name)
     if name == "save_event" && string_field(args, "path") == "" && !operation_allowed(scope, "create_event") { return denied_route() }
-    let invitation = event && (present(args, "attendees") || present(args, "remove_attendees")
+    let invitation = event && (has_entries(args, "attendees") || has_entries(args, "remove_attendees")
         || sender != "" || string_field(args, "confirmation") != "")
     if invitation && (!operation_allowed(scope, "send_email") || !scope.senders.contains(sender) ||
         (name == "save_event" && string_field(args, "path") == "" && !operation_allowed(scope, "create_event"))) {
@@ -175,4 +181,20 @@ test "group removal needs group and contact permissions in addition to resource 
         assert visible(limited,"delete_resource")
         assert route(limited,"delete_resource",args.root()).op==""
     }
+}
+
+test "empty attendees arrays do not trigger invitation routing on event updates or deletes" {
+    let raw = r#"{"backend":"protonlite","protonlite":{"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","uid":17,"services":["calendar"],"grants":["event_edit","event_delete"]}}"#
+    let cfg = parse_scope(raw)
+    assert cfg.ok
+    let del_empty = parse_json(r#"{"event_id":"ev1","snapshot":"snap1","attendees":[]}"#)
+    let del_route = route(cfg, "delete_event", del_empty.root())
+    assert del_route.op == "delete_event" && !del_route.fields.contains("attendees")
+    let upd_empty = parse_json(r#"{"event_id":"ev1","snapshot":"snap1","title":"New","attendees":[],"remove_attendees":[]}"#)
+    let upd_route = route(cfg, "update_event", upd_empty.root())
+    assert upd_route.op == "update_event" && !upd_route.fields.contains("attendees") && !upd_route.fields.contains("remove_attendees")
+    let del_guest = parse_json(r#"{"event_id":"ev1","snapshot":"snap1","attendees":["guest@example.com"]}"#)
+    assert route(cfg, "delete_event", del_guest.root()).op == ""
+    let del_sender = parse_json(r#"{"event_id":"ev1","snapshot":"snap1","attendees":[],"sender":"user@example.com"}"#)
+    assert route(cfg, "delete_event", del_sender.root()).op == ""
 }
