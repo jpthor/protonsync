@@ -42,6 +42,19 @@ For `reply_all`, supply the approved `sender`, original `folder`, `message_id` a
 
 For `schedule_email`, supply sender, recipients, subject, body and both time fields. Scheduled replies accept those same time fields. An example time is `"send_at":"2030-07-01T09:00:00+04:00","timezone":"Asia/Dubai"`. Specify the actual desired date, offset and IANA zone explicitly. A missing or inconsistent offset, nonexistent local time or lead time under one minute fails. Review the delivery time again just before confirmation. Submission does not prove delivery. Verify the scheduled message in Proton. Disabling scheduling does not cancel previously submitted messages.
 
+Use `recipients` for To, `cc` for visible copies and `bcc` for blind copies.
+Confirm each list independently. Review the full HTML source when sending
+`mime_type` of `text/html`, each Drive path, digest and optional attachment
+filename. A changed file or recipient requires a new review.
+
+For a recent scheduled message, request cancellation with
+`cancel_scheduled_email` using the original sender and cancellation handle.
+Show the subject and delivery time. Obtain separate approval of the cancellation
+before confirming once. Owner restart, receipt eviction or delivery time can
+make the handle unusable. Verify the result in Proton. See the
+[mail operations guide](proton/transport/OUTGOING.md) for draft editing,
+recipient limits and attachment workflows.
+
 ### Shared calendars
 
 Use `list_calendars` and call `calendar_access` for each selected alias on each authorized account separately. Compare owner, local name, colour, effective read and edit access, members and invitations. A missing member list means unknown. The connector alias `default` and Proton's account default can differ.

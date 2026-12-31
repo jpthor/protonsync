@@ -83,9 +83,13 @@ The owner checks its own `grants` array independently of the worker.
 * `content` also allows header search and conversation reads. Thread
   assembly requires Sent and the selected source folder. Bcc addresses
   can match a search but are omitted from the returned headers.
-* `folders` adds top-level custom folders and labels to the selected system
-  folders, including creation and renaming with `save_folder`. With `organize`, move targets a `Folders/name` directory and
-  copy applies a `Labels/name` label. The owner resolves names afresh for
+* `folders` adds custom folders and labels to the selected system folders.
+  Use `save_folder` with a full path under `Folders/` or `Labels/`. Nested
+  folders require an existing parent. Set `previous_name` to rename, change
+  `color` (#RRGGBB) or reparent a folder. Labels remain flat. The owner checks
+  the resulting path after the [provider operation](https://github.com/ProtonMail/WebClients/blob/main/packages/shared/lib/api/labels.ts#L47-L68).
+  With `organize`, move targets a folder, copy applies a label and
+  `remove_label` removes a custom label. The owner resolves names afresh for
   each custom request. A folder recreated with a different provider ID
   cannot use a handle obtained from its predecessor.
 

@@ -70,6 +70,10 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
                 file="event_sync"; flag="VM_EVENT_CAPTURE";
             } else if (contains(route,len,"/calendar/v1/")) {
                 file=contains(route,len,"/attendees/")?"rsvp":"calendar_admin"; flag="VM_EVENT_CAPTURE";
+            } else if (EQ(route,len,"/mail/v4/messages/sent-1/cancel_send") && meta[0]==1 && EQ(body,body_len,"{}")) {
+                file="cancel"; flag="VM_MAIL_CAPTURE";
+            } else if (EQ(route,len,"/mail/v4/messages/m1") && meta[0]==2) {
+                file="draft_update"; flag="VM_MAIL_CAPTURE";
             } else if (contains(route,len,"/mail/v4/messages") && meta[0]==1) {
                 file=EQ(route,len,"/mail/v4/messages")?"draft":"send"; flag="VM_MAIL_CAPTURE";
             } else if (contains(route,len,"/mail/v4/filters")) {

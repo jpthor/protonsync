@@ -62,9 +62,13 @@ fn route(scope: Scope, name: str, args: std.json.DocNode) -> Route {
     if name=="delete_resource" && string_field(args,"service")=="contact_group" &&
         (!operation_allowed(scope,"delete_contact") || !operation_allowed(scope,"save_contact_group")) {return denied_route()}
     if name=="delete_resource" && string_field(args,"service")=="contacts" && !operation_allowed(scope,"delete_contact") {return denied_route()}
+    if name=="save_draft" && string_field(args,"draft_id")!="" &&
+       (!folder_allowed(scope,"Drafts") || !operation_allowed(scope,"read_email")) {return denied_route()}
+    if (name=="send_email" || name=="save_draft" || name=="reply_all" || name=="schedule_email") &&
+       present(args,"files") && !operation_allowed(scope,"download_file") {return denied_route()}
     if name=="upload_file" && string_field(args,"etag")!="" && !operation_allowed(scope,"snapshot_file") {return denied_route()}
     let sender = string_field(args, "sender")
-    let senders: Vec<str> = ["send_email", "save_draft", "schedule_email", "reply_all",
+    let senders: Vec<str> = ["send_email", "save_draft", "schedule_email", "cancel_scheduled_email", "reply_all",
         "dav_invitation_info", "invite_dav_member", "verify_dav_reply"]
     if senders.contains(name) && !scope.senders.contains(sender) { return denied_route() }
     if (name == "reply_all" || name == "schedule_email") && string_field(args, "send_at") != ""

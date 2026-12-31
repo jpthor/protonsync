@@ -189,10 +189,14 @@ fn http_write(uid: str, access: str, method: str, route: str, body: str) -> Http
         allowed=(method=="PUT" || (method=="DELETE" && body.is_empty())) && parts.len()==5 && custom_label_id(parts[4])
     } else if route=="/contacts/v4/contacts/emails/label" || route=="/contacts/v4/contacts/emails/unlabel" {
         allowed=method=="PUT"
+    } else if method=="POST" && route.starts_with("/mail/v4/messages/") && parts.len()==6 && parts[5]=="cancel_send" {
+        allowed=valid_message_id(parts[4]) && body=="{}"
     } else if method=="POST" && parts[1]=="mail" && parts[2]=="v4" && parts[3]=="messages" {
         allowed = method=="POST" && (parts.len()==4 || (parts.len()==5 && valid_message_id(parts[4])))
     } else if (route=="/mail/v4/messages/label" || route=="/mail/v4/messages/delete") && method=="PUT" {
         allowed = true
+    } else if method=="PUT" && parts.len()==5 && route.starts_with("/mail/v4/messages/") {
+        allowed=valid_message_id(parts[4]) && parts[4]!="batch"
     } else if parts[1]=="calendar" && parts[2]=="v1" {
         allowed = calendar_write_route(method,parts,body)
     } else if parts[1]=="mail" && parts[2]=="v4" && parts[3]=="filters" {
@@ -341,7 +345,7 @@ fn proton_organize(uid: str, access: str, id: str, action: str, label: str) -> H
     match action {
         "read" | "unread" => if label != "" { return HttpReply {} },
         "label" | "unlabel" => {
-            if label != "10" && (action == "unlabel" || (label != "0" && label != "6" && label != "4" && label != "3" && !custom_label_id(label))) { return HttpReply {} }
+            if label != "10" && !custom_label_id(label) && (action == "unlabel" || (label != "0" && label != "6" && label != "4" && label != "3")) { return HttpReply {} }
             payload = "{\"LabelID\":\"$label\",\"IDs\":[\"$id\"]}"
         }
         _ => return HttpReply {},

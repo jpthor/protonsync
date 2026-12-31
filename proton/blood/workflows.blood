@@ -242,7 +242,8 @@ priv fn wf_preview(req: WorkflowSend) -> str {
         if to.is_empty() { to = move cc; cc = [] }
         if !filter_fold(subject).starts_with("re:") { subject = "Re: $subject" }
     } else {
-        if !delayed || !req.reply.is_empty() || !req.to.is_empty() || !req.cc.is_empty() ||
+        if !delayed || !req.reply.is_empty() || !req.to.is_empty() ||
+           !wf_add_addresses(req.cc, mut seen, mut cc, true) ||
            !wf_add_addresses(req.recipients, mut seen, mut to, true) { return "" }
     }
     if subject == "" || clean_text(subject, 400) != subject || to.is_empty() || to.len() + cc.len() > 25 { return "" }

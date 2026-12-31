@@ -73,7 +73,7 @@ func TestReplyAllReview(t *testing.T) {
 			req := record{"sender": testMailSender, "folder": "INBOX", "message_id": f.handle(t), "body": "Reviewed reply"}
 			row := f.message
 			save := func() { f.write("message.json", record{"Code": 1000, "Message": row}) }
-			for _, headers := range []record{{"Reply-To": "a@example.invalid", "reply-to": "b@example.invalid"}, {"Reply-To": "a@example.invalid\r\nCc: b@example.invalid"}, {"Reply-To": []string{"a@example.invalid"}}} {
+			for _, headers := range []record{{"Reply-To": "a@example.invalid", "reply-to": "b@example.invalid"}, {"Reply-To": "a@example.invalid\r\nCc: b@example.invalid"}, {"Reply-To": []string{"a@example.invalid", "b@example.invalid"}}} {
 				row["ParsedHeaders"] = headers
 				save()
 				if f.call("reply_all", req) != nil {
