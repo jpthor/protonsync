@@ -582,7 +582,7 @@ UNIT
             route auth "/join/$label" "/run/$name.sock"
         else
             cat >> "$units/$name.service" <<UNIT
-Environment=PROTONSYNC_DAV_CONFIG_DIR=$home/.local/share/protonsync-auth PROTONSYNC_DAV_ACTIVATED=1
+Environment=PROTONSYNC_DAV_CONFIG_DIR=$home/.local/share/protonsync-auth PROTONSYNC_DAV_ACTIVATED=1 PROTONSYNC_DAV_FAMILY=1
 ExecStart=$bin/protonsync-dav-blood
 UNIT
             # Route the legacy family-<hash> login and the member email.

@@ -7,7 +7,7 @@ fn contact_error(op: str, obj: std.json.DocNode) -> str {
     let http = number(obj, "http", 0)
     let delay = number(obj, "retry_after", 301)
     let timed = http == 429 && delay <= 300
-    if op == "contacts" || op == "read_contact" || op == "check_contact_account" {
+    if op == "search_contact_records" || op == "contacts" || op == "read_contact" || op == "check_contact_account" {
         if timed { return "Contact read throttled (retry after ${delay}s)." }
         let timeouts: Vec<str> = ["Deadline", "SocketTimeout", "ReadTimeout", "ConnectTimeout"]
         let reason = if http >= 400 && http <= 599 { "http-$http" }

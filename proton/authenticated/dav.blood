@@ -227,6 +227,7 @@ fn opened_resource(mut a: Account, raw: str, id: str, event: bool) -> str needs 
 // revision can identify an unchanged record. Other entries use the wire digest.
 // Account re-binding clears the map, including on a token refresh.
 struct ContactCache {
+    inaccessible:u64=0,
     report_lease:str="",
     bodies_until:u64=0,
     until: u64 = 0,

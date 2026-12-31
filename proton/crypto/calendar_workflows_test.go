@@ -38,6 +38,15 @@ func TestCalendarWorkflows(t *testing.T) {
 	if page == nil || len(page["items"].([]any)) != 1 {
 		t.Fatal(page)
 	}
+	query["field"] = "location"
+	query["query"] = "room"
+	if len(call("search_events", query)["items"].([]any)) != 1 {
+		t.Fatal("location search")
+	}
+	query["field"] = "description"
+	if len(call("search_events", query)["items"].([]any)) != 0 {
+		t.Fatal("search field leaked")
+	}
 	handle := page["items"].([]any)[0].(map[string]any)["event_id"]
 	get := call("get_event", record{"event_id": handle})
 	if get["location"] != "Room" || get["attendees"] != float64(1) || get["snapshot"] == nil {

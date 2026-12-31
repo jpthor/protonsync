@@ -18,7 +18,7 @@ fn calendar_slot(a:Account,op:str,args:std.json.DocNode) -> Option<u64> {
     else if op=="write_event" {pin=provider_string(args,"calendar_identity")}
     else if op=="calendar" || op=="search_events" || op=="calendar_access" || op=="manage_calendar_share" ||
         op=="set_calendar_preference" || op=="create_event" || op=="save_event" || op=="calendar_invitation" ||
-        op=="get_event" || op=="read_event" || op=="rsvp_event" || op=="update_event" || op=="delete_event" ||
+        op=="get_event" || op=="prepare_event_copy" || op=="read_event" || op=="rsvp_event" || op=="update_event" || op=="delete_event" ||
         (op=="delete_resource" && provider_string(args,"service")=="calendar") {
         let fields=if op=="calendar_invitation" {args.get("fields") ?? return .None} else {args}
         alias=provider_string(fields,"calendar")

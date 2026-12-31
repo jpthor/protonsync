@@ -337,3 +337,69 @@ func TestFeatureInventory(t *testing.T) {
 		t.Fatal("discovery changed, regenerate native/FEATURES.csv with PROTONSYNC_UPDATE_FEATURES=1 and review")
 	}
 }
+
+func TestRecordLookupMCP(t *testing.T) {
+	for _, remote := range []bool{true, false} {
+		dir, _, _ := startContactFixture(t, record{"contacts": true, "worker_contacts": true, "contact_grants": []string{"contact_details"}})
+		search := featureClient(t, dir, record{"services": []string{"contacts"}, "grants": []string{"contact_details"}}, remote)
+		page := search("search_contact_records", record{"query": "name", "limit": 1}, true)
+		if page["more"] != true || page["unreadable"] != float64(0) {
+			t.Fatal("first page", page)
+		}
+		next := search("search_contact_records", record{"query": "name", "limit": 1, "snapshot": page["snapshot"], "offset": page["next_offset"]}, true)
+		if next["more"] != false || len(next["items"].([]any)) != 1 {
+			t.Fatal("second page")
+		}
+		if search("search_contact_records", record{"query": "changed", "offset": 1, "snapshot": page["snapshot"]}, true)["stale"] != true {
+			t.Fatal("reused cursor")
+		}
+		phone := search("search_contact_records", record{"query": "000-0011", "field": "phone"}, true)["items"].([]any)
+		if len(phone) != 1 {
+			t.Fatal("missing phone")
+		}
+		result := search("get_contact", record{"contact_id": phone[0].(record)["contact_id"]}, true)
+		if result["phones"].([]any)[0] != "+1 (555) 000-0011" {
+			t.Fatal("changed phone")
+		}
+		restricted := featureClient(t, dir, record{"services": []string{"contacts"}, "grants": []string{}}, remote)
+		restricted("search_contact_records", record{"query": "name"}, false)
+	}
+}
+
+func TestPhoneOnlyTypedCreate(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		dir, write, _ := startContactFixture(t, record{"contacts": true, "worker_contacts": true, "contact_grants": []string{"contact_create"}})
+		write("contact_bulk.json", record{"Code": 1001, "Responses": []record{{"Response": record{"Code": 1000, "Contact": record{"ID": "new"}}}}})
+		call := featureClient(t, dir, record{"services": []string{"contacts"}, "grants": []string{"contact_create"}}, remote)
+		call("create_contact", record{"name": "Missing number"}, false)
+		if call("create_contact", record{"name": "Test", "phone": "04 123 456"}, true)["created"] != true {
+			t.Fatal("phone-only create failed")
+		}
+		raw := fixture[[]byte](t)(os.ReadFile(dir + "/contact_bulk.request"))
+		if bytes.Contains(raw, []byte("EMAIL:")) || bytes.Contains(raw, []byte("04 123 456")) {
+			t.Fatal("invented email or public telephone")
+		}
+	}
+}
+
+func TestCalendarCopyReview(t *testing.T) {
+	dir, write, _ := startDriveFixture(t, record{"calendar_id": "primary", "calendars": record{"calendar-2": "other"}, "worker_calendar": true, "worker_event_create": true, "worker_event_edit": true})
+	write("calendars.json", record{"Code": 1000, "Calendars": []record{{"ID": "primary"}, {"ID": "other"}}})
+	const eventBody = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:original\r\nDTSTAMP:20261224T080000Z\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nSUMMARY:Planning\r\nLOCATION:Room\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	event := record{"ID": "instance", "UID": "original", "CalendarID": "other", "StartTime": 1798106400, "EndTime": 1798110000, "SharedEvents": []record{{"Type": 0, "Data": eventBody}}}
+	write("event.json", record{"Code": 1000, "Event": event})
+	write("events.json", record{"Code": 1000, "Events": []record{event}})
+	call := featureClient(t, dir, record{"services": []string{"calendar"}, "grants": []string{"event_create", "event_edit"}}, true)
+	pins := call("list_calendars", record{}, true)["identities"].(record)
+	page := call("search_events", record{"calendar": "calendar-2", "field": "location", "query": "room", "start": "20261224T100000Z", "end": "20261224T110000Z"}, true)
+	id := page["items"].([]any)[0].(record)["event_id"]
+	snapshot := call("get_event", record{"event_id": id}, true)["snapshot"]
+	args := record{"destination": "default", "destination_identity": pins["calendar-2"], "event_id": id, "snapshot": snapshot}
+	call("prepare_event_copy", args, false)
+	args["destination_identity"] = pins["default"]
+	out := call("prepare_event_copy", args, true)
+	ics := out["save_event"].(record)["icalendar"].(string)
+	if strings.Contains(ics, "UID:original") || !strings.Contains(ics, "SUMMARY:Planning") || out["source_calendar"] != "calendar-2" {
+		t.Fatal("copy identity")
+	}
+}

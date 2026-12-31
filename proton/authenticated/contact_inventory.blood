@@ -332,6 +332,8 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
         // Export order can differ from the authoritative index order.
         kept_ids=move ready_ids
         kept_bodies=move ready_bodies
+        if kept_ids.len()>total {return fail_scan(mut a,"parse_error")}
+        next.inaccessible=total-kept_ids.len()
         a.contact_cache=move next
     }
     cards.ids=move kept_ids
