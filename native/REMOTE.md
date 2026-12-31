@@ -235,7 +235,7 @@ address bar. It is sent only inside same-origin POST requests.
    mailbox passwords and supported Proton verification challenges.
    Security-key-only accounts are unsupported.
 3. Review access and approve. Mail, Drive, Calendar and Contacts each start
-   selected and grant full read-write access for that service. Calendars
+   selected and enable the standard operations. Calendars
    start selected (choose up to 32 manually for larger inventories). On iPhone, iPhone sync starts selected.
    Consent always starts unchecked. Selecting a phone enables calendar sync by
    default when calendars exist. You can turn it off for contacts only.
@@ -447,3 +447,54 @@ until success. For rollback stop the timer, remove the three imports and
 validate and reload Caddy. Stop remote MCP, browser and DAV sockets, owner paths and services,
 and psr-family.service. Keep the registry, private account directories and
 existing phone services intact. No remote data is removed automatically.
+
+### Optional administrative capabilities
+
+On the new sign-in page, the four service switches remain selected by
+default. **Additional permissions** starts unchecked. The member can enable
+mail rules and scheduling with a send-capable mailbox, or calendar settings
+and sharing with calendar access. This does not issue new permissions to
+previously paired workers.
+
+For an existing paired member with all four services, use the procedure
+above with `preview-admin` in place of `preview` and `apply-admin` in place
+of `apply`. The regular `commit` and `rollback` commands are unchanged.
+This adds the standard upgrades plus filters, scheduling and calendar
+administration. The approved sender, phone grants, existing account,
+selected calendars, expiry and bot binding are preserved. An unused or
+expired pairing cannot use this mode. Do not change a pending link.
+
+To include Drive publishing and ACLs, first confirm the exact private
+folder, destination alias and separate sharing folder with the owner.
+Both folders should already exist. On a previously whole-Drive scope,
+this mode **narrows normal Drive operations to the private folder**.
+Folder paths are relative to Drive. The share destination must be outside
+the private tree. Use the same three arguments for preview and apply.
+For example, the following commands are for a member who explicitly
+approved these example paths and all additional capabilities.
+
+```bash
+family_access preview-admin Private Team Published/Team
+# Review all additions. After approval and after quiescing the slot
+family_access apply-admin "$review" Private Team Published/Team
+# Verify the staged state before committing
+family_access preview
+family_access commit "$review"
+```
+
+A changed path or alias invalidates the review. Inspect the audience of
+the destination before any publication. The change itself does not create
+folders, share files, add recipients or send mail. Do not enable it
+automatically for members who need whole-Drive operations. An isolated root
+also prevents provider Trash access, even though the service may advertise
+those tools in discovery.
+
+### Family calendars across dates
+
+New family DAV units set `PROTONSYNC_DAV_FAMILY=1`. For an existing
+enrollment upgrade the owner first, then enable this variable on the
+corresponding family DAV service only. Keep the original dates, identities,
+device grants and journals. Read the [calendar guidance](../dav-blood/README.md)
+before enabling it. Require a complete result with `all_dates` and no
+unexpected removals. Restoring an older gateway requires restoring its
+matching pre-upgrade journals as well.

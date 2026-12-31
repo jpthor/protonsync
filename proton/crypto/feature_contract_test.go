@@ -279,8 +279,16 @@ func TestFeatureInventory(t *testing.T) {
 	}
 	all, native, fam := discover(full, false, true), discover(full, false, false), discover(family, true, false)
 	t.Logf("all %d native %d family %d", len(all), len(native), len(fam))
-	if len(all) != 106 || len(native) != 93 || len(fam) != 75 {
+	admin := discover(append(family[:len(family):len(family)], "filters", "schedule", "calendar_admin"), true, false)
+	scoped := discover(full, true, false)
+	if len(all) != 116 || len(native) != 103 || len(fam) != 84 || len(admin) != 97 || len(scoped) != len(native) {
+		t.Logf("admin %d scoped %d", len(admin), len(scoped))
 		t.Fatal("review changes in tool coverage")
+	}
+	for name := range native {
+		if scoped[name] == nil {
+			t.Fatal("missing scoped family operation", name)
+		}
 	}
 	for name := range fam {
 		if native[name] == nil {
@@ -298,7 +306,7 @@ func TestFeatureInventory(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
-	w.Write([]string{"MCP tool", "Native four services", "Family four services", "Requires optional SimpleLogin", "Read-only hint", "Required arguments", "Optional arguments and defaults", "Discovery depends on grants", "Description"})
+	w.Write([]string{"MCP tool", "Native four services", "Family standard", "Family admin", "Family admin with isolated Drive sharing", "Requires optional SimpleLogin", "Read-only hint", "Required arguments", "Optional arguments and defaults", "Discovery depends on grants", "Description"})
 	for _, name := range slices.Sorted(maps.Keys(all)) {
 		op := all[name]
 		schema := op["inputSchema"].(record)
@@ -320,7 +328,7 @@ func TestFeatureInventory(t *testing.T) {
 			}
 			return "no"
 		}
-		w.Write([]string{name, yn(native[name] != nil), yn(fam[name] != nil), yn(native[name] == nil), fmt.Sprint(op["annotations"].(record)["readOnlyHint"]), strings.Join(required, ", "), strings.Join(optional, ", "), strings.Join(deps[name], ", "), op["description"].(string)})
+		w.Write([]string{name, yn(native[name] != nil), yn(fam[name] != nil), yn(admin[name] != nil), yn(scoped[name] != nil), yn(native[name] == nil), fmt.Sprint(op["annotations"].(record)["readOnlyHint"]), strings.Join(required, ", "), strings.Join(optional, ", "), strings.Join(deps[name], ", "), op["description"].(string)})
 	}
 	w.Flush()
 	if w.Error() != nil {

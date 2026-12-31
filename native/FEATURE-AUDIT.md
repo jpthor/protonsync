@@ -1,5 +1,7 @@
 # ProtonSync capability audit
 
+> Historical baseline. See [current features and remaining limits](FEATURES.md) and [the current tool inventory](FEATURES.csv) for the implementation after this audit.
+
 Reviewed against `5683c68` plus this local patch. The [tool inventory](FEATURES.csv) contains every advertised tool, its inputs and defaults, the server's read-only hint and the grants whose removal hides it. Discovery, successful execution and support in the Proton apps are three different checks.
 
 ## Decisions for the operator

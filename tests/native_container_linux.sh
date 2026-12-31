@@ -179,7 +179,7 @@ jq -es --slurpfile old "$old" '
     $old[0].protonlite as $p | .[1].result.tools as $tools |
     .[2].result.structuredContent as $c | $c.service_permissions as $s |
     map(.id)==[1,2,3] and .[0].result.serverInfo.name=="ProtonSync" and
-    (.[1].result.nextCursor==null) and ($tools|length)==96 and ($tools|map(.name)|index("read_email_headers")!=null and index("list_attachments")!=null) and
+    (.[1].result.nextCursor==null) and ($tools|length)==106 and ($tools|map(.name)|index("read_email_headers")!=null and index("list_attachments")!=null) and
     ($tools|map(.name)|unique|length)==($tools|length) and
     all($tools[]; .inputSchema.type=="object") and
     ($tools|map(.name)|index("manage_drive_acl")==null and index("send_email")!=null) and
