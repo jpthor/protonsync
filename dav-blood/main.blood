@@ -89,8 +89,10 @@ priv fn serve_family_activated(dir:str) -> u8 needs {std.tasks.Tasks,std.sys.Ran
     }
     if state is .Pending {
         note_dav_startup(.Pending)
+        // Stay up for the whole pending lifetime so phone polls keep
+        // receiving 401 instead of racing a restart.
+        std.os.set_nonblocking(server)?
         let pending=std.sync.Mutex.new(ServerState {store:empty_store(std.perf.now_ns()),family:FamilyState {},pending:true})
-        let idle_until=std.perf.now_ns()+120000000000
         loop {
             let current=classify_dav_config(dir)
             if current is .Unsafe || current is .Invalid {
@@ -99,21 +101,13 @@ priv fn serve_family_activated(dir:str) -> u8 needs {std.tasks.Tasks,std.sys.Ran
                 return 3
             }
             if current is .Ready {break}
-            let now=std.perf.now_ns()
-            if now>=idle_until {
-                let _=std.sync.Mutex.into_inner(move pending)
-                return 0
-            }
-            let remain_ms=((idle_until-now+999999)/1000000).to_i32()
-            let wait=if remain_ms<1000 {remain_ms} else {1000}
-            if std.os.term_poll(server.borrow().raw_fd(),std.os.POLLIN,wait)<=0 {continue}
+            if std.os.term_poll(server.borrow().raw_fd(),std.os.POLLIN,1000)<=0 {continue}
             if classify_dav_config(dir) is .Ready {break}
-            let client=std.os.unix_accept(server) ?? break
-            let _=serve(move client,pending) ?? false
-            idle_until=std.perf.now_ns()+120000000000
+            // A vanished or aborted client must not retire the listener.
+            let client=std.os.unix_accept(server) ?? continue
+            let _=serve_pending(move client,pending) ?? false
         }
         let _=std.sync.Mutex.into_inner(move pending)
-        if classify_dav_config(dir) is .Pending {return 0}
     }
     if !(classify_dav_config(dir) is .Ready) {
         note_dav_startup(classify_dav_config(dir))
@@ -549,6 +543,25 @@ fn ready(client: std.os.Fd, events: i16, deadline: u64) -> bool needs { std.os.L
     if now >= deadline { return false }
     let ms = (deadline - now + 999999) / 1000000
     std.os.term_poll(client.borrow().raw_fd(), events, ms.to_i32()) > 0
+}
+
+priv fn serve_pending(move client: std.os.Fd, gate:std.sync.Mutex<ServerState>) -> bool needs {std.sys.Random, std.sys.Clock, std.os.Libc } fails { std.os.Errno } {
+    defer std.os.close(move client)?
+    std.os.set_nonblocking(client)?
+    // Drain the request so the peer sees a complete 401 instead of a reset.
+    let deadline = std.perf.now_ns() + 5000000000
+    let _=read_request(client,deadline,gate) ?? ""
+    let reply=response("401 Unauthorized","WWW-Authenticate: Basic realm=\"ProtonSync\"\r\n","",false)
+    let output_deadline = std.perf.now_ns() + 5000000000
+    let bytes = std.bytes.of_str(reply)
+    let pos = 0u64
+    while pos < bytes.len() {
+        if !ready(client, 4, output_deadline) { return false }
+        let count = std.os.send(client, bytes.view_of()[pos..bytes.len()])?
+        if count == 0 { return false }
+        pos += count
+    }
+    true
 }
 
 priv fn serve(move client: std.os.Fd, gate:std.sync.Mutex<ServerState>) -> bool needs {std.sys.Random, std.sys.Clock, std.os.Libc } fails { std.os.Errno } {

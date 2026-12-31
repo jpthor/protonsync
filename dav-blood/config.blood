@@ -7,7 +7,8 @@ fn private_config(dir: str) -> str needs { std.os.Libc } fails { std.os.Errno } 
 }
 
 // Socket-activated family DAV may start before enrollment writes config.json.
-// Absence is pending. Any other unexpected layout stays fail-closed.
+// A missing directory or a directory without config.json is pending, even if
+// the directory is not yet private. A present config file stays fail-closed.
 @derive(Copy, Eq)
 enum DavConfigState { Pending, Unsafe, Invalid, Ready }
 
@@ -15,8 +16,10 @@ fn classify_dav_config(dir: str) -> DavConfigState needs { std.os.Libc } {
     if !dir.starts_with("/") || dir.ends_with("/") { return .Unsafe }
     let .Some(uid) = std.os.current_euid() else { return .Unsafe }
     let owner = try { std.os.lstat(dir)? } catch { e => return if e.code == std.os.ENOENT { .Pending } else { .Unsafe } }
-    if std.sys.stat_uid(owner) != uid || std.sys.stat_mode(owner) != 0o040700 { return .Unsafe }
+    let dir_mode = std.sys.stat_mode(owner)
+    if dir_mode & 0o170000 != 0o040000 { return .Unsafe }
     let entry = try { std.os.lstat("$dir/config.json")? } catch { e => return if e.code == std.os.ENOENT { .Pending } else { .Unsafe } }
+    if std.sys.stat_uid(owner) != uid || dir_mode != 0o040700 { return .Unsafe }
     let mode = std.sys.stat_mode(entry)
     if std.sys.stat_uid(entry) != uid || (mode != 0o100600 && mode != 0o100400) ||
         std.sys.stat_nlink(entry) != 1 || std.sys.stat_size(entry) <= 0 || std.sys.stat_size(entry).to_u64() > 65536 {
@@ -30,7 +33,7 @@ fn classify_dav_config(dir: str) -> DavConfigState needs { std.os.Libc } {
 
 fn dav_startup_category(state: DavConfigState) -> str {
     match state {
-        .Pending => "pending-enrollment",
+        .Pending => "enrollment=pending",
         .Unsafe => "unsafe-config",
         .Invalid => "invalid-config",
         .Ready => "ready",
@@ -38,7 +41,7 @@ fn dav_startup_category(state: DavConfigState) -> str {
 }
 
 test "DAV startup categories stay fixed and sanitized" {
-    assert dav_startup_category(.Pending) == "pending-enrollment"
+    assert dav_startup_category(.Pending) == "enrollment=pending"
     assert dav_startup_category(.Unsafe) == "unsafe-config"
     assert dav_startup_category(.Invalid) == "invalid-config"
     assert dav_startup_category(.Ready) == "ready"

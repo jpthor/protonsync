@@ -98,13 +98,20 @@ if runuser -u psr-family -- test -r "$dir"; then exit 1; fi
 pending_auth="Basic $(printf '%s:pending' "$label" | base64 -w0)"
 "$suite/remote.sh" status > status
 grep -F "$label owner=pso-$label" status | grep -F 'enrollment=pending' | grep -F 'dav_socket=active'
+# Depth 0 PROPFIND is what phones send. Do not retry: a 502 must fail the test.
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
-    code=$(http dav .well-known/carddav -H "Authorization: $pending_auth" -D headers -o /dev/null -w '%{http_code}')
+    code=$(curl -sS --retry 0 --max-time 10 -H "Host: dav.example.invalid" \
+        -H "Authorization: $pending_auth" -H "Depth: 0" -X PROPFIND \
+        -D headers -o /dev/null -w '%{http_code}' \
+        "http://127.0.0.1:18083/protonsync/contacts/")
     [[ $code == 401 ]]
     grep -Fiq 'WWW-Authenticate: Basic realm="ProtonSync"' headers
+    [[ -S /run/psdav-$label.sock ]]
 done
 systemctl is-active --quiet "psdav-$label.socket"
 ! systemctl is-failed --quiet "psdav-$label.socket"
+! systemctl is-failed --quiet "psdav-$label.service"
+[[ -S /run/psdav-$label.sock ]]
 # Only this disposable host gets a synthetic phone. Exercise the same Caddy
 # Basic routing, Unix listener and multi-calendar discovery used on iOS.
 home="/home/$owner/.local/share/protonsync-auth"
