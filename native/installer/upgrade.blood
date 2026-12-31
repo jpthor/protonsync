@@ -35,12 +35,150 @@ fn release_owner(uid:str) -> bool {
     number>0 && number<4294967295 && std.json.encode(number)==uid
 }
 
-fn release_path(dir:str) -> bool {
-    let prefix="/opt/protonsync-native/.release-"
+fn release_suffix(dir:str,prefix:str) -> bool {
     if !dir.starts_with(prefix) || dir.len()!=prefix.len()+10 {return false}
     for i in prefix.len()..dir.len() {
         let c=dir.byte(i)
         if !std.text.is_ascii_digit(c) && !(c>='A' && c<='Z') && !(c>='a' && c<='z') {return false}
+    }
+    true
+}
+
+fn release_path(dir:str) -> bool {
+    release_suffix(dir,"/var/backups/protonsync/release-") ||
+        release_suffix(dir,"/opt/protonsync-native/.release-")
+}
+
+fn backup_keep_count(raw:str) -> u64 {
+    if raw.len()==0 || raw.len()>4 {return 3}
+    let n=std.num.parse_u64(raw) ?? return 3
+    if n<1 || n>1000 || std.json.encode(n)!=raw {return 3}
+    n
+}
+
+fn disk_allows_upgrade(used:i64,avail_kb:i64) -> bool {
+    used<=85 && avail_kb>=1048576
+}
+
+fn prune_keep(newest_first:Vec<str>,keep:u64,protected:str) -> Vec<str> {
+    let drop:Vec<str>=[]
+    for i in 0..newest_first.len() {
+        let path=newest_first[i]
+        if i<keep || (protected!="" && path==protected) {continue}
+        drop.push(path.clone())
+    }
+    drop
+}
+
+fn parse_root_df(text:str) -> Option<(i64,i64)> {
+    let lines=text.split("\n")
+    if lines.len()<2 {return .None}
+    let cols=lines[lines.len()-1].split(" ")
+    let fields:Vec<str>=[]
+    for col in cols {
+        if col!="" {fields.push(col.clone())}
+    }
+    if fields.len()<5 {return .None}
+    let avail=std.num.parse_i64(fields[3]) ?? return .None
+    let used_text=fields[4].replace("%","")
+    let used=std.num.parse_i64(used_text) ?? return .None
+    .Some((used,avail))
+}
+
+fn root_disk_ok() -> bool needs {std.sys.Process,std.sys.Stdio} {
+    let text=output(["/bin/df","-Pk","/"]) ?? return false
+    let parsed=parse_root_df(text) ?? return false
+    if disk_allows_upgrade(parsed.0,parsed.1) {return true}
+    std.sys.Stdio.eprintln("Refusing upgrade: root filesystem is ${parsed.0}% used with ${parsed.1} KiB free. Need at least 1 GiB free and at most 85% used.")
+    false
+}
+
+fn backup_keep() -> u64 needs {std.sys.Process} {
+    backup_keep_count(output(["/usr/bin/printenv","PROTONSYNC_BACKUP_KEEP"]) ?? "3")
+}
+
+fn list_native_releases() -> Vec<str> needs {std.sys.Process,std.os.Libc} fails {std.os.Errno} {
+    let found:Vec<str>=[]
+    let listing=""
+    if std.os.exists("/var/backups/protonsync")? {
+        listing=output(["/usr/bin/find","/var/backups/protonsync",
+            "-mindepth","1","-maxdepth","1","-type","d","-name","release-*","-printf","%T@ %p\n"]) ?? ""
+    }
+    if std.os.exists("/opt/protonsync-native")? {
+        let legacy=output(["/usr/bin/find","/opt/protonsync-native",
+            "-mindepth","1","-maxdepth","1","-type","d","-name",".release-*","-printf","%T@ %p\n"]) ?? ""
+        if listing=="" {listing=legacy.clone()} else if legacy!="" {listing="$listing\n$legacy"}
+    }
+    let rows:Vec<(i64,str)>=[]
+    for line in listing.split("\n") {
+        if line=="" {continue}
+        let parts=line.split(" ")
+        if parts.len()<2 {continue}
+        let path=parts[parts.len()-1]
+        if !release_path(path) {continue}
+        let stamp=std.num.parse_i64(parts[0].split(".")[0]) ?? 0
+        rows.push((stamp,path.clone()))
+    }
+    // Newest first. Equal timestamps keep a stable name order.
+    let ordered:Vec<(i64,str)>=[]
+    let used:Vec<bool>=[]
+    for _ in 0..rows.len() {used.push(false)}
+    for _ in 0..rows.len() {
+        let best=rows.len()
+        for j in 0..rows.len() {
+            if used[j] {continue}
+            if best==rows.len() || rows[j].0>rows[best].0 ||
+               (rows[j].0==rows[best].0 && rows[j].1>rows[best].1) {best=j}
+        }
+        used[best]=true
+        ordered.push((rows[best].0,rows[best].1.clone()))
+    }
+    for row in ordered {found.push(row.1.clone())}
+    found
+}
+
+fn prune_native_releases(protected:str) -> bool needs {std.sys.Process,std.os.Libc} fails {std.os.Errno} {
+    let drop=prune_keep(list_native_releases()?,backup_keep(),protected)
+    for path in drop {
+        if path==protected || !release_path(path) {continue}
+        if !trusted_release_dir(path,true)? {continue}
+        if output(["/bin/rm","-rf","--",path.clone()]).is_none() {return false}
+    }
+    true
+}
+
+fn operator_home() -> str needs {std.sys.Process} {
+    let sudo=output(["/usr/bin/printenv","SUDO_USER"]) ?? ""
+    if sudo!="" && sudo!="root" {
+        let line=output(["/usr/bin/getent","passwd",sudo.clone()]) ?? ""
+        let cols=line.split(":")
+        if cols.len()>=6 && cols[5]!="" {return cols[5].clone()}
+    }
+    output(["/usr/bin/printenv","HOME"]) ?? "/root"
+}
+
+fn verified_release_tree(dir:str) -> bool needs {std.sys.Process,std.os.Libc} fails {std.os.Errno} {
+    if !std.os.exists("$dir/SHA256SUMS")? || !std.os.exists("$dir/install")? {return false}
+    if std.os.exists("$dir/.git")? || std.os.exists("$dir/native/installer")? {return false}
+    output(["/bin/bash","-ec","cd \"$1\" && sha256sum --check --quiet SHA256SUMS","--",dir.clone()]).is_some()
+}
+
+fn cleanup_home_release_artifacts() -> bool needs {std.sys.Process,std.os.Libc} fails {std.os.Errno} {
+    let home=operator_home()
+    if home=="" || home=="/" {return true}
+    let listing=output(["/usr/bin/find",home.clone(),"-maxdepth","1","-type","f",
+        "(","-name","protonsync-native-linux-*.tar.gz","-o","-name","protonsync-suite-linux-*.tar.gz",")"]) ?? ""
+    for tarball in listing.split("\n") {
+        if tarball=="" || !std.os.exists("$tarball.sha256")? {continue}
+        let name=tarball.split("/")
+        let base=name[name.len()-1]
+        if output(["/bin/bash","-ec","cd \"$1\" && sha256sum --check --quiet \"$2.sha256\"","--",home.clone(),base.clone()]).is_none() {continue}
+        std.os.unlink_quiet(tarball)
+        std.os.unlink_quiet("$tarball.sha256")
+    }
+    let staging="$home/protonsync-native"
+    if verified_release_tree(staging)? {
+        if output(["/bin/rm","-rf","--",staging.clone()]).is_none() {return false}
     }
     true
 }
@@ -187,13 +325,18 @@ fn upgrade(action:str) -> bool needs {std.os.Libc,std.sys.Process,std.sys.Stdio}
         if std.os.exists(pending)? || std.os.exists("/etc/$name/config.json.previous")? ||
            !trusted_release_dir("$base/licenses",false)? ||
            !run(["/usr/bin/sha256sum","--check","--quiet","SHA256SUMS"]) {return false}
-        let dir=output(["/usr/bin/mktemp","-d","$base/.release-XXXXXXXXXX"]) ?? return false
+        if !root_disk_ok() {return false}
+        if !run(["/usr/bin/install","-d","-m700","/var/backups/protonsync"]) ||
+           !run(["/bin/chmod","700","/var/backups/protonsync"]) {return false}
+        if !trusted_release_dir("/var/backups/protonsync",true)? {return false}
+        let dir=output(["/usr/bin/mktemp","-d","/var/backups/protonsync/release-XXXXXXXXXX"]) ?? return false
         if !release_path(dir) || !trusted_release_dir(dir,true)? ||
            !stage_release(dir,files,name,parts[0])? || !release_matches(dir,files,action)? {return false}
         let digest=release_digest(dir,files)?
         if digest=="" || !create_private(pending,"$marker $dir $digest")? {return false}
         std.os.sync_dir(base)?
         if switch_release(dir,files,false) ?? false {
+            if !prune_native_releases(dir)? {return false}
             std.sys.Stdio.eprintln("Release staged. Reload the owner user manager and validate before --commit-upgrade. Snapshot: $dir")
             return true
         }
@@ -214,6 +357,8 @@ fn upgrade(action:str) -> bool needs {std.os.Libc,std.sys.Process,std.sys.Stdio}
     if !trusted_release_dir("$base/licenses",false)? {return false}
     std.os.unlink(pending)?
     std.os.sync_dir(base)?
+    if !prune_native_releases("")? {return false}
+    if action=="--commit-upgrade" && !cleanup_home_release_artifacts()? {return false}
     std.sys.Stdio.eprintln("Release transaction closed. The private release snapshot remains at $dir.")
     true
 }
@@ -233,5 +378,41 @@ test "native upgrades preserve legacy units and isolate release paths" {
     for uid in ["0","00","01","-1","x","4294967295","1\n2"] {assert !release_owner(uid)}
     let base="/opt/protonsync-native/.release-"
     assert release_path("${base}5XR0h32x9p")
-    for bad in ["x","../x345678","abc/123456","a12345678.","01234567890"] {assert !release_path("$base$bad")}
+    assert release_path("/var/backups/protonsync/release-5XR0h32x9p")
+    for bad in ["x","../x345678","abc/123456","a12345678.","01234567890"] {
+        assert !release_path("$base$bad")
+        assert !release_path("/var/backups/protonsync/release-$bad")
+    }
+}
+
+test "backup retention keeps the newest snapshots and the rollback target" {
+    assert backup_keep_count("3")==3
+    assert backup_keep_count("1")==1
+    assert backup_keep_count("")==3
+    assert backup_keep_count("0")==3
+    assert backup_keep_count("03")==3
+    let newest:Vec<str>=["/var/backups/protonsync/release-aaaaaaaaaa",
+        "/var/backups/protonsync/release-bbbbbbbbbb",
+        "/var/backups/protonsync/release-cccccccccc",
+        "/var/backups/protonsync/release-dddddddddd",
+        "/var/backups/protonsync/release-eeeeeeeeee"]
+    let drop=prune_keep(newest,3,"/var/backups/protonsync/release-eeeeeeeeee")
+    assert drop.len()==1
+    assert drop[0]=="/var/backups/protonsync/release-dddddddddd"
+    let keep_new=prune_keep(newest,3,"/var/backups/protonsync/release-aaaaaaaaaa")
+    assert keep_new.len()==2
+    assert keep_new[0]=="/var/backups/protonsync/release-dddddddddd"
+    assert keep_new[1]=="/var/backups/protonsync/release-eeeeeeeeee"
+}
+
+test "upgrade preflight refuses low free space or high root usage" {
+    assert disk_allows_upgrade(85,1048576)
+    assert disk_allows_upgrade(10,2097152)
+    assert !disk_allows_upgrade(86,2097152)
+    assert !disk_allows_upgrade(50,1048575)
+    let parsed=parse_root_df("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 8000000 1000000 7000000 13% /") ?? (0,0)
+    assert parsed.0==13 && parsed.1==7000000
+    assert disk_allows_upgrade(parsed.0,parsed.1)
+    let tight=parse_root_df("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 8000000 7200000 800000 90% /") ?? (0,0)
+    assert !disk_allows_upgrade(tight.0,tight.1)
 }

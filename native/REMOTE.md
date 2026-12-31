@@ -94,9 +94,26 @@ sudo /opt/protonsync-remote/remote.sh status
 sudo ./remote.sh upgrade
 ```
 
-Keep the existing YAML, issuer key and phone gateway. The upgrade prints
-the location of a root-only snapshot of the previous executables and auth
-routes. Merge the DAV import in the example below before the site's fallback
+Keep the existing YAML, issuer key and phone gateway. The upgrade stores a
+root-only snapshot of the previous executables and auth routes in
+`/var/backups/protonsync` (mode 0700) and prints that path. It keeps the last
+three snapshots by default, or `PROTONSYNC_BACKUP_KEEP` when that value is a
+positive integer, and never deletes the snapshot named in
+`/var/backups/protonsync/remote-rollback`. Older leftover directories matching
+`/opt/.protonsync-remote-previous.*` are moved into the same backup directory
+before retention runs. Restore the designated snapshot with
+`sudo /opt/protonsync-remote/remote.sh rollback`. Rollback replaces managed
+executables and auth proxy snippets only. Member homes, credentials, pairings,
+the receiver ledger and remote YAML stay in place.
+
+Before writing a snapshot the upgrade refuses to start when the root
+filesystem has less than 1 GiB free or is more than 85% used, and prints the
+measured usage. After a successful checksum-verified upgrade, verified
+`protonsync-*-linux-*.tar.gz` archives and a checksum-verified
+`$HOME/protonsync-native` staging tree in the operator home are removed.
+`remote.sh status` reports `root_disk used=N% free_bytes=N backups=N`.
+
+Merge the DAV import in the example below before the site's fallback
 handler. Validate and reload Caddy, then check that /agents loads /join.js
 and existing phones still sync. Upgrade the issuer following [UPGRADE.md](UPGRADE.md).
 Old reply-based invitations need a new invitation after the upgrade. Preserve

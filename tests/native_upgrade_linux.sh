@@ -45,6 +45,9 @@ unlink "$family"
 [[ $(previous) == "$prior" && ! -e $base/pending-release && ! -e $temp/absent ]]
 ./install --upgrade
 [[ -f $base/pending-release && $(stat -c '%a:%U' "$base/pending-release") == 600:root ]]
+[[ $(stat -c '%a:%U' /var/backups/protonsync) == 700:root ]]
+pending_snapshot=$(awk '{print $3}' "$base/pending-release")
+[[ $pending_snapshot == /var/backups/protonsync/release-* && -d $pending_snapshot && $(stat -c '%a:%U' "$pending_snapshot") == 700:root ]]
 [[ $(state) == "$before" ]]
 grep -Fxq "ConditionUser=$uid" "$family"
 grep -Fxq "LoadCredential=config.json:/etc/$name/config.json" "/etc/systemd/system/$name@.service"
@@ -63,6 +66,8 @@ cp "$temp/staged" "$family"
 "$admin" --commit-upgrade
 [[ ! -e $base/pending-release && $(state) == "$before" ]]
 deny "$admin" --rollback-upgrade
+native_backups=$(find /var/backups/protonsync -mindepth 1 -maxdepth 1 -type d -name 'release-*' | wc -l)
+(( native_backups >= 1 && native_backups <= 3 ))
 # systemd provides its own activation and credential delivery. The standalone
 # supervisor is installed only by --migrate-container.
 for binary in libexec/*; do

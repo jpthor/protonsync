@@ -110,6 +110,7 @@ jobs:
           git ls-files -z | native/check-sources.sh
           native/remote-config-test.sh
           native/remote-sign-test.sh
+          native/remote-backup-test.sh
           if git ls-files | grep -E '(^deploy/protonsync-dav/|\.(py|pyc|whl|pex|pyz)$)'; then
             echo 'Legacy deployment or Python artifacts found in the native tree.' >&2
             exit 1

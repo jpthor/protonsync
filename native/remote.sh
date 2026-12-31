@@ -9,6 +9,164 @@ etc=/etc/protonsync-remote
 units=/etc/systemd/system
 die() { echo "$*" >&2; exit 1; }
 
+# Deploy snapshots live in one private directory. Retention never removes the
+# designated rollback target, member homes, credentials or pairing state.
+backup_keep_default=3
+backup_min_free_bytes=$((1024 * 1024 * 1024))
+backup_max_used_percent=85
+deploy_backup_root() {
+    printf '%s\n' "${PROTONSYNC_BACKUP_DIR:-/var/backups/protonsync}"
+}
+backup_keep_count() {
+    local n=${PROTONSYNC_BACKUP_KEEP:-$backup_keep_default}
+    if [[ $n =~ ^[1-9][0-9]{0,3}$ ]]; then
+        printf '%s\n' "$n"
+    else
+        printf '%s\n' "$backup_keep_default"
+    fi
+}
+ensure_deploy_backup_root() {
+    local root
+    root=$(deploy_backup_root)
+    [[ ! -L $root ]] || die "Backup directory must not be a symlink"
+    [[ ! -e $root || -d $root ]] || die "Backup path is not a directory"
+    install -d -m700 "$root"
+    [[ -d $root && ! -L $root && $(stat -c '%u' "$root") == "$EUID" ]] ||
+        die "Backup directory has unexpected owner"
+    chmod 700 "$root"
+}
+root_disk_stats() {
+    local used avail
+    read -r used avail < <(df -P -B1 / | awk 'NR==2 { gsub(/%/, "", $5); print $5, $4 }')
+    [[ $used =~ ^[0-9]+$ && $avail =~ ^[0-9]+$ ]] || die "Could not read root filesystem usage"
+    printf '%s %s\n' "$used" "$avail"
+}
+preflight_upgrade_space() {
+    local used avail
+    read -r used avail < <(root_disk_stats)
+    if (( avail < backup_min_free_bytes || used > backup_max_used_percent )); then
+        die "Refusing upgrade: root filesystem is ${used}% used with ${avail} bytes free. Need at least 1 GiB free and at most ${backup_max_used_percent}% used."
+    fi
+}
+remote_backup_name_ok() {
+    [[ $1 =~ ^remote-[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9]+$ ]]
+}
+native_backup_name_ok() {
+    [[ $1 =~ ^release-[A-Za-z0-9]{10}$ ]]
+}
+list_named_backups() {
+    local root=$1 pattern=$2 path name
+    [[ -d $root && ! -L $root ]] || return 0
+    find "$root" -mindepth 1 -maxdepth 1 -type d -name "$pattern" -printf '%T@ %p\n' |
+        sort -nr |
+        while read -r _ path; do
+            name=${path##*/}
+            if [[ $pattern == remote-* ]]; then
+                remote_backup_name_ok "$name" && printf '%s\n' "$path"
+            elif native_backup_name_ok "$name"; then
+                printf '%s\n' "$path"
+            fi
+        done
+}
+read_rollback_target() {
+    local root file target prefix=$2
+    root=$1
+    file=$root/$prefix-rollback
+    [[ -f $file && ! -L $file ]] || return 0
+    target=$(tr -d '\n' < "$file")
+    [[ $target == "$root"/$prefix-* && -d $target && ! -L $target ]] || return 0
+    printf '%s\n' "$target"
+}
+write_rollback_target() {
+    local root=$1 prefix=$2 target=$3
+    printf '%s\n' "$target" > "$root/$prefix-rollback.tmp"
+    chmod 600 "$root/$prefix-rollback.tmp"
+    mv -fT "$root/$prefix-rollback.tmp" "$root/$prefix-rollback"
+}
+count_deploy_backups() {
+    local root n=0 path
+    root=$(deploy_backup_root)
+    [[ -d $root && ! -L $root ]] || { printf '0\n'; return; }
+    while IFS= read -r path; do
+        [[ -n $path ]] && n=$((n + 1))
+    done < <(find "$root" -mindepth 1 -maxdepth 1 -type d \( -name 'remote-*' -o -name 'release-*' \) -print)
+    printf '%s\n' "$n"
+}
+prune_named_backups() {
+    local root=$1 pattern=$2 prefix=$3 keep target path i=0
+    keep=$(backup_keep_count)
+    target=$(read_rollback_target "$root" "$prefix" || true)
+    while IFS= read -r path; do
+        [[ -n $path ]] || continue
+        if (( i < keep )) || [[ -n $target && $path == "$target" ]]; then
+            i=$((i + 1))
+            continue
+        fi
+        rm -rf -- "$path"
+        i=$((i + 1))
+    done < <(list_named_backups "$root" "$pattern")
+}
+prune_remote_backups() {
+    prune_named_backups "$(deploy_backup_root)" 'remote-*' remote
+}
+report_root_disk_status() {
+    local used avail backups
+    read -r used avail < <(root_disk_stats)
+    backups=$(count_deploy_backups)
+    printf 'root_disk used=%s%% free_bytes=%s backups=%s\n' "$used" "$avail" "$backups"
+}
+operator_home() {
+    local home
+    if [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
+        home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+        if [[ -n $home ]]; then
+            printf '%s\n' "$home"
+            return
+        fi
+    fi
+    printf '%s\n' "${HOME:-/root}"
+}
+verified_release_tree() {
+    local dir=$1
+    [[ -d $dir && ! -L $dir && -f $dir/SHA256SUMS && -x $dir/install && -f $dir/remote.sh ]] || return 1
+    [[ ! -e $dir/.git && ! -d $dir/native/installer ]] || return 1
+    (cd "$dir" && sha256sum --check --quiet --status SHA256SUMS)
+}
+cleanup_home_release_artifacts() {
+    local home tarball staging
+    home=$(operator_home)
+    [[ -d $home && ! -L $home ]] || return 0
+    shopt -s nullglob
+    for tarball in "$home"/protonsync-native-linux-*.tar.gz "$home"/protonsync-suite-linux-*.tar.gz; do
+        [[ -f $tarball && ! -L $tarball && -f $tarball.sha256 && ! -L $tarball.sha256 ]] || continue
+        (cd "$home" && sha256sum --check --quiet --status "${tarball##*/}.sha256") || continue
+        rm -f -- "$tarball" "$tarball.sha256"
+    done
+    staging=$home/protonsync-native
+    if verified_release_tree "$staging"; then
+        if [[ $(pwd -P) == "$(realpath "$staging")" ]]; then
+            cd /
+        fi
+        rm -rf -- "$staging"
+    fi
+    shopt -u nullglob
+}
+migrate_legacy_remote_backups() {
+    local root old stamp dest suffix
+    root=$(deploy_backup_root)
+    shopt -s nullglob
+    for old in /opt/.protonsync-remote-previous.*; do
+        [[ -d $old && ! -L $old && $(stat -c '%u' "$old") == 0 ]] || continue
+        stamp=$(date -u -r "$old" +%Y%m%dT%H%M%SZ)
+        suffix=${old##*.}
+        dest=$root/remote-$stamp-legacy$suffix
+        [[ -e $dest ]] && dest=$root/remote-$stamp-legacy${suffix}x
+        mv -- "$old" "$dest"
+        chmod 700 "$dest"
+    done
+    shopt -u nullglob
+}
+
 # Flat YAML only. Never source config, expand substitutions or interpret tags.
 load_config() {
     local path=${1:?expected a YAML file}
@@ -672,7 +830,7 @@ reconcile() {
 # Upgrade only the remote extension. Local MCP, the phone gateway and all
 # account state are separate. Never run an installed script as a package.
 upgrade() {
-    local backup name label record source previous
+    local backup name label record source previous root stamp
     cd "$(dirname "$0")"
     sha256sum --check --quiet SHA256SUMS
     for source in "$bin" "$etc" "$etc/users" "$etc/ready" "$etc/auth" "$etc/mcp" "$base"; do
@@ -699,13 +857,21 @@ upgrade() {
         caddy validate --config /etc/caddy/Caddyfile >/dev/null
         systemctl reload caddy
         status
+        cleanup_home_release_artifacts
         return
     fi
+    preflight_upgrade_space
+    ensure_deploy_backup_root
+    migrate_legacy_remote_backups
     caddy validate --config /etc/caddy/Caddyfile >/dev/null
-    backup=$(mktemp -d /opt/.protonsync-remote-previous.XXXXXXXX)
+    root=$(deploy_backup_root)
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    backup=$(mktemp -d "$root/remote-${stamp}-XXXXXXXX")
+    chmod 700 "$backup"
     printf 'Remote executable and proxy snapshot: %s\n' "$backup"
     cp -a "$bin" "$backup/bin"
     cp -a "$etc/auth" "$backup/auth"
+    write_rollback_target "$root" remote "$backup"
     if [[ -f $units/psr-sync.path ]]; then
         systemctl stop psr-sync.path
     fi
@@ -750,6 +916,42 @@ upgrade() {
     systemctl reload caddy
     systemctl enable --now psr-sync.path
     systemctl start psr-sync.timer
+    prune_remote_backups
+    status
+    cleanup_home_release_artifacts
+}
+rollback_remote() {
+    local backup root
+    for root in "$bin" "$etc" "$etc/auth"; do
+        [[ -d $root && ! -L $root && $(stat -c %u "$root") == 0 ]] || die "Unexpected remote layout"
+    done
+    [[ -x $bin/remote.sh && -f $etc/remote.yaml ]] || die "Missing managed remote installation"
+    load_config "$etc/remote.yaml"
+    ensure_deploy_backup_root
+    backup=$(read_rollback_target "$(deploy_backup_root)" remote || true)
+    [[ -n $backup && -d $backup/bin && ! -L $backup/bin && -d $backup/auth && ! -L $backup/auth ]] ||
+        die "No designated remote rollback snapshot"
+    if [[ -f $units/psr-sync.path ]]; then
+        systemctl stop psr-sync.path
+    fi
+    systemctl stop psr-sync.timer psr-sync.service psr-family.service
+    # Restore only managed executables and proxy snippets. Leave YAML, member
+    # homes, credentials, pairings and receiver state untouched.
+    cp -a "$backup/bin/." "$bin/"
+    find "$etc/auth" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+    cp -a "$backup/auth/." "$etc/auth/"
+    systemctl restart psr-config.service
+    reconcile_profile_sign_members restart
+    write_units
+    systemctl daemon-reload
+    systemctl start psr-family.service
+    migrate_member_units
+    recover_members
+    caddy validate --config /etc/caddy/Caddyfile >/dev/null
+    systemctl reload caddy
+    systemctl enable --now psr-sync.path
+    systemctl start psr-sync.timer
+    prune_remote_backups
     status
 }
 setup() {
@@ -1042,6 +1244,7 @@ status() {
             "$(enrollment_state "$home")"
     done
     report_profile_sign_status
+    report_root_disk_status
 }
 remote_main() {
     case ${1:-} in
@@ -1054,11 +1257,12 @@ remote_main() {
     flock -w 30 9
     case ${1:-} in
         upgrade) upgrade ;;
+        rollback) rollback_remote ;;
         install) setup "${2:-}" ;;
         reconcile) load_config "$etc/remote.yaml"; require_key; reconcile ;;
         apply) apply ;;
         status) status ;;
-        *) die "Usage: remote.sh install FILE.yaml | upgrade | check FILE.yaml | render TARGET FILE.yaml | apply | status | reconcile" ;;
+        *) die "Usage: remote.sh install FILE.yaml | upgrade | rollback | check FILE.yaml | render TARGET FILE.yaml | apply | status | reconcile" ;;
     esac
 }
 if [[ ${BASH_SOURCE[0]-} == "$0" ]]; then
