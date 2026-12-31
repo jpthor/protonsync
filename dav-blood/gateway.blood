@@ -422,12 +422,16 @@ fn gateway_request(mut pending:Pending,mut index: Store, request: Request, body:
     req.access = if sync {"all"} else if event_write { "calendar" } else if req.writable { "contacts" } else { scope.clone() }
     if req.access == "" { return challenge() }
     let same = binding(cfg) == index.binding_id
+    let snapshot = mounted_store(cfg,index.epoch)
+    restrict_store(mut snapshot,device)
+    if req.path.starts_with("/protonsync/") && !req.path.starts_with("/protonsync/contacts/") && calendar_path_alias(req.path)=="" {
+        let slugs=private_file(index.config_dir,"calendar-slugs.json",8192) ?? ""
+        if slugs!="" {route_calendars(mut req,snapshot,slugs)}
+    }
     let writing = can_send_contact(scope,req.path,req.method,same) || can_send_event(scope,req.path,req.method,same)
     if !writing && !can_read(req.access, req.path, req.method, same) {
         return error_reply("403 Forbidden")
     }
-    let snapshot = mounted_store(cfg,index.epoch)
-    restrict_store(mut snapshot,device)
     if req.method=="PROPFIND" && raw.contains("\"(unnamed)\"") {
         let labels=private_file(index.config_dir,"calendar-labels.json",65536) ?? ""
         if labels!="" {repair_display(mut snapshot,labels)}

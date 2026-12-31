@@ -18,6 +18,31 @@ concurrency:
   group: native-linux-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  dav-debian:
+    name: DAV on Debian 13
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 15
+    steps:
+      - name: Install Debian build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential clang libssl-dev
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check and test DAV with pinned Blood
+        working-directory: dav-blood
+        run: |
+          mkdir -p /tmp/blood
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.27/blood-0.0.27-linux-x86_64.tar.gz -o /tmp/blood.tar.gz
+          echo "$BLOOD_LINUX_X86_64_SHA256  /tmp/blood.tar.gz" | sha256sum --check
+          tar -xzf /tmp/blood.tar.gz -C /tmp/blood
+          export PATH="/tmp/blood:$PATH"
+          blood pkg fetch
+          blood check
+          blood test
+
   build:
     name: Build ${{ matrix.part }} (x86_64)
     strategy:
