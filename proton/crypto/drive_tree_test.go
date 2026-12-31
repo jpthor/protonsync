@@ -301,6 +301,12 @@ func TestDriveTree(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, key(root)+".after"), []byte(strings.TrimPrefix(key(move), "drive-")), 0600); err != nil {
 		t.Fatal(err)
 	}
+	write(key("POST "+base+"/files"), record{"Code": 2501, "Error": "rejected"})
+	if failure := call("upload_file", record{"path": "sample.txt", "content": "replacement", "etag": tag}); failure["write_error"] != "drive-replacement" {
+		t.Fatal("lost the partial replacement warning")
+	}
+	capture(move)
+	capture("POST " + base + "/files")
 	write(key("POST "+base+"/files"), record{"Code": 1000, "File": record{"ID": "N", "RevisionID": "W"}})
 	write(key("GET "+base+"/links/N/revisions/W/verification"), record{"Code": 1000, "VerificationCode": []byte("check")})
 	const dest = "https://cdn.proton.me/test"

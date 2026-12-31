@@ -250,6 +250,19 @@ func TestFamilyPhoneSync(t *testing.T) {
 			}
 			t.Logf("pass %d %s verified %d downloads, no unexpected changes", pass, path, len(seen))
 		}
+		// A complete one-day collection cannot acknowledge a February event
+		// that it would then hide. A rolling calendar implementation must
+		// replace this with a successful PUT and sync-token readback.
+		const future = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:future\r\nDTSTART:20270201T100000Z\r\nDTEND:20270201T110000Z\r\nSUMMARY:Future\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		req := fixture[*http.Request](t)(http.NewRequest("PUT", server.URL+"/protonsync/calendar-2/"+hash("future")+".ics", strings.NewReader(future)))
+		req.Header.Set("Authorization", auth)
+		req.Header.Set("Content-Type", "text/calendar")
+		req.Header.Set("If-None-Match", "*")
+		res := fixture[*http.Response](t)(client.Do(req))
+		res.Body.Close()
+		if res.StatusCode != http.StatusConflict {
+			t.Fatalf("outside configured date range, got %d", res.StatusCode)
+		}
 		if id := os.Getenv("PROTONSYNC_TEST_IOS_ID"); id != "" && pass == 0 {
 			probe := os.Getenv("PROTONSYNC_TEST_IOS_BIN")
 			if !filepath.IsAbs(probe) {

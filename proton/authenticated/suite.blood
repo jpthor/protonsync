@@ -11,6 +11,13 @@ fn suite_call(mut a: Account, op: str, args: std.json.DocNode) -> str needs { Va
     let probe = op == "probe"
     if probe && !owner_fields(args,["service"]) { return "null" }
     let target = if probe { provider_string(args,"service") } else { op.clone() }
+    if probe && target=="mail" && a.mail {
+        let doc=obj(fetch(mut a,"/mail/v4/messages/count"))
+        if !doc.is_empty() && doc.root().get("Counts") is .Some(rows) && rows.is_array() {
+            return r#"{"ok":true}"#
+        }
+        return "null"
+    }
     if target == "contacts" && a.worker_contacts && a.contact_access {
         return index_page(mut a,args,probe)
     }

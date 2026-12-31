@@ -31,7 +31,7 @@ env -i PATH="" CREDENTIALS_DIRECTORY="$d" PROTONSYNC_TEST_SOCKET="$d/socket" "$w
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_unread_emails","arguments":{}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"manage_drive_acl","arguments":{"destination":"Team","email":"fixture@example.invalid","action":"revoke"}}}
 REQUESTS
-[[ $(wc -l <"$d/replies") == 4 ]]
+[[ $(wc -l <"$d/replies") -eq 4 ]]
 sed -n '2p' "$d/replies" | grep -q list_unread_emails
 if sed -n '2p' "$d/replies" | grep -Eq '"(manage_drive_acl|read_email|send_email)"'; then exit 1; fi
 sed -n '3p' "$d/replies" | grep -q 'Synthetic message'

@@ -63,6 +63,24 @@ fn drive_sorted(rows: Vec<DriveRow>) -> Vec<u64> {
     result
 }
 
+// Project only public properties and plaintext names inside the approved root.
+// Never copy link keys, addresses, download URLs or provider IDs.
+priv fn drive_metadata(row:DriveRow,path:str) -> str {
+    let fields="\"name\":${quoted(row.name)},\"path\":${quoted(path)},\"bytes\":${row.size}"
+    let doc=obj(row.raw)
+    if !doc.is_empty() {
+        let mime=provider_string(doc.root(),"MIMEType")
+        if mime!="" && clean_text(mime,256)==mime {fields.push(",\"mime_type\":${quoted(mime)}")}
+        for field in ["CreateTime","ModifyTime"] {
+            if doc.root().get(field) is .Some(value) && value.as_u64() is .Some(epoch) {
+                let key=if field=="CreateTime" {"created_epoch"} else {"modified_epoch"}
+                fields.push(",\"$key\":$epoch")
+            }
+        }
+    }
+    move fields
+}
+
 priv fn drive_listing(mut a: Account, op: str, args: std.json.DocNode) -> str needs { Vault, ProtonCurl, std.sys.Random } {
     let search=op=="search_files"
     let probe=op=="probe"
@@ -108,7 +126,7 @@ priv fn drive_listing(mut a: Account, op: str, args: std.json.DocNode) -> str ne
             if items.len()>=limit {truncated=true;break}
             let handle=drive_handle(a,folder,row)
             let file=if handle=="" {""} else {",\"file_id\":\"$handle\",\"etag\":\"$handle\""}
-            let fields=if search {"\"path\":${quoted(full)}"} else {"\"name\":${quoted(row.name)},\"bytes\":${row.size}"}
+            let fields=drive_metadata(row,full)
             items.push("{$fields,\"collection\":${row.directory}$file}")
         }
         if items.len()==limit && truncated {break}

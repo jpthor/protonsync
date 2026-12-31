@@ -179,7 +179,7 @@ jq -es --slurpfile old "$old" '
     $old[0].protonlite as $p | .[1].result.tools as $tools |
     .[2].result.structuredContent as $c | $c.service_permissions as $s |
     map(.id)==[1,2,3] and .[0].result.serverInfo.name=="ProtonSync" and
-    (.[1].result.nextCursor==null) and ($tools|length)==94 and
+    (.[1].result.nextCursor==null) and ($tools|length)==96 and ($tools|map(.name)|index("read_email_headers")!=null and index("list_attachments")!=null) and
     ($tools|map(.name)|unique|length)==($tools|length) and
     all($tools[]; .inputSchema.type=="object") and
     ($tools|map(.name)|index("manage_drive_acl")==null and index("send_email")!=null) and
@@ -189,7 +189,7 @@ jq -es --slurpfile old "$old" '
     ($c.services|sort)==["calendar","contacts","drive","simplelogin"] and
     all($s.calendar,$s.contacts,$s.drive; .write==true and .delete==true) and
     ($s.calendar.invitation_actions|length)==4 and $s.simplelogin==($old[0].simplelogin|del(.token)) and
-    ($c.status|length)==4 and all($c.status[]; .=="unavailable")
+    ($c.status|length)==5 and $c.status.mail=="unavailable" and all($c.status[]; .=="unavailable")
 ' "$d/rpc" >/dev/null
 jq -r '.protonlite.token,.simplelogin.token' "$new" >"$d/tokens"
 if grep -Fq -f "$d/tokens" "$d/rpc"; then exit 1; else [[ $? == 1 ]]; fi

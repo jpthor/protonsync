@@ -119,9 +119,12 @@ fn mail_action(mut a: Account, op: str, args: std.json.DocNode) -> str needs { V
     let token = provider_string(args,"message_id")
     let id = mail_id(a,folder,token,false)
     if id == "" { return "null" }
-    if op == "read_email" && a.content {
+    if ((op=="read_email" || op=="read_email_headers") && a.content) ||
+       (op=="list_attachments" && a.grants.contains("attachments")) {
         let doc = obj(mail_fetch(mut a,folder,id))
         if doc.is_empty() { return "null" }
+        if op=="read_email_headers" {return message_headers(doc.root())}
+        if op=="list_attachments" {return attachment_index(doc.root())}
         return mail_view(a,doc.root(),selected_label(a,folder))
     }
     if !mail_mutation(op) || !a.organize { return "null" }

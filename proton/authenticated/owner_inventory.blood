@@ -45,7 +45,7 @@ priv fn available_senders(raw:str) -> Option<Vec<str>> {
 
 // /calendar/v1 returns CalendarWithOwnMembers. Name and Color are the
 // member's preferences, including on a calendar shared by someone else.
-priv fn calendar_display(row:std.json.DocNode,addresses:std.json.DocNode,preferred:str,number:u64) -> (str,str) {
+fn calendar_display(row:std.json.DocNode,addresses:std.json.DocNode,preferred:str,number:u64) -> (str,str) {
     let name=provider_string(row,"Name")
     let colour=caladmin_colour(provider_string(row,"Color"))
     let best=0u64

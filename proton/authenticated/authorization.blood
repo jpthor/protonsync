@@ -13,7 +13,7 @@ fn can_request(policy: Access, op: str) -> bool {
     if !policy.bound { return false }
     match op {
         "mail" => policy.mail,
-        "list_folders" | "read_email" => policy.mail && policy.content,
+        "list_folders" | "read_email" | "read_email_headers" => policy.mail && policy.content,
         "organize_email" | "archive_email" | "move_to_spam" | "delete_email" => policy.mail && policy.organize,
         "list_calendars" | "bound_calendar" => policy.calendar,
         "check_contact_account" | "contact_snapshot" | "contacts" | "read_contact" => policy.contacts,

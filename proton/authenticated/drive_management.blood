@@ -106,7 +106,9 @@ fn drive_replace(mut a:Account,path:str,tag:str,encoded:str,mime:str) -> str nee
     if support_folder(mut a,"ProtonSync Versions",true)!=.Some(true) {return "null"}
     if !transfer_link(mut a,path,previous,tag,false) {return "null"}
     // The source link is retained even if installing the replacement fails.
-    if drive_store_file(mut a,path,encoded,mime)!=r#"{"created":true}"# {return "null"}
+    if drive_store_file(mut a,path,encoded,mime)!=r#"{"created":true}"# {
+        return r#"{"write_error":"drive-replacement"}"#
+    }
     "{\"path\":${quoted(path)},\"previous\":${quoted(previous)},\"new_link\":true}"
 }
 

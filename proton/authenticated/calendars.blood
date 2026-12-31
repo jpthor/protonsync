@@ -57,10 +57,19 @@ fn calendar_change_request(op:str,args:std.json.DocNode) -> bool {
 
 fn configured_calendars(a:Account,rows:std.json.DocNode,account:str) -> str {
     let found=Set.new<str>()
+    let details:Vec<str>=[]
+    let addresses=obj(a.addresses)
     let it=rows.elems()
     while it.next(rows) is .Some(row) {
         let id=provider_string(row,"ID")
-        if a.calendar_ids.contains(id) && !found.insert(id.clone()) {return "null"}
+        if !a.calendar_ids.contains(id) {continue}
+        if !found.insert(id.clone()) {return "null"}
+        if addresses.is_empty() || !addresses.root().is_array() {continue}
+        for i in 0..a.calendar_ids.len() {
+            if a.calendar_ids[i]!=id {continue}
+            let (name,colour)=calendar_display(row,addresses.root(),a.address,i+1)
+            details.push("{\"calendar\":${quoted(a.calendar_names[i])},\"name\":${quoted(name)},\"color\":${quoted(colour)}}")
+        }
     }
     if found.len()!=a.calendar_ids.len() || found.is_empty() {return "null"}
     let pairs:Vec<str>=[]
@@ -68,5 +77,5 @@ fn configured_calendars(a:Account,rows:std.json.DocNode,account:str) -> str {
         pairs.push("${quoted(a.calendar_names[i])}:\"${calendar_pin(a,a.calendar_ids[i])}\"")
     }
     let generation=fixture_digest("dav-calendar:${a.seed}:${a.calendar_version}")
-    "{\"dav_generation\":\"$generation\",\"calendars\":${std.json.encode(a.calendar_names)},\"selected_only\":true,\"connected\":true,\"account_identity\":\"$account\",\"identities\":{${std.text.join(pairs,",")}}}"
+    "{\"dav_generation\":\"$generation\",\"calendars\":${std.json.encode(a.calendar_names)},\"details\":[${std.text.join(details,",")}],\"selected_only\":true,\"connected\":true,\"account_identity\":\"$account\",\"identities\":{${std.text.join(pairs,",")}}}"
 }

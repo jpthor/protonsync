@@ -30,7 +30,9 @@ fn probe_services(scope: Scope, path: Endpoints) -> str needs { std.os.Libc } {
     for name in ["calendar", "contacts", "drive", "simplelogin"] {
         status.insert(name.clone(), "disabled")
     }
-    for name in scope.services {
+    let probes=scope.services.clone()
+    probes.push("mail")
+    for name in probes {
         let reply = proton_call(scope, path.proton, "probe", "{\"service\":${std.json.encode(name)}}", 45)
         let doc = parse_json(reply)
         let ok = !doc.is_empty() && unique(doc.root(), 64) && bool_field(doc.root(), "ok")

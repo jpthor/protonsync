@@ -57,6 +57,9 @@ test "untrusted contact diagnostics are sanitized and retain recovery details" {
 }
 
 fn mutation_error(obj:std.json.DocNode) -> str {
+    if string_field(obj,"write_error")=="drive-replacement" {
+        return "Original moved to ProtonSync Versions. Replacement unconfirmed. Check the destination and list_file_versions before retrying."
+    }
     if string_field(obj,"write_error")=="filter-confirmation" {
         return "Filter confirmation expired or superseded. No change made. Only the latest filter preview can be confirmed."
     }
