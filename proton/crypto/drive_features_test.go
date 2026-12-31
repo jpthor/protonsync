@@ -183,6 +183,7 @@ func TestDriveMultipartRoundTrip(t *testing.T) {
 		if progress["committed"] != (i == 1) || progress["verified"] != false {
 			t.Fatal("unexpected commit status")
 		}
+		mcp(upload, args, false) // Acknowledged blocks cannot be replayed.
 		delete(args, "block")
 		delete(args, "content_base64")
 		if mcp(upload, args, true)["next_block"] != progress["next_block"] {

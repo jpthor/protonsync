@@ -208,6 +208,11 @@ fn drive_change(mut a: Account, op: str, args: std.json.DocNode) -> str needs { 
         let .Some(item)=doc.root().get("Folder") else {return "null"}
         if valid_handle(provider_string(item,"ID")) {return r#"{"created":true}"#}
     } else if id!="" && op=="trash_file" {
+        if folder.volume!="" {
+            let failure=remove_volume_link(mut a,folder.volume,id,false)
+            if failure!="" {return failure}
+            return r#"{"trashed":true,"storage":"Proton Drive Trash"}"#
+        }
         let raw=drive_api(mut a,"$base/folders/${folder.id}/trash_multiple","POST","{\"LinkIDs\":[${quoted(id)}]}")
         let doc=obj(raw)
         if !doc.is_empty() && doc.root().get("Responses").is_some() && drive_success(raw,id) {return r#"{"trashed":true}"#}

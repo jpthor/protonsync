@@ -122,7 +122,7 @@ Shares without a volume ID use the direct folder endpoint.
 
 ## Limits and validation
 
-Uploads must be nonempty and at most 5 MiB. The owner processes at most 999
+Single-call uploads must be nonempty and at most 5 MiB. The basic download processes at most 999
 encrypted blocks per download with a 5 MiB total limit. Each listing page returns up to 50 items.
 ETags expire on owner restart. Provider changes can race the final check
 and write. A failed upload can leave a partial draft. Inspect the result

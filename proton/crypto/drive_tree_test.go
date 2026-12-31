@@ -187,6 +187,12 @@ func TestDriveTree(t *testing.T) {
 	ackLink := func(route, id string, code int) {
 		write(key(route), record{"Code": 1001, "Responses": []record{{"LinkID": id, "Response": record{"Code": code}}}})
 	}
+	ackLink(trash, "D", 1000)
+	if got := call("trash_file", record{"path": "sample.txt", "file_id": volumeTags["sample.txt"]}); got["trashed"] != true {
+		t.Fatal("provider trash failed")
+	}
+	capture(trash)
+	noMailMutation(t, dir, key(purge), key(remove))
 	for _, id := range []string{"other", ""} {
 		ackLink(trash, id, 1000)
 		if got := call("delete_directory", dirArgs); got["write_error"] != "drive-trash" {

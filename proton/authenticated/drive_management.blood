@@ -207,9 +207,10 @@ priv fn recovery_page(mut a:Account,args:std.json.DocNode) -> str needs { Vault,
 
 // Never turn an ambiguous acknowledgement into a second destructive call.
 // Each volume request carries exactly the link previously bound to the ETag.
-priv fn remove_volume_link(mut a:Account,volume:str,id:str) -> str needs {Vault,ProtonCurl,std.sys.Random} {
+fn remove_volume_link(mut a:Account,volume:str,id:str,purge:bool) -> str needs {Vault,ProtonCurl,std.sys.Random} {
     let body="{\"LinkIDs\":[${quoted(id)}]}"
     for step in ["trash_multiple","trash/delete_multiple"] {
+        if !purge && step=="trash/delete_multiple" {break}
         let stage=if step=="trash_multiple" {"drive-trash"} else {"drive-purge"}
         let raw=drive_api(mut a,"/drive/v2/volumes/$volume/$step","POST",body)
         let doc=obj(raw)
@@ -244,7 +245,7 @@ fn drive_manage_tree(mut a:Account,op:str,args:std.json.DocNode) -> str needs { 
         let .Some(item)=reviewed_link(mut a,path,tag,directory) else {return "null"}
         let key=if directory {"deleted_tree"} else {"deleted"}
         if item.parent.volume!="" {
-            let failure=remove_volume_link(mut a,item.parent.volume,item.row.id)
+            let failure=remove_volume_link(mut a,item.parent.volume,item.row.id,true)
             if failure!="" {return failure}
             return "{\"$key\":${quoted(path)}}"
         }
