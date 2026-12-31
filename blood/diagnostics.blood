@@ -73,7 +73,8 @@ fn mutation_error(obj:std.json.DocNode) -> str {
     if string_field(obj,"write_error")=="filter-confirmation" {
         return "Filter confirmation expired or superseded. No change made. Only the latest filter preview can be confirmed."
     }
-    let reason=match string_field(obj,"write_error") {
+    let stage=string_field(obj,"write_error")
+    let reason=match stage {
         "filter-state" => "filter status or staged rule",
         "calendar-bootstrap" => "calendar bootstrap",
         "calendar-member-or-key" => "calendar membership or key",
@@ -108,9 +109,12 @@ fn mutation_error(obj:std.json.DocNode) -> str {
         "drive-acknowledgement" => "Drive acknowledgement",
         _ => "unknown",
     }
-    let detail="Write unconfirmed ($reason"
     let http=number(obj,"http",0)
     let code=number(obj,"code",0)
+    if http==0 && code==0 && (stage=="calendar-envelope" || stage=="calendar-metadata" || stage=="calendar-guest-blocks") {
+        return "Write rejected before mutation ($reason). No changes were sent."
+    }
+    let detail="Write unconfirmed ($reason"
     if http>=400 && http<=599 {detail.push(", HTTP $http")}
     if code>0 && code<1000000 && code!=1000 && code!=1001 {detail.push(", Proton code $code")}
     if code==2501 && (reason=="Drive delete" || reason=="Drive acknowledgement") {
@@ -128,6 +132,8 @@ test "write failures expose only fixed categories and bounded codes" {
     assert mutation_error(bad.root())=="Write unconfirmed (unknown). Verify state before retrying."
     let ok=std.json.Doc.parse(r#"{"write_error":"calendar-sync","http":422,"code":2011,"Error":"private"}"#)?
     assert mutation_error(ok.root())=="Write unconfirmed (calendar sync, HTTP 422, Proton code 2011). Verify state before retrying."
+    let pre=std.json.Doc.parse(r#"{"write_error":"calendar-envelope"}"#)?
+    assert mutation_error(pre.root())=="Write rejected before mutation (calendar attendee information format). No changes were sent."
 }
 
 test "stale filter confirmation is safe to explain" {

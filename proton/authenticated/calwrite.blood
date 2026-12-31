@@ -246,10 +246,15 @@ fn solo_metadata_error(event: std.json.DocNode, cal: str, id: str, child:bool) -
     // explicitly account for both visible and hidden guests.
     if event.get("AttendeesInfo") is .Some(info) && !info.is_null() &&
        !((info.is_object() || info.is_array()) && info.len()==0) {
-        if !info.is_object() || !owner_fields(info,["Attendees","MoreAttendees"]) {return "calendar-envelope"}
-        let .Some(rows)=info.get("Attendees") else {return "calendar-envelope"}
+        if !info.is_object() || !owner_fields(info,["Attendees","MoreAttendees","Code","Message","Total"]) {return "calendar-envelope"}
+        if info.get("Code") is .Some(code) && !code.is_null() && code.as_u64()!=.Some(1000) {return "calendar-envelope"}
+        if info.get("Message") is .Some(msg) && !msg.is_null() && !msg.is_str() {return "calendar-envelope"}
+        if info.get("Total") is .Some(total) && !total.is_null() && total.as_u64()!=.Some(0) {return "calendar-metadata"}
+        if info.get("Attendees") is .Some(rows) && !rows.is_null() {
+            if !rows.is_array() || rows.len()!=0 {return "calendar-metadata"}
+        }
         let .Some(more)=info.get("MoreAttendees") else {return "calendar-metadata"}
-        if !rows.is_array() || rows.len()!=0 || (more.as_u64()!=.Some(0) && more.as_bool()!=.Some(false)) {return "calendar-metadata"}
+        if more.as_u64()!=.Some(0) && more.as_bool()!=.Some(false) {return "calendar-metadata"}
     }
     for key in ["AttendeesEvents","Attendees","MoreAttendees","ParentID"] {
         if event.get(key) is .Some(v) && !v.is_null() && v.encode()!="[]" && v.encode()!="{}" &&

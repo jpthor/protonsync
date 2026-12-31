@@ -38,3 +38,43 @@ test "calendar update and removal remain independent under changes of input or p
     let graph = verify.spec<CalendarPermissionModel,CalendarWriteState,CalendarPermissionAction>(CalendarPermissionModel {}).explore(verify.ExploreOptions {})
     assert graph.is_exhausted() && graph.states_len()==16 && graph.generated_edges()==64
 }
+
+test "solo event metadata accepts harmless empty AttendeesInfo envelopes and rejects hidden guests" {
+    let base = r#"{"ID":"ev1","CalendarID":"cal1","IsOrganizer":1,"SharedKeyPacket":"pkt","AttendeesInfo":INFO}"#
+    for ok in [
+        "null",
+        "[]",
+        "{}",
+        r#"{"Attendees":[],"MoreAttendees":0}"#,
+        r#"{"Attendees":[],"MoreAttendees":false}"#,
+        r#"{"Code":1000,"Attendees":[],"MoreAttendees":0}"#,
+        r#"{"Code":1000,"Message":"","Attendees":[],"MoreAttendees":0,"Total":0}"#,
+        r#"{"Code":1000,"Message":null,"Attendees":null,"MoreAttendees":0}"#,
+        r#"{"MoreAttendees":0}"#,
+        r#"{"Code":1000,"MoreAttendees":false}"#,
+    ] {
+        let doc = obj(base.replace("INFO", ok))
+        assert !doc.is_empty() && solo_metadata_error(doc.root(), "cal1", "ev1", false) == ""
+    }
+    for meta_bad in [
+        r#"{"Attendees":[{"Email":"guest@example.invalid"}],"MoreAttendees":0}"#,
+        r#"{"Attendees":[],"MoreAttendees":1}"#,
+        r#"{"Attendees":[],"MoreAttendees":true}"#,
+        r#"{"Attendees":[]}"#,
+        r#"{"Code":1000,"Attendees":[],"MoreAttendees":0,"Total":1}"#,
+        r#"{"Code":1000}"#,
+    ] {
+        let doc = obj(base.replace("INFO", meta_bad))
+        assert !doc.is_empty() && solo_metadata_error(doc.root(), "cal1", "ev1", false) == "calendar-metadata"
+    }
+    for env_bad in [
+        r#"{"Code":2500,"Attendees":[],"MoreAttendees":0}"#,
+        r#"{"Attendees":[],"MoreAttendees":0,"Unexpected":1}"#,
+        r#"{"Message":123,"MoreAttendees":0}"#,
+        r#""bad""#,
+        r#"[1]"#,
+    ] {
+        let doc = obj(base.replace("INFO", env_bad))
+        assert !doc.is_empty() && solo_metadata_error(doc.root(), "cal1", "ev1", false) == "calendar-envelope"
+    }
+}
