@@ -90,7 +90,7 @@ fn family_storage(root:str,req:std.json.DocNode) -> str needs {std.sys.Clock,Inv
     if action=="verify" {
         return verify_member(proof,key,sender,if auth=="" {origin} else {auth},fixture_digest(raw),agents)
     }
-    if action!="config" && action!="register" && !(agents && (action=="agents" || action=="tickets")) {return ""}
+    if action!="config" && action!="register" && !(agents && (action=="agents" || action=="tickets" || action=="routes")) {return ""}
     if InviteDB.enter()!=0 {return ""}
     defer InviteDB.leave()
     let file=if agents {".agent-members.sqlite"} else {".members.sqlite"}
@@ -112,10 +112,12 @@ fn family_storage(root:str,req:std.json.DocNode) -> str needs {std.sys.Clock,Inv
                     let expires=std.num.parse_u64(slot[1]) ?? return ""
                     slots.push("${row[0]}|${slot[0]}|$expires")
                 }
+            } else if action=="routes" {
+                slots.push("${row[0]}|${filter_fold(row[1])}")
             } else {slots.push(row[0].clone())}
         }
     }
-    if action=="agents" || action=="tickets" {
+    if action=="agents" || action=="tickets" || action=="routes" {
         if !ledger_exec(db,"COMMIT",[]) {return ""}
         return std.json.encode(slots)
     }
