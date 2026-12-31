@@ -475,10 +475,69 @@ UNIT
     systemctl enable --now "$name.socket"
     route mcp "/mcp/$label" "$sock"
 }
+# Stable Base64 prefix of "username:" so Caddy can route Basic Auth without
+# decoding the password. Remainder 1 keeps one Base64 character; remainder 2
+# keeps two. GNU base64 -w0 avoids wrapped prefixes for long addresses.
+dav_basic_prefix() {
+    local user=$1 raw n r full encoded extra leftover
+    [[ -n $user && ${#user} -le 254 && $user != *[$'\n\r\t :']* ]] || return 1
+    raw="${user}:"
+    n=${#raw}
+    r=$((n % 3))
+    full=$((n - r))
+    if (( r == 0 )); then
+        printf '%s' "$raw" | base64 -w0
+        return
+    fi
+    encoded=""
+    if (( full > 0 )); then
+        encoded=$(printf '%s' "${raw:0:full}" | base64 -w0)
+    fi
+    leftover=${raw:full}
+    if (( r == 1 )); then
+        extra=$(printf '%s\0\0' "$leftover" | base64 -w0)
+        printf '%s' "${encoded}${extra:0:1}"
+    else
+        extra=$(printf '%s\0' "$leftover" | base64 -w0)
+        printf '%s' "${encoded}${extra:0:2}"
+    fi
+}
+dav_route_address() {
+    local address=$1
+    [[ $address =~ ^[a-z0-9._+-]+@[a-z0-9.-]+$ && ${#address} -le 254 ]] || return 1
+    [[ $address != .* && $address != *. && $address != *@.* && $address != *..* ]] || return 1
+}
+family_routes_loaded=0
+family_routes=""
+load_family_routes() {
+    local list
+    if (( family_routes_loaded )); then return 0; fi
+    family_routes_loaded=1
+    family_routes=""
+    [[ -x $bin/protonsync-auth ]] || return 0
+    list=$(timeout 15s runuser -u psr-family -- env -i PROTONSYNC_DAV_FAMILY_DIR="$base/receiver" \
+        "$bin/protonsync-auth" --family-routes 2>/dev/null | head -c 8193) || return 0
+    [[ ${#list} -le 8192 ]] || return 0
+    family_routes=$(jq -ers 'if length==1 and (.[0]|type=="array" and length<=16 and
+        all(.[]; type=="string" and test("\\Afamily-[0-9a-f]{16}[|][a-z0-9._+-]+@[a-z0-9.-]+\\z"))) then .[0]|join("\n") else empty end' <<<"$list" 2>/dev/null || true)
+}
+dav_member_address() {
+    local label=$1 line address
+    load_family_routes
+    while IFS= read -r line; do
+        [[ $line == "$label|"* ]] || continue
+        address=${line#*|}
+        dav_route_address "$address" || return 1
+        [[ $label == "family-$(printf %s "$address" | sha256sum | cut -c1-16)" ]] || return 1
+        printf '%s' "$address"
+        return 0
+    done <<<"$family_routes"
+    return 1
+}
 # These two listeners share only the individual owner's security boundary.
 # Neither the agent nor another account can open either Unix socket.
 member_units() {
-    local label=$1 uid=$2 start=${3:-start} owner=pso-$1 home=/home/pso-$1 fp role name prefix
+    local label=$1 uid=$2 start=${3:-start} owner=pso-$1 home=/home/pso-$1 fp role name prefix address email_prefix
     fp=$(cat "$etc/users/$owner.fp")
     [[ $fp =~ ^[A-F0-9]{40}$ || $fp =~ ^[A-F0-9]{64}$ ]] || die "Missing service key"
     for role in join dav; do
@@ -526,11 +585,20 @@ UNIT
 Environment=PROTONSYNC_DAV_CONFIG_DIR=$home/.local/share/protonsync-auth PROTONSYNC_DAV_ACTIVATED=1
 ExecStart=$bin/protonsync-dav-blood
 UNIT
-            # The fixed 23-byte login plus colon ends on a Base64 boundary.
+            # Route the legacy family-<hash> login and the member email.
             # Only the selected DAV service verifies the entire Basic header.
-            prefix=$(printf '%s:' "$label" | base64)
+            prefix=$(dav_basic_prefix "$label") || die "Invalid DAV login"
+            [[ $prefix =~ ^[A-Za-z0-9+/=]+$ ]] || die "Invalid DAV route prefix"
+            email_prefix=""
+            if address=$(dav_member_address "$label"); then
+                email_prefix=$(dav_basic_prefix "$address") || die "Invalid DAV email login"
+                [[ $email_prefix =~ ^[A-Za-z0-9+/=]+$ ]] || die "Invalid DAV email prefix"
+            fi
             cat > "$etc/dav/$label.caddy.tmp" <<CADDY
-@$name header Authorization "Basic $prefix*"
+@$name {
+    header Authorization "Basic $prefix*"
+$(if [[ -n $email_prefix ]]; then printf '    header Authorization "Basic %s*"\n' "$email_prefix"; fi)
+}
 handle @$name {
     reverse_proxy unix//run/$name.sock {
         header_up Host {http.request.host}

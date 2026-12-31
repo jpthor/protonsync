@@ -3,8 +3,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.L
     provide { CryptoBridge, SnapshotIO.Local, SessionIO.Local, ProtonIO, HttpSession, PrivateOwner, InviteDB, InviteIO.Local } {
         let args=std.os.args()
         if args.len()==1 && args[0]=="--family-join" { return family_receiver() ?? 3 }
-        if args.len()==1 && (args[0]=="--family-agents" || args[0]=="--family-tickets") {
-            let result=InviteIO.family(if args[0]=="--family-tickets" {r#"{"Action":"tickets"}"#} else {r#"{"Action":"agents"}"#})
+        if args.len()==1 && (args[0]=="--family-agents" || args[0]=="--family-tickets" || args[0]=="--family-routes") {
+            let action=if args[0]=="--family-tickets" {r#"{"Action":"tickets"}"#} else if args[0]=="--family-routes" {r#"{"Action":"routes"}"#} else {r#"{"Action":"agents"}"#}
+            let result=InviteIO.family(action)
             if result=="" {return 2}
             std.sys.Stdio.write_out("$result\n") ?? return 2
             return 0

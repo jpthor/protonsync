@@ -284,6 +284,16 @@ func webJoin(t *testing.T, all bool, mode string) {
 		if _, err := os.Stat(home + "/iphone-profile"); !os.IsNotExist(err) {
 			t.Fatal("unexpected profile")
 		}
+		if done["username"] != enrollmentUser {
+			t.Fatal("android username", done["username"])
+		}
+		password := done["android"].(string)
+		header := "Basic " + base64.StdEncoding.EncodeToString([]byte(enrollmentUser+":"+password))
+		legacy := "Basic " + base64.StdEncoding.EncodeToString([]byte(label+":"+password))
+		config := string(fixture[[]byte](t)(os.ReadFile(filepath.Join(home, "config.json"))))
+		if !strings.Contains(config, digest(header)) || strings.Contains(config, digest(legacy)) || strings.Contains(config, password) {
+			t.Fatal("DAV pairing")
+		}
 		return
 	}
 	if done["iphone_profile"] != true || len(cookies) != 1 {
@@ -323,10 +333,13 @@ func webJoin(t *testing.T, all bool, mode string) {
 	if err := getter.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{cookie.Value, nonce, ticket, bearer, done["iphone"].(string), "Password", enrollmentUser} {
+	for _, secret := range []string{cookie.Value, nonce, ticket, bearer, done["iphone"].(string), "Password"} {
 		if strings.Contains(xml, secret) {
 			t.Fatal("secret in profile")
 		}
+	}
+	if done["username"] != enrollmentUser {
+		t.Fatal("iphone username", done["username"])
 	}
 	if strings.Contains(xml, "com.apple.caldav.account") != (mode == "both") {
 		t.Fatal("wrong calendar scope")
@@ -335,7 +348,7 @@ func webJoin(t *testing.T, all bool, mode string) {
 		if kind == "CalDAV" && mode != "both" {
 			continue
 		}
-		for _, field := range []string{"Username</key><string>" + label + "</string>", "UseSSL</key><true/>", "PrincipalURL</key><string>https://dav.example.invalid:443/protonsync/</string>", "Port</key><integer>443</integer>", "HostName</key><string>dav.example.invalid</string>"} {
+		for _, field := range []string{"Username</key><string>" + enrollmentUser + "</string>", "UseSSL</key><true/>", "PrincipalURL</key><string>https://dav.example.invalid:443/protonsync/</string>", "Port</key><integer>443</integer>", "HostName</key><string>dav.example.invalid</string>"} {
 			if !strings.Contains(xml, "<key>"+kind+field) {
 				t.Fatal("profile missing", kind, field)
 			}
@@ -350,7 +363,7 @@ func webJoin(t *testing.T, all bool, mode string) {
 		download(cookie.Value, 403)
 		return
 	}
-	if !all && done["paired"] != true || done["bearer"] != nil || done["step"] != "done" || done["iphone"] == done["android"] || done["username"] != label {
+	if !all && done["paired"] != true || done["bearer"] != nil || done["step"] != "done" || done["iphone"] == done["android"] || done["username"] != enrollmentUser {
 		t.Fatal("incomplete handoff")
 	}
 	worker := string(fixture[[]byte](t)(os.ReadFile(root + "/test/access/worker.json")))
@@ -400,8 +413,9 @@ func webJoin(t *testing.T, all bool, mode string) {
 			t.Fatal("missing two-way contact and calendar grant", device)
 		}
 		password := done[device].(string)
-		header := "Basic " + base64.StdEncoding.EncodeToString([]byte(label+":"+password))
-		if !strings.Contains(config, digest(header)) || strings.Contains(config, password) {
+		header := "Basic " + base64.StdEncoding.EncodeToString([]byte(enrollmentUser+":"+password))
+		legacy := "Basic " + base64.StdEncoding.EncodeToString([]byte(label+":"+password))
+		if !strings.Contains(config, digest(header)) || strings.Contains(config, digest(legacy)) || strings.Contains(config, password) {
 			t.Fatal("DAV pairing")
 		}
 	}
@@ -1006,7 +1020,7 @@ func checkSetupMail(t *testing.T, root string, ring *pgp.KeyRing, label, mode st
 		t.Fatal("wrong profile metadata")
 	}
 	xml := open(target["AttachmentKeyPackets"].(record)["profile-file"], fields["DataPacket"])
-	if !strings.Contains(xml, "com.apple.carddav.account") || strings.Contains(xml, "com.apple.caldav.account") != calendars || !strings.Contains(xml, label) || !strings.Contains(body, "ProtonSync.mobileconfig") || !strings.Contains(body, "dav.example.invalid") {
+	if !strings.Contains(xml, "com.apple.carddav.account") || strings.Contains(xml, "com.apple.caldav.account") != calendars || !strings.Contains(xml, "Username</key><string>"+enrollmentUser+"</string>") || !strings.Contains(body, "ProtonSync.mobileconfig") || !strings.Contains(body, "dav.example.invalid") || !strings.Contains(body, "Phone username: "+enrollmentUser) {
 		t.Fatal("wrong profile or instructions")
 	}
 	for _, secret := range secrets {
@@ -1189,10 +1203,10 @@ func TestWebJoinSignedProfile(t *testing.T) {
 		t.Fatalf("CMS verify failed: %v\n%s", err, out)
 	}
 	xml := string(fixture[[]byte](t)(os.ReadFile(xmlPath)))
-	if !strings.HasPrefix(xml, "<?xml ") || !strings.Contains(xml, "com.apple.carddav.account") || !strings.Contains(xml, label) {
+	if !strings.HasPrefix(xml, "<?xml ") || !strings.Contains(xml, "com.apple.carddav.account") || !strings.Contains(xml, "Username</key><string>"+enrollmentUser+"</string>") {
 		t.Fatal("verified CMS payload is not the mobileconfig XML", xml)
 	}
-	if strings.Contains(xml, enrollmentUser) || strings.Contains(xml, enrollmentPassword) {
+	if strings.Contains(xml, enrollmentPassword) {
 		t.Fatal("secret in signed profile")
 	}
 

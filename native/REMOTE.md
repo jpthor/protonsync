@@ -254,7 +254,8 @@ address bar. It is sent only inside same-origin POST requests.
    a local stdio MCP connector. Its access expires 90 days after pairing.
 5. Save each phone password before closing the page. For [iPhone](#iphone-discovery),
    use the attachment or **Install on iPhone**. On Android use DAVx⁵ with the
-   displayed URL, username and Android password.
+   displayed URL, member email username and Android password. Existing phones
+   that still use a `family-<hash>` username keep working.
 
    When the verified Proton address supports sending, ProtonSync attempts
    one encrypted email from that address to itself after approval. The
@@ -286,7 +287,7 @@ The same file is available on the final page via **Install on iPhone**
 for 15 minutes using a secure HttpOnly cookie.
 A used invitation cannot show the password again. For manual setup, add
 CardDAV and, if enabled, CalDAV separately. Use the DAV hostname, the
-generated family username and the password for that iPhone. Leave SSL
+member email address as the username and the password for that iPhone. Leave SSL
 enabled on port 443. The account URL is `https://dav.example.invalid:443/protonsync/`
 with the configured DAV host. The unauthenticated discovery response is
 401. Authenticated PROPFIND on the discovery URL redirects to /protonsync/
@@ -427,6 +428,11 @@ Review any changes to the separate issuer, browser and Caddy site blocks
 before applying. Do not change the auth origin on an enrolled installation.
 Signed receipts and the receiver ledger are bound to it. A change of MCP
 hostname invalidates previous bearer approvals and requires new pairing.
+
+After upgrading, run `sudo /opt/protonsync-remote/remote.sh apply` so Caddy
+routes both the member email username and any existing `family-<hash>` phone
+login to that member. New enrollments show the email address as the phone
+username. Already enrolled phones keep their original `family-<hash>` login.
 
 Up to 16 labels can be provisioned. By default each has two simultaneous HTTP workers
 at most. The shared slice defaults to one CPU, a 640 MiB soft memory limit

@@ -1,13 +1,24 @@
 namespace proton
 
-// Only member_origin-validated hosts and generated member labels enter this
+// Only member_origin-validated hosts and generated DAV usernames enter this
 // plist. It carries no credentials, trust certificates or device management.
 priv fn iphone_payload(id:str,kind:str,title:str) -> Option<str> needs {std.sys.Random} {
     let uuid=creation_uuid() ?? return .None
     .Some("<dict><key>PayloadType</key><string>$kind</string><key>PayloadIdentifier</key><string>$id</string><key>PayloadUUID</key><string>$uuid</string><key>PayloadVersion</key><integer>1</integer><key>PayloadDisplayName</key><string>ProtonSync $title</string>")
 }
 
-priv fn iphone_account(site:JoinSite,id:str,service:str,title:str) -> Option<str> needs {std.sys.Random} {
+priv fn iphone_username(username:str) -> bool {
+    if username.starts_with("family-") && username.len()==23 {
+        for b in std.bytes.of_str(username[7..23]) {
+            if !std.text.is_ascii_digit(b) && !(b>='a' && b<='f') {return false}
+        }
+        return true
+    }
+    family_agent_address(username) && username==std.text.ascii_lower_str(username)
+}
+
+priv fn iphone_account(site:JoinSite,id:str,service:str,title:str,username:str) -> Option<str> needs {std.sys.Random} {
+    if !iphone_username(username) {return .None}
     let name=std.text.ascii_lower_str(service)
     let xml=iphone_payload("$id.$name","com.apple.$name.account",title) ?? return .None
     let parts=site.dav.split(":")
@@ -16,7 +27,7 @@ priv fn iphone_account(site:JoinSite,id:str,service:str,title:str) -> Option<str
     xml.push("<key>${service}AccountDescription</key><string>ProtonSync $title</string>")
     xml.push("<key>${service}HostName</key><string>$host</string><key>${service}Port</key><integer>$port</integer>")
     xml.push("<key>${service}UseSSL</key><true/><key>${service}PrincipalURL</key><string>https://$host:$port/protonsync/</string>")
-    xml.push("<key>${service}Username</key><string>${site.label}</string></dict>")
+    xml.push("<key>${service}Username</key><string>$username</string></dict>")
     .Some(move xml)
 }
 
@@ -144,7 +155,7 @@ fn iphone_profile(site:JoinSite,token:str) -> str needs {std.sys.Random,std.sys.
     let now=join_now()
     if now==0 || now>=until || until-now>900 {return ""}
     // Previous deployments stored only the calendar flag.
-    if grant[2]=="true" || grant[2]=="false" {return iphone_xml(site,grant[2]=="true")}
+    if grant[2]=="true" || grant[2]=="false" {return iphone_xml(site,grant[2]=="true",site.label)}
     if !grant[2].starts_with("<?xml ") {return ""}
     grant[2].clone()
 }
@@ -154,14 +165,15 @@ fn iphone_profile_bytes(site:JoinSite,token:str) -> std.bytes.Bytes
     iphone_payload_bytes(iphone_profile(site,token))
 }
 
-fn iphone_xml(site:JoinSite,calendars:bool) -> str needs {std.sys.Random} {
+fn iphone_xml(site:JoinSite,calendars:bool,username:str) -> str needs {std.sys.Random} {
+    if !iphone_username(username) {return ""}
     let id="org.protonsync.${site.dav.replace(":", "-")}.${site.label}"
     let title=if calendars {"Contacts &amp; Calendars"} else {"Contacts"}
     let xml="<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\">"
     xml.push(iphone_payload(id,"Configuration",title) ?? return "")
     xml.push("<key>PayloadContent</key><array>")
-    xml.push(iphone_account(site,id,"CardDAV","Contacts") ?? return "")
-    if calendars {xml.push(iphone_account(site,id,"CalDAV","Calendars") ?? return "")}
+    xml.push(iphone_account(site,id,"CardDAV","Contacts",username) ?? return "")
+    if calendars {xml.push(iphone_account(site,id,"CalDAV","Calendars",username) ?? return "")}
     xml.push("</array></dict></plist>")
     move xml
 }
