@@ -104,7 +104,9 @@ positive integer, and never deletes the snapshot named in
 before retention runs. Restore the designated snapshot with
 `sudo /opt/protonsync-remote/remote.sh rollback`. Rollback replaces managed
 executables and auth proxy snippets only. Member homes, credentials, pairings,
-the receiver ledger and remote YAML stay in place.
+the receiver ledger and remote YAML stay in place. If an upgrade stops after
+writing its snapshot, the next upgrade refuses to start until rollback restores
+that original snapshot.
 
 Before writing a snapshot the upgrade refuses to start when the root
 filesystem has less than 1 GiB free or is more than 85% used, and prints the

@@ -104,4 +104,28 @@ printf '%064d  protonsync-suite-linux-x86_64.tar.gz\n' 0 > "$home/protonsync-sui
 HOME=$home SUDO_USER= cleanup_home_release_artifacts
 [[ -f $home/protonsync-suite-linux-x86_64.tar.gz ]] || fail 'unverified archive was removed'
 
+# A sidecar that names a different file must not authorize deleting this archive.
+printf 'other\n' > "$home/other.bin"
+tar -czf "$home/protonsync-native-linux-x86_64.tar.gz" -C "$tmp" payload
+(cd "$home" && sha256sum other.bin > protonsync-native-linux-x86_64.tar.gz.sha256)
+HOME=$home SUDO_USER= cleanup_home_release_artifacts
+[[ -f $home/protonsync-native-linux-x86_64.tar.gz ]] || fail 'archive deleted from a mismatched sidecar name'
+
+# Extra files outside the manifest keep the staging tree.
+mkdir "$home/protonsync-native"
+printf '#!/bin/sh\n' > "$home/protonsync-native/install"
+chmod 755 "$home/protonsync-native/install"
+printf 'remote\n' > "$home/protonsync-native/remote.sh"
+(cd "$home/protonsync-native" && sha256sum install remote.sh > SHA256SUMS)
+printf 'notes\n' > "$home/protonsync-native/operator-notes.txt"
+HOME=$home SUDO_USER= cleanup_home_release_artifacts
+[[ -f $home/protonsync-native/operator-notes.txt ]] || fail 'staging tree with extra files was removed'
+
+# An interrupted upgrade keeps its original rollback target until recovery.
+touch "$PROTONSYNC_BACKUP_DIR/remote-upgrade-pending"
+if (require_no_pending_remote_upgrade) >/dev/null 2>"$tmp/pending.err"; then
+    fail 'pending upgrade marker was ignored'
+fi
+grep -Fq 'Interrupted remote upgrade' "$tmp/pending.err"
+
 echo 'Backup retention, preflight threshold and home cleanup tests passed'

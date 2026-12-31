@@ -109,32 +109,44 @@ fn list_native_releases() -> Vec<str> needs {std.sys.Process,std.os.Libc} fails 
             "-mindepth","1","-maxdepth","1","-type","d","-name",".release-*","-printf","%T@ %p\n"]) ?? ""
         if listing=="" {listing=legacy.clone()} else if legacy!="" {listing="$listing\n$legacy"}
     }
-    let rows:Vec<(i64,str)>=[]
+    let rows:Vec<(str,str)>=[]
     for line in listing.split("\n") {
         if line=="" {continue}
         let parts=line.split(" ")
         if parts.len()<2 {continue}
         let path=parts[parts.len()-1]
         if !release_path(path) {continue}
-        let stamp=std.num.parse_i64(parts[0].split(".")[0]) ?? 0
-        rows.push((stamp,path.clone()))
+        rows.push((parts[0].clone(),path.clone()))
     }
-    // Newest first. Equal timestamps keep a stable name order.
-    let ordered:Vec<(i64,str)>=[]
+    // Newest first. Compare the complete find timestamp, then the name.
+    let ordered:Vec<(str,str)>=[]
     let used:Vec<bool>=[]
     for _ in 0..rows.len() {used.push(false)}
     for _ in 0..rows.len() {
         let best=rows.len()
         for j in 0..rows.len() {
             if used[j] {continue}
-            if best==rows.len() || rows[j].0>rows[best].0 ||
+            if best==rows.len() || stamp_after(rows[j].0,rows[best].0) ||
                (rows[j].0==rows[best].0 && rows[j].1>rows[best].1) {best=j}
         }
         used[best]=true
-        ordered.push((rows[best].0,rows[best].1.clone()))
+        ordered.push((rows[best].0.clone(),rows[best].1.clone()))
     }
     for row in ordered {found.push(row.1.clone())}
     found
+}
+
+fn stamp_after(left:str,right:str) -> bool {
+    let lp=left.split(".")
+    let rp=right.split(".")
+    let li=std.num.parse_i64(lp[0]) ?? 0
+    let ri=std.num.parse_i64(rp[0]) ?? 0
+    if li!=ri {return li>ri}
+    let lf=if lp.len()>1 {lp[1].clone()} else {"".clone()}
+    let rf=if rp.len()>1 {rp[1].clone()} else {"".clone()}
+    while lf.len()<rf.len() {lf="${lf}0"}
+    while rf.len()<lf.len() {rf="${rf}0"}
+    lf>rf
 }
 
 fn prune_native_releases(protected:str) -> bool needs {std.sys.Process,std.os.Libc} fails {std.os.Errno} {
@@ -160,7 +172,21 @@ fn operator_home() -> str needs {std.sys.Process} {
 fn verified_release_tree(dir:str) -> bool needs {std.sys.Process,std.os.Libc} fails {std.os.Errno} {
     if !std.os.exists("$dir/SHA256SUMS")? || !std.os.exists("$dir/install")? {return false}
     if std.os.exists("$dir/.git")? || std.os.exists("$dir/native/installer")? {return false}
-    output(["/bin/bash","-ec","cd \"$1\" && sha256sum --check --quiet SHA256SUMS","--",dir.clone()]).is_some()
+    if output(["/bin/bash","-ec","cd \"$1\" && sha256sum --check --quiet --status SHA256SUMS","--",dir.clone()]).is_none() {return false}
+    output(["/bin/bash","-ec","cd \"$1\" && find . -type f ! -path ./SHA256SUMS -print | sed 's|^./||' | sort | diff -u - <(cut -c67- SHA256SUMS | sort) >/dev/null","--",dir.clone()]).is_some()
+}
+
+fn verified_archive(home:str,base:str) -> bool needs {std.sys.Process} {
+    let sidecar=output(["/bin/cat","$home/$base.sha256"]) ?? return false
+    let fields:Vec<str>=[]
+    for col in sidecar.split(" ") {
+        if col!="" {fields.push(col.clone())}
+    }
+    if fields.len()<2 || fields[0].len()!=64 {return false}
+    let listed=fields[1].replace("*","")
+    if listed!=base {return false}
+    let actual=output(["/usr/bin/sha256sum","$home/$base"]) ?? return false
+    actual.split(" ")[0]==fields[0]
 }
 
 fn cleanup_home_release_artifacts() -> bool needs {std.sys.Process,std.os.Libc} fails {std.os.Errno} {
@@ -172,7 +198,7 @@ fn cleanup_home_release_artifacts() -> bool needs {std.sys.Process,std.os.Libc} 
         if tarball=="" || !std.os.exists("$tarball.sha256")? {continue}
         let name=tarball.split("/")
         let base=name[name.len()-1]
-        if output(["/bin/bash","-ec","cd \"$1\" && sha256sum --check --quiet \"$2.sha256\"","--",home.clone(),base.clone()]).is_none() {continue}
+        if !verified_archive(home,base) {continue}
         std.os.unlink_quiet(tarball)
         std.os.unlink_quiet("$tarball.sha256")
     }
@@ -267,17 +293,31 @@ fn release_matches(dir:str,files:Vec<ReleaseFile>,action:str) -> bool needs {std
     true
 }
 
+fn copy_tree(src:str,dest:str) -> bool needs {std.sys.Process} {
+    output(["/bin/cp","-a",src.clone(),dest.clone()]).is_some()
+}
+
+fn remove_tree(path:str) -> bool needs {std.sys.Process} {
+    output(["/bin/rm","-rf","--",path.clone()]).is_some()
+}
+
 fn switch_release(dir:str,files:Vec<ReleaseFile>,rollback:bool) -> bool needs {std.os.Libc,std.sys.Process} fails {std.os.Errno} {
     let live="/opt/protonsync-native/licenses"
     let saved="$dir/old-licenses"
+    // Snapshots live under /var/backups, which may be a different filesystem
+    // from /opt. Copy license trees instead of renaming across that boundary.
     if rollback {
         if std.os.exists(saved)? {
-            if std.os.exists(live)? {std.os.rename(live,"$dir/replaced-licenses")?}
-            std.os.rename(saved,live)?
+            if std.os.exists(live)? {
+                if std.os.exists("$dir/replaced-licenses")? && !remove_tree("$dir/replaced-licenses") {return false}
+                if !copy_tree(live,"$dir/replaced-licenses") || !remove_tree(live) {return false}
+            }
+            if !copy_tree(saved,live) {return false}
         }
     } else {
-        std.os.rename(live,saved)?
-        std.os.rename("$dir/new-licenses",live)?
+        if std.os.exists(saved)? && !remove_tree(saved) {return false}
+        if !copy_tree(live,saved) || !remove_tree(live) {return false}
+        if !copy_tree("$dir/new-licenses",live) {return false}
     }
     for i in 0..files.len() {
         let f=files[i]
@@ -357,8 +397,12 @@ fn upgrade(action:str) -> bool needs {std.os.Libc,std.sys.Process,std.sys.Stdio}
     if !trusted_release_dir("$base/licenses",false)? {return false}
     std.os.unlink(pending)?
     std.os.sync_dir(base)?
-    if !prune_native_releases("")? {return false}
-    if action=="--commit-upgrade" && !cleanup_home_release_artifacts()? {return false}
+    if !prune_native_releases("")? {
+        std.sys.Stdio.eprintln("Release transaction closed, but old snapshot pruning failed.")
+    }
+    if action=="--commit-upgrade" && !cleanup_home_release_artifacts()? {
+        std.sys.Stdio.eprintln("Release transaction closed, but release archive cleanup failed.")
+    }
     std.sys.Stdio.eprintln("Release transaction closed. The private release snapshot remains at $dir.")
     true
 }
@@ -415,4 +459,7 @@ test "upgrade preflight refuses low free space or high root usage" {
     assert disk_allows_upgrade(parsed.0,parsed.1)
     let tight=parse_root_df("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 8000000 7200000 800000 90% /") ?? (0,0)
     assert !disk_allows_upgrade(tight.0,tight.1)
+    assert stamp_after("1000.9","1000.1")
+    assert !stamp_after("1000.1","1000.9")
+    assert stamp_after("1001.0","1000.9")
 }

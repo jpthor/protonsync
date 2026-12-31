@@ -130,7 +130,18 @@ verified_release_tree() {
     local dir=$1
     [[ -d $dir && ! -L $dir && -f $dir/SHA256SUMS && -x $dir/install && -f $dir/remote.sh ]] || return 1
     [[ ! -e $dir/.git && ! -d $dir/native/installer ]] || return 1
-    (cd "$dir" && sha256sum --check --quiet --status SHA256SUMS)
+    (cd "$dir" && sha256sum --check --quiet --status SHA256SUMS) || return 1
+    (cd "$dir" && find . -type f ! -path ./SHA256SUMS -print | sed 's|^./||' | sort |
+        diff -u - <(cut -c67- SHA256SUMS | sort) >/dev/null)
+}
+verified_archive() {
+    local home=$1 name=$2 digest listed actual
+    [[ -f $home/$name && ! -L $home/$name && -f $home/$name.sha256 && ! -L $home/$name.sha256 ]] || return 1
+    read -r digest listed < "$home/$name.sha256" || return 1
+    listed=${listed#\*}
+    [[ $digest =~ ^[0-9a-f]{64}$ && $listed == "$name" ]] || return 1
+    actual=$(sha256sum "$home/$name" | cut -d' ' -f1)
+    [[ $actual == "$digest" ]]
 }
 cleanup_home_release_artifacts() {
     local home tarball staging
@@ -138,8 +149,7 @@ cleanup_home_release_artifacts() {
     [[ -d $home && ! -L $home ]] || return 0
     shopt -s nullglob
     for tarball in "$home"/protonsync-native-linux-*.tar.gz "$home"/protonsync-suite-linux-*.tar.gz; do
-        [[ -f $tarball && ! -L $tarball && -f $tarball.sha256 && ! -L $tarball.sha256 ]] || continue
-        (cd "$home" && sha256sum --check --quiet --status "${tarball##*/}.sha256") || continue
+        verified_archive "$home" "${tarball##*/}" || continue
         rm -f -- "$tarball" "$tarball.sha256"
     done
     staging=$home/protonsync-native
@@ -150,6 +160,46 @@ cleanup_home_release_artifacts() {
         rm -rf -- "$staging"
     fi
     shopt -u nullglob
+}
+remote_upgrade_pending() {
+    printf '%s\n' "$(deploy_backup_root)/remote-upgrade-pending"
+}
+require_no_pending_remote_upgrade() {
+    local pending
+    pending=$(remote_upgrade_pending)
+    [[ ! -e $pending ]] || die "Interrupted remote upgrade. Run remote.sh rollback before retrying."
+}
+mark_remote_upgrade_pending() {
+    local pending
+    pending=$(remote_upgrade_pending)
+    printf '%s\n' "$1" > "$pending"
+    chmod 600 "$pending"
+}
+clear_remote_upgrade_pending() {
+    rm -f -- "$(remote_upgrade_pending)"
+}
+restore_remote_bin() {
+    local backup=$1 name source
+    for name in protonsync-blood protonsync-auth protonsync-dav-blood remote.sh; do
+        [[ -f $backup/bin/$name && ! -L $backup/bin/$name ]] || return 1
+        install -m755 "$backup/bin/$name" "$bin/$name.next"
+        mv -fT "$bin/$name.next" "$bin/$name"
+    done
+    if [[ -d $backup/bin/licenses && ! -L $backup/bin/licenses ]]; then
+        install -d -m755 "$bin/licenses"
+        cp -a "$backup/bin/licenses/." "$bin/licenses/"
+    fi
+    if [[ -d $backup/bin/portal && ! -L $backup/bin/portal ]]; then
+        install -d -m755 "$bin/portal"
+        shopt -s nullglob
+        for source in "$backup/bin/portal/"*; do
+            [[ -f $source && ! -L $source ]] || continue
+            name=${source##*/}
+            install -m644 "$source" "$bin/portal/$name.next"
+            mv -fT "$bin/portal/$name.next" "$bin/portal/$name"
+        done
+        shopt -u nullglob
+    fi
 }
 migrate_legacy_remote_backups() {
     local root old stamp dest suffix
@@ -842,6 +892,7 @@ upgrade() {
     load_config "$etc/remote.yaml"
     require_key
     command -v gpg-connect-agent >/dev/null || die "Install GnuPG before upgrading"
+    require_no_pending_remote_upgrade
     previous=$(sha256sum "$bin/remote.sh" | cut -d' ' -f1)
     if [[ $previous != 983152f7cad8fc70481bd07e035638c5ed4219ef8ceda1cc87b6de3a186fa67b &&
           ! -f $bin/portal/index-join.html ]]; then
@@ -872,6 +923,7 @@ upgrade() {
     cp -a "$bin" "$backup/bin"
     cp -a "$etc/auth" "$backup/auth"
     write_rollback_target "$root" remote "$backup"
+    mark_remote_upgrade_pending "$backup"
     if [[ -f $units/psr-sync.path ]]; then
         systemctl stop psr-sync.path
     fi
@@ -917,6 +969,7 @@ upgrade() {
     systemctl enable --now psr-sync.path
     systemctl start psr-sync.timer
     prune_remote_backups
+    clear_remote_upgrade_pending
     status
     cleanup_home_release_artifacts
 }
@@ -937,7 +990,14 @@ rollback_remote() {
     systemctl stop psr-sync.timer psr-sync.service psr-family.service
     # Restore only managed executables and proxy snippets. Leave YAML, member
     # homes, credentials, pairings and receiver state untouched.
-    cp -a "$backup/bin/." "$bin/"
+    # Rename staged copies so a still-running member process cannot make the
+    # replacement fail with ETXTBSY and leave the stopped services down.
+    if ! restore_remote_bin "$backup"; then
+        systemctl start psr-family.service || true
+        systemctl enable --now psr-sync.path || true
+        systemctl start psr-sync.timer || true
+        die "Rollback could not restore managed executables"
+    fi
     find "$etc/auth" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
     cp -a "$backup/auth/." "$etc/auth/"
     systemctl restart psr-config.service
@@ -952,6 +1012,7 @@ rollback_remote() {
     systemctl enable --now psr-sync.path
     systemctl start psr-sync.timer
     prune_remote_backups
+    clear_remote_upgrade_pending
     status
 }
 setup() {
