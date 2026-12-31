@@ -26,7 +26,11 @@ http://auth.example.invalid:18083 {
 http://dav.example.invalid:18083 {
     bind 127.0.0.1
     @davReads method PROPFIND REPORT
-    encode @davReads zstd gzip
+    encode @davReads zstd gzip {
+        match {
+            header Content-Type application/xml*
+        }
+    }
     import /etc/protonsync-remote/dav/*.caddy
     handle /compression-test {
         header Content-Type application/xml

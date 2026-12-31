@@ -152,7 +152,11 @@ auth.example.invalid {
 }
 dav.example.invalid {
     @davReads method PROPFIND REPORT
-    encode @davReads zstd gzip
+    encode @davReads zstd gzip {
+        match {
+            header Content-Type application/xml*
+        }
+    }
     import /etc/protonsync-remote/dav/*.caddy
     # Keep the existing DAV upstream in a final fallback handle.
 }
@@ -503,7 +507,7 @@ matching pre-upgrade journals as well.
 
 ### Diagnosing phone batch downloads
 
-For existing Caddy sites merge the two `@davReads` lines above inside the
+For existing Caddy sites merge the `@davReads` matcher and encode block above inside the
 DAV host only. Validate the effective file and reload Caddy. Existing
 installations do not pick up the example just by replacing executables.
 A client must offer a supported encoding. Check a large PROPFIND or REPORT
