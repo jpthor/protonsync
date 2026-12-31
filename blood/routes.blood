@@ -184,7 +184,7 @@ test "group removal needs group and contact permissions in addition to resource 
 }
 
 test "empty attendees arrays do not trigger invitation routing on event updates or deletes" {
-    let raw = r#"{"backend":"protonlite","protonlite":{"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","uid":17,"services":["calendar"],"grants":["event_edit","event_delete"]}}"#
+    let raw = r#"{"backend":"protonlite","protonlite":{"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","uid":17,"services":["calendar"],"grants":["event_edit"]}}"#
     let cfg = parse_scope(raw)
     assert cfg.ok
     let del_empty = parse_json(r#"{"event_id":"ev1","snapshot":"snap1","attendees":[]}"#)
