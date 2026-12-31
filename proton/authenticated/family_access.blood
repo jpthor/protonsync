@@ -1,7 +1,8 @@
 namespace proton
 
 // One explicitly selected web member. No new setup links,
-// password changes, new services, paths, senders or device permissions.
+// password changes, new services, senders or device permissions.
+// Admin and scoped publication require a separate review on a claimed pairing.
 struct FamilyChange {
     original:str, policy:str, worker:str, next:str, current:str, grant:str,
     review:str, additions:str, pending:bool,
@@ -17,7 +18,7 @@ priv fn family_add(have:Vec<str>,want:Vec<str>,mut fields:Vec<str>,mut changes:V
     if !added.is_empty() {changes.push("\"$key\":${std.json.encode(added)}")}
 }
 
-priv fn family_change(raw:str,current:str,address:str,uid:u64,now:i64,rollback:bool,pending:bool) -> Option<FamilyChange> {
+priv fn family_change(raw:str,current:str,address:str,uid:u64,now:i64,rollback:bool,pending:bool,admin:bool,sharing:Vec<str>) -> Option<FamilyChange> {
     let a=account_config(raw) ?? return .None
     if session_fingerprint(raw).is_none() || a.address!=address || !family_agent_address(address) ||
        a.worker_uid==0 || a.worker_uid==uid || !a.mail || a.senders.is_empty() || !a.grants.contains("content") ||
@@ -42,15 +43,33 @@ priv fn family_change(raw:str,current:str,address:str,uid:u64,now:i64,rollback:b
     let changes:Vec<str>=[]
     let replace:Vec<str>=["folders","grants","contact_grants","drive_grants","worker_event_create",
         "worker_event_edit","worker_event_delete","worker_rsvp"]
+    if admin {
+        if pending {return .None}
+        replace.push("worker_calendar_admin")
+    }
+    if !sharing.is_empty() {
+        if !admin || sharing.len()!=3 || a.drive_root!="/" || !a.drive_shares.is_empty() {return .None}
+        replace.push("drive_root")
+        let target="{${quoted(sharing[1])}:${quoted(sharing[2])}}"
+        let paths="\"drive_root\":${quoted(sharing[0])},\"drive_shares\":$target"
+        fields.push(paths.clone())
+        changes.push(move paths)
+    }
     let it=doc.root().fields()
     while it.next(doc.root()) is .Some(pair) {
         if !replace.contains(pair.key_str()) {fields.push("${quoted(pair.key_str())}:${pair.value.encode()}")}
     }
     family_add(a.folders,["INBOX","Sent","Drafts","Archive","Trash","Spam"],mut fields,mut changes,"folders")
-    family_add(a.grants,["content","organize","folders","attachments","empty_trash","empty_spam","send","draft"],mut fields,mut changes,"grants")
+    let mail:Vec<str>=["content","organize","folders","attachments","empty_trash","empty_spam","send","draft"]
+    if admin {mail.push("filters");mail.push("schedule")}
+    family_add(a.grants,mail,mut fields,mut changes,"grants")
     family_add(a.contact_grants,["contact_details","contact_create","contact_edit","groups"],mut fields,mut changes,"contact_grants")
-    family_add(a.drive_grants,["tree","download","upload","file_edit","tree_write"],mut fields,mut changes,"drive_grants")
-    for key in ["worker_event_create","worker_event_edit","worker_event_delete","worker_rsvp"] {
+    let drive:Vec<str>=["tree","download","upload","file_edit","tree_write"]
+    if !sharing.is_empty() {drive.push("shares");drive.push("acl")}
+    family_add(a.drive_grants,drive,mut fields,mut changes,"drive_grants")
+    let flags:Vec<str>=["worker_event_create","worker_event_edit","worker_event_delete","worker_rsvp"]
+    if admin {flags.push("worker_calendar_admin")}
+    for key in flags {
         fields.push("\"$key\":true")
         if !provider_bool(doc.root(),key) {changes.push("\"$key\":true")}
     }
@@ -105,10 +124,16 @@ fn family_access(home:str,raw:str,args:Vec<str>) -> u8
         needs {PrivateOwner,std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Stdio} fails {std.os.Errno} {
     if args.len()<3 {return 2}
     let op=args[1]
-    let preview=op=="preview"
+    let admin=op=="preview-admin" || op=="apply-admin"
+    let preview=op=="preview" || op=="preview-admin"
+    let sharing:Vec<str>=[]
+    let count=if preview {3u64} else {4u64}
+    if admin && args.len()==count+3 {
+        for i in count..args.len() {sharing.push(args[i].clone())}
+    } else if args.len()!=count {return 2}
     let rollback=op=="rollback"
     let finish=rollback || op=="commit"
-    if (preview && args.len()!=3) || (!preview && (args.len()!=4 || (!finish && op!="apply" && op!="apply-unclaimed"))) {return 2}
+    if !preview && !finish && op!="apply" && op!="apply-unclaimed" && op!="apply-admin" {return 2}
     let address=args[2]
     let hash=fixture_digest(filter_fold(address))
     let label="family-${hash[0..16]}"
@@ -141,11 +166,13 @@ fn family_access(home:str,raw:str,args:Vec<str>) -> u8
     if staged {
         let saved=obj(private_profile(journal))
         if saved.is_empty() {return 2}
+        admin=provider_bool(saved.root(),"admin")
+        if saved.root().get("sharing") is .Some(v) {sharing=std.json.decode<Vec<str>>(v.encode()) ?? return 2}
         old=provider_string(saved.root(),"policy")
         current=provider_string(saved.root(),"current")
     }
     let now=std.time.wall_ns()/1000000000
-    let change=family_change(old,current,address,uid,now,rollback,pending) ?? return 2
+    let change=family_change(old,current,address,uid,now,rollback,pending,admin,sharing) ?? return 2
     let images=family_images(home,access,change)
     if !family_matches(images,true,staged) {return 2}
     if preview {
@@ -155,7 +182,7 @@ fn family_access(home:str,raw:str,args:Vec<str>) -> u8
     }
     if !std.crypto.ct_eq(args[3],change.review) || change.additions=="{}" {return 2}
     if !finish {
-        let data="{\"policy\":${quoted(old)},\"current\":${quoted(current)}}"
+        let data="{\"admin\":$admin,\"sharing\":${std.json.encode(sharing)},\"policy\":${quoted(old)},\"current\":${quoted(current)}}"
         if !replace_access_file(home,"family-access.pending","",data,false)? {return 3}
         if !family_install(images,false)? {return 3}
         std.sys.Stdio.write_out("staged\n") ?? return 3

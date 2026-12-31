@@ -29,7 +29,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.L
         defer directory.close_quiet()
         // A read-only review may run while the agent owns the session lock.
         // Every mutation revalidates the exact snapshot under both locks.
-        if family && args.len()==3 && args[1]=="preview" {
+        if family && args.len()>=3 && (args[1]=="preview" || args[1]=="preview-admin") {
             return family_access(home,session_policy(directory),args) ?? 3
         }
         let lock=session_lock(directory) ?? return 2

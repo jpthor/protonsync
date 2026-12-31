@@ -19,12 +19,16 @@
 <section id="mailbox" hidden><h1>Unlock your mailbox</h1><form id="unlock"><label>Separate mailbox password<input type="password" id="mailpass" autocomplete="current-password" required></label><p>Used only on this device to derive the mailbox key.</p><button>Unlock</button></form></section>
 <section id="choices" hidden><h1>Choose access</h1><p id="verified"></p>
 <form id="approve"><fieldset><legend>Grok access</legend><button type="button" id="allgrants" class="select">Select all</button>
-<p>Each service grants full read-write access.</p>
+<p>Read and write selected services.</p>
 <label><input type="checkbox" id="mail" checked> Mail</label>
 <label><input type="checkbox" id="drive" checked> Drive</label>
 <label><input type="checkbox" id="calendar" checked> Calendar</label>
 <label><input type="checkbox" id="contacts" checked> Contacts</label>
 </fieldset>
+<details><summary>Additional permissions</summary>
+<label><input type="checkbox" id="mail_admin"> Manage filters and schedule mail</label>
+<label><input type="checkbox" id="calendar_admin"> Manage calendar settings and sharing</label>
+</details>
 <fieldset><legend>Phone sync</legend><p>Phones can edit and delete synced contacts and events.</p>
 <label><input type="checkbox" id="iphone"> iPhone</label>
 <label><input type="checkbox" id="android"> Android (DAVx⁵)</label>

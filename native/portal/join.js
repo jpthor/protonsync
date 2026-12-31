@@ -165,7 +165,7 @@ async function resumeSession() {
 }
 const enabled = id => !el(id).disabled && el(id).checked;
 const services = ['mail','drive','calendar','contacts'];
-const options = ['mail','drive','calendar','contacts','iphone','android','phone_calendar'];
+const options = ['mail_admin','calendar_admin','mail','drive','calendar','contacts','iphone','android','phone_calendar'];
 const grok = () => services.some(enabled);
 function controls() {
     const phones=enabled('iphone') || enabled('android');
@@ -176,6 +176,11 @@ function controls() {
     const calendars=el('calendars').querySelectorAll('input');
     if (!calendars.length) {
         for (const key of ['calendar','phone_calendar']) el(key).disabled=true;
+    }
+    for(const service of ['mail','calendar']){
+        const extra=el(service+'_admin');
+        extra.disabled=!enabled(service) || (service==='mail' && !canSend);
+        if(extra.disabled) extra.checked=false;
     }
     el('allgrants').textContent=grants().every(enabled)?'Clear all':'Select all';
     el('allcalendars').textContent=Array.from(calendars).every(c=>c.checked)?'Clear all':'Select all';

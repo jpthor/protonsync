@@ -189,7 +189,7 @@ func webJoin(t *testing.T, all bool, mode string) {
 	}
 	permissions := record{"mail": true, "iphone": true, "android": true, "phone_calendar": true}
 	if all {
-		for _, k := range []string{"drive", "calendar", "contacts"} {
+		for _, k := range []string{"drive", "calendar", "contacts", "mail_admin", "calendar_admin"} {
 			permissions[k] = true
 		}
 	}
@@ -371,7 +371,7 @@ func webJoin(t *testing.T, all bool, mode string) {
 		t.Fatal("phone grants leaked into agent")
 	}
 	if all {
-		for _, g := range []string{"send", "draft", "content", "organize", "folders", "attachments", "empty_trash", "empty_spam", "calendar", "contacts", "drive", "tree", "download", "upload", "file_edit", "tree_write", "event_edit", "event_create", "rsvp", "contact_create", "contact_edit", "contact_details", "groups"} {
+		for _, g := range []string{"filters", "schedule", "calendar_admin", "send", "draft", "content", "organize", "folders", "attachments", "empty_trash", "empty_spam", "calendar", "contacts", "drive", "tree", "download", "upload", "file_edit", "tree_write", "event_edit", "event_create", "rsvp", "contact_create", "contact_edit", "contact_details", "groups"} {
 			if !strings.Contains(worker, `"`+g+`"`) {
 				t.Fatal("missing permission", g)
 			}
