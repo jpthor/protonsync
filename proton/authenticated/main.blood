@@ -165,7 +165,7 @@ fn account_frame(raw: [u8], mut a: Account, worker: bool) -> str needs { std.os.
     a.calendar_alias=a.calendar_names[slot].clone()
     let result=selected_request(mut a,op,args,worker)
     a.calendar=a.calendar_ids[0].clone()
-    a.calendar_alias="default"
+    a.calendar_alias=a.calendar_names[0].clone()
     result
 }
 

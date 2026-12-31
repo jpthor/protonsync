@@ -388,7 +388,7 @@ func webJoin(t *testing.T, all bool, mode string) {
 		t.Fatal("invalid bearer binding")
 	}
 	config := string(fixture[[]byte](t)(os.ReadFile(filepath.Join(home, "config.json"))))
-	for _, want := range []string{"Mine", "Shared", "273EB2", "8080FF", "calendar-2"} {
+	for _, want := range []string{"Mine", "Shared", "273EB2", "8080FF", `"alias":"mine"`, `"alias":"shared"`} {
 		if !strings.Contains(config, want) {
 			t.Fatal("missing calendar metadata", want)
 		}

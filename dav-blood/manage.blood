@@ -69,7 +69,13 @@ priv fn plan_device(cfg:Config,args:Vec<str>,secret:str,expires:i64) -> Option<D
         if key=="--scope" && scope=="" && value!="" {scope=value.clone();continue}
         if key!="--calendar" {return .None}
         let pin=""
-        if value=="default" {pin=cfg.calendar_identity.clone()}
+        if value=="default" {
+            let renamed=false
+            for mount in cfg.calendars {
+                if mount.identity==cfg.calendar_identity && mount.alias!="default" {renamed=true}
+            }
+            if !renamed {pin=cfg.calendar_identity.clone()}
+        }
         for mount in cfg.calendars {if mount.alias==value {pin=mount.identity.clone()}}
         if pin=="" || pins.contains(pin) {return .None}
         pins.push(move pin)
@@ -179,7 +185,11 @@ priv fn verify_enrollment(cfg:Config,contacts_only:bool) -> bool needs {std.os.L
     let cal=std.json.Doc.parse(call(conn,"list_calendars",r#"{"supports_pins":true}"#)) ?? return false
     if cal.is_empty() || field(cal.root(),"account_identity")!=cfg.account_identity {return false}
     let .Some(ids)=cal.root().get("identities") else {return false}
-    if field(ids,"default")!=cfg.calendar_identity {return false}
+    let primary_alias="default"
+    for mount in cfg.calendars {
+        if mount.identity==cfg.calendar_identity {primary_alias=mount.alias.clone()}
+    }
+    if field(ids,primary_alias)!=cfg.calendar_identity {return false}
     for mount in cfg.calendars {
         if field(ids,mount.alias)!=mount.identity {return false}
     }

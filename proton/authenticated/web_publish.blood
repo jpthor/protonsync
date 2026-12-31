@@ -59,7 +59,18 @@ priv fn join_profile(site:JoinSite,s:JoinState,g:JoinGrant) -> str {
     if g.drive {result.push(",\"drive_root\":\"/\",\"drive_grants\":[\"tree\",\"download\",\"upload\",\"file_edit\",\"tree_write\"]")}
     if !g.selected.is_empty() {
         let aliases:Vec<str>=[]
-        for i in 1..g.selected.len() {aliases.push("\"calendar-${i+1}\":${quoted(g.selected[i])}")}
+        let used:Vec<str>=[]
+        for i in 0..g.selected.len() {
+            let title=""
+            for j in 0..s.inventory.ids.len() {
+                if s.inventory.ids[j]==g.selected[i] {
+                    title=provider_string(obj(s.inventory.rows[j]).root(),"name")
+                }
+            }
+            let slug=unique_calendar_slug(title,used,i+1)
+            used.push(slug.clone())
+            aliases.push("${quoted(slug)}:${quoted(g.selected[i])}")
+        }
         let rsvp=g.calendar && g.send
         result.push(",\"calendar_id\":${quoted(g.selected[0])},\"calendars\":{${std.text.join(aliases,",")}},\"worker_calendar\":${g.calendar},\"calendar_write\":${g.phone_calendar},\"calendar_delete\":${g.phone_calendar},\"worker_event_create\":${g.calendar},\"worker_event_edit\":${g.calendar},\"worker_event_delete\":${g.calendar},\"worker_rsvp\":$rsvp")
     }

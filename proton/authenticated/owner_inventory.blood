@@ -144,29 +144,61 @@ priv fn selected_policy(a:Account,raw:str,selection:str,meta:OwnerInventory) -> 
     if chosen.len()==0 || chosen.len()>32 {return .None}
     let primary=chosen[0]
     if !meta.ids.contains(primary) {return .None}
-    // Retain secondary names and never reuse a retired slot for another
-    // calendar. The default can move only with this explicit selection.
+    // Retain surviving aliases and never reuse a retired calendar-N slot.
+    // The primary calendar can move only with this explicit selection.
     let high=unsigned_arg(current.root(),"calendar_high_water",1)
-    for i in 1..a.calendar_names.len() {
+    for i in 0..a.calendar_names.len() {
         let name=a.calendar_names[i]
-        let slot=std.num.parse_u64(name[9..name.len()]) ?? return .None
+        if !name.starts_with("calendar-") || name.len()<10 {continue}
+        let slot=std.num.parse_u64(name[9..name.len()]) ?? continue
         if slot>high {high=slot}
     }
     let aliases:Vec<str> = []
+    let used:Vec<str> = []
     let seen=Set.new<str>()
     let _=seen.insert(primary.clone())
+    let legacy=a.calendar_names[0]=="default"
+    for name in a.calendar_names {
+        if name!="default" && !numbered_calendar(name) {legacy=false}
+    }
+    let primary_alias="default"
+    if !legacy {
+        primary_alias=""
+        for j in 0..a.calendar_ids.len() {
+            if a.calendar_ids[j]==primary {primary_alias=a.calendar_names[j].clone()}
+        }
+        if primary_alias=="" {
+            let title=""
+            for j in 0..meta.ids.len() {
+                if meta.ids[j]==primary {title=provider_string(obj(meta.rows[j]).root(),"name")}
+            }
+            primary_alias=unique_calendar_slug(title,used,1)
+        }
+    }
+    used.push(primary_alias.clone())
+    if primary_alias!="default" {aliases.push("${quoted(primary_alias)}:${quoted(primary)}")}
     for i in 1..chosen.len() {
         let id=chosen[i]
         if !meta.ids.contains(id) || !seen.insert(id.clone()) {return .None}
         let alias=""
-        for j in 1..a.calendar_ids.len() {
+        let start=if legacy {1u64} else {0u64}
+        for j in start..a.calendar_ids.len() {
             if a.calendar_ids[j]==id {alias=a.calendar_names[j].clone()}
         }
-        if alias=="" {
-            if high>=99999999999 {return .None}
-            high+=1
-            alias="calendar-$high"
+        if alias=="" || alias==primary_alias {
+            if legacy {
+                if high>=99999999999 {return .None}
+                high+=1
+                alias="calendar-$high"
+            } else {
+                let title=""
+                for j in 0..meta.ids.len() {
+                    if meta.ids[j]==id {title=provider_string(obj(meta.rows[j]).root(),"name")}
+                }
+                alias=unique_calendar_slug(title,used,i+1)
+            }
         }
+        used.push(alias.clone())
         aliases.push("${quoted(alias)}:${quoted(id)}")
     }
     let fields:Vec<str> = []

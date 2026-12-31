@@ -117,6 +117,7 @@ fn parse_config(raw: str) -> Option<Config> {
     let aliases=Set.new<str>()
     let pins=Set.new<str>()
     let _=pins.insert(cfg.calendar_identity.clone())
+    let primary_mounted=false
     if root.get("calendars") is .Some(mounts) {
         if !mounts.is_array() || mounts.len()>32 {return .None}
         let rows=mounts.elems()
@@ -124,8 +125,12 @@ fn parse_config(raw: str) -> Option<Config> {
             if !unique_keys(row,4) {return .None}
             let m=std.json.decode<CalendarMount>(row.encode()) ?? return .None
             if !valid_mount(m) || !aliases.insert(m.alias.clone()) || m.identity==cfg.account_identity {return .None}
-            if m.alias=="default" {
-                if m.identity!=cfg.calendar_identity {return .None}
+            if m.alias=="default" && m.identity!=cfg.calendar_identity {return .None}
+            if m.identity==cfg.calendar_identity {
+                // Primary may keep the legacy `default` alias or use a custom slug.
+                // calendar_identity is already pinned, so skip a second insert.
+                if primary_mounted {return .None}
+                primary_mounted=true
             } else if !pins.insert(m.identity.clone()) {return .None}
             cfg.calendars.push(move m)
         }
@@ -207,11 +212,46 @@ fn authorized(devices: Vec<Device>, header: str) -> str {
     device.scope.clone()
 }
 
+fn reserved_calendar_alias(name:str) -> bool {
+    name=="contacts" || name=="principal" || name=="health" || name=="sync" || name=="well-known"
+}
+
 fn calendar_alias(name:str) -> bool {
-    if name=="default" {return true}
-    if !name.starts_with("calendar-") || name.len()<10 || name.len()>20 || name.byte(9)=='0' {return false}
-    for i in 9..name.len() {if !std.text.is_ascii_digit(name.byte(i)) {return false}}
+    if name=="" || name.len()>63 || reserved_calendar_alias(name) {return false}
+    let first=name.byte(0)
+    if !((first>='a' && first<='z') || std.text.is_ascii_digit(first)) {return false}
+    for i in 1..name.len() {
+        let b=name.byte(i)
+        if !((b>='a' && b<='z') || std.text.is_ascii_digit(b) || b=='-') {return false}
+    }
     true
+}
+
+test "calendar aliases accept readable slugs and keep legacy names" {
+    for good in ["default","calendar-2","personal-calendar","work-2","a","calendar-0","calendar-01"] {
+        assert calendar_alias(good)
+    }
+    for bad in ["","contacts","principal","health","sync","well-known","../etc","UPPER","a/b","-bad","Personal",
+            "has.dot","has_under","a b",std.text.repeat("a",64)] {
+        assert !calendar_alias(bad)
+    }
+}
+
+test "parse_config accepts custom slugs including a renamed primary calendar" {
+    let first=std.text.repeat("a",64)
+    let second=std.text.repeat("b",64)
+    let auth=std.text.repeat("c",64)
+    let account=std.text.repeat("d",64)
+    let prefix="{\"uid\":42,\"socket\":\"/tmp/fixture\",\"token\":\"$auth\",\"address\":\"alex@example.invalid\",\"account_identity\":\"$account\",\"calendar_identity\":\"$first\",\"start\":\"20261224T000000Z\",\"end\":\"20261225T000000Z\",\"devices\":[{\"authorization_sha256\":\"$auth\",\"scope\":\"calendar\"}],\"calendars\":"
+    let legacy="$prefix[{\"alias\":\"default\",\"identity\":\"$first\",\"title\":\"Personal\",\"color\":\"273eb2\"},{\"alias\":\"calendar-2\",\"identity\":\"$second\",\"title\":\"Work\",\"color\":\"417bc6\"}]}"
+    let .Some(old)=parse_config(legacy) else {assert false;return}
+    assert old.calendars.len()==2 && old.calendars[0].alias=="default" && old.calendars[1].alias=="calendar-2"
+    let custom="$prefix[{\"alias\":\"personal-calendar\",\"identity\":\"$first\",\"title\":\"Personal\",\"color\":\"273eb2\"},{\"alias\":\"work-calendar\",\"identity\":\"$second\",\"title\":\"Work\",\"color\":\"417bc6\"}]}"
+    let .Some(cfg)=parse_config(custom) else {assert false;return}
+    assert cfg.calendars.len()==2 && cfg.calendars[0].alias=="personal-calendar" && cfg.calendar_identity==first
+    assert cfg.calendars[1].alias=="work-calendar" && cfg.calendars[1].identity==second
+    assert parse_config(custom.replace("personal-calendar","contacts")).is_none()
+    assert parse_config(custom.replace(second,first)).is_none()
 }
 
 fn valid_mount(m:CalendarMount) -> bool {

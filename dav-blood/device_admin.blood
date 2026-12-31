@@ -20,7 +20,7 @@ fn retarget_device(raw:str,cfg:Config,label:str,calendar:bool) -> str {
         }
         if calendar {
             let pins:Vec<str>=[cfg.calendar_identity.clone()]
-            for mount in cfg.calendars {if mount.alias!="default" {pins.push(mount.identity.clone())}}
+            for mount in cfg.calendars {if mount.identity!=cfg.calendar_identity {pins.push(mount.identity.clone())}}
             fields.push("\"calendar_identities\":${std.json.encode(pins)}")
             fields.push(if scope=="calendar" {r#""scope":"calendar""#} else {r#""scope":"all""#})
         } else {fields.push(r#""scope":"contacts""#)}
@@ -105,10 +105,14 @@ fn device_alias(args:Vec<str>,cfg:Config,dir:str) -> Vec<str> needs {std.os.Libc
     if !password {commands.push("--qr")}
     if username!="" {commands.push("--username");commands.push(move username)}
     if calendar {
-        commands.push("--calendar")
-        commands.push("default")
+        let primary="default"
         for mount in cfg.calendars {
-            if mount.alias!="default" {commands.push("--calendar");commands.push(mount.alias.clone())}
+            if mount.identity==cfg.calendar_identity {primary=mount.alias.clone()}
+        }
+        commands.push("--calendar")
+        commands.push(move primary)
+        for mount in cfg.calendars {
+            if mount.identity!=cfg.calendar_identity {commands.push("--calendar");commands.push(mount.alias.clone())}
         }
     }
     move commands

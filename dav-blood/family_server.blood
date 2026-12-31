@@ -22,11 +22,10 @@ priv fn tenant_matches(user:Tenant,cfg:Config) -> bool {
         for d in cfg.devices {if !d.scope.starts_with("contacts") {return false}}
     }
     for i in 0..user.calendars.len() {
-        let alias=if i==0 {"default"} else {"calendar-${i+1}"}
         let cal=user.calendars[i]
         let found=false
         for m in cfg.calendars {
-            if m.alias==alias && m.title==cal.name && std.text.ascii_upper_str(m.color)==cal.color {found=true}
+            if calendar_alias(m.alias) && m.title==cal.name && std.text.ascii_upper_str(m.color)==cal.color {found=true}
         }
         if !found {return false}
     }

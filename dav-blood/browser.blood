@@ -206,10 +206,14 @@ fn browser_route(mut setup:SetupBudget,dir:str,req:Request,body:str) -> Option<s
     let cfg=parse_config(private_config(dir) ?? "") ?? return .Some(move denied)
     let now=std.time.wall_ns()/1000000000
     if record.expires<=now || record.expires>now+900 || !std.crypto.ct_eq(record.binding,setup_binding(cfg,origins)) {return .Some(move denied)}
-    let form=r#"<p>Read-only contacts are included. Choose any calendars to sync.</p><form method=post action="/device"><label>Device name <input name=label type=text required maxlength=48 pattern="[a-z][a-z0-9_\-]*"></label><label><input type=radio name=phone value=iphone required> iPhone</label><label><input type=radio name=phone value=pixel required> Android</label><label><input type=checkbox name=cal value=default> Default calendar</label>"#
+    let form=r#"<p>Read-only contacts are included. Choose any calendars to sync.</p><form method=post action="/device"><label>Device name <input name=label type=text required maxlength=48 pattern="[a-z][a-z0-9_\-]*"></label><label><input type=radio name=phone value=iphone required> iPhone</label><label><input type=radio name=phone value=pixel required> Android</label>"#
+    let listed=false
     for m in cfg.calendars {
-        if m.alias!="default" {form.push("<label><input type=checkbox name=cal value=\"${m.alias}\"> ${setup_html(m.title)}</label>")}
+        listed=true
+        let label=if m.identity==cfg.calendar_identity && m.alias=="default" {"Default calendar"} else {setup_html(m.title)}
+        form.push("<label><input type=checkbox name=cal value=\"${m.alias}\"> $label</label>")
     }
+    if !listed {form.push("<label><input type=checkbox name=cal value=default> Default calendar</label>")}
     form.push("<button>Pair phone</button></form>")
     .Some(setup_page("Select services",form,false))
 }

@@ -2560,3 +2560,144 @@ func TestActivatedFamilyDAV(t *testing.T) {
 		t.Fatal("non-activated missing configuration started", err, string(out))
 	}
 }
+
+func TestCustomCalendarSlug(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
+	if bin == "" {
+		t.Skip("set PROTONSYNC_DAV_BLOOD_BIN")
+	}
+	if !filepath.IsAbs(bin) || os.Geteuid() == 0 {
+		t.Fatal("requires absolute binary and unprivileged account")
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := os.MkdirTemp("/tmp", "dav-slug-")
+	must(err)
+	defer os.RemoveAll(dir)
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alex:"+rand.Text()+rand.Text()))
+	account, primary, work := digest("owner"), digest("personal"), digest("work")
+	key := digest("fixture")
+	path := filepath.Join(dir, "socket")
+	const alias = "personal-calendar"
+	event := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:note\r\nDTSTART:20261224T100000Z\r\nDTEND:20261224T110000Z\r\nSUMMARY:Note\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	type row = map[string]any
+	config := row{"uid": os.Geteuid(), "socket": path, "address": "alex@example.invalid", "token": key, "account_identity": account, "calendar_identity": primary,
+		"start": "20261224T000000Z", "end": "20261225T000000Z",
+		"devices": []row{{"authorization_sha256": digest(auth), "scope": "calendar-delete", "calendar_identities": []string{primary, work}}},
+		"calendars": []row{
+			{"alias": alias, "identity": primary, "title": "Personal", "color": "273EB2"},
+			{"alias": "work-calendar", "identity": work, "title": "Work", "color": "417BC6"},
+		}}
+	data, err := json.Marshal(config)
+	must(err)
+	must(os.WriteFile(filepath.Join(dir, "config.json"), data, 0600))
+	server, err := net.Listen("unix", path)
+	must(err)
+	done := make(chan struct{})
+	defer func() { server.Close(); <-done }()
+	go func() {
+		defer close(done)
+		for {
+			conn, e := server.Accept()
+			if e != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				conn.SetDeadline(time.Now().Add(2 * time.Second))
+				var frame []any
+				if json.NewDecoder(conn).Decode(&frame) != nil || len(frame) != 3 || frame[0] != key {
+					t.Error("unexpected fixture request")
+					return
+				}
+				resp := row{"account_identity": account}
+				switch frame[1] {
+				case "list_calendars":
+					resp["identities"] = row{alias: primary, "work-calendar": work}
+					resp["dav_generation"] = digest("one")
+				case "bound_calendar":
+					a := frame[2].(row)
+					if a["identity"] != primary && a["identity"] != work {
+						t.Error("unapproved calendar identity")
+						return
+					}
+					fields := a["fields"].(row)
+					switch a["action"] {
+					case "calendar":
+						if fields["calendar"] != alias && fields["calendar"] != "work-calendar" {
+							t.Error("wrong alias")
+							return
+						}
+						resp["items"] = []row{{"event_id": "e"}}
+						resp["more"] = false
+					case "read_event":
+						resp["path"] = "e"
+						resp["content"] = event
+						resp["etag"] = digest(event)
+					default:
+						t.Error("unexpected action")
+						return
+					}
+				case "write_event":
+					resp = row{"accepted": true}
+				default:
+					resp = nil
+				}
+				json.NewEncoder(conn).Encode(resp)
+			}(conn)
+		}
+	}()
+	cmd := exec.Command(bin, "serve")
+	cmd.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir}
+	out, err := cmd.StdoutPipe()
+	must(err)
+	must(cmd.Start())
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	line, err := bufio.NewReader(out).ReadString('\n')
+	must(err)
+	port, err := strconv.ParseUint(strings.TrimSpace(line), 10, 16)
+	must(err)
+	origin := fmt.Sprintf("http://127.0.0.1:%d", port)
+	client := &http.Client{Timeout: 8 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	call := func(method, path, body string, status int) string {
+		t.Helper()
+		req, e := http.NewRequest(method, origin+path, strings.NewReader(body))
+		must(e)
+		req.Header.Set("Authorization", auth)
+		req.Header.Set("Depth", "1")
+		if method == "PUT" {
+			req.Header.Set("Content-Type", "text/calendar")
+			req.Header.Set("If-None-Match", "*")
+		}
+		resp, e := client.Do(req)
+		must(e)
+		defer resp.Body.Close()
+		got, e := io.ReadAll(resp.Body)
+		must(e)
+		if resp.StatusCode != status {
+			t.Fatalf("%s %s got %d want %d: %s", method, path, resp.StatusCode, status, got)
+		}
+		return string(got)
+	}
+	meta := call("PROPFIND", "/protonsync/", "", 207)
+	if !strings.Contains(meta, "/protonsync/personal-calendar/") || !strings.Contains(meta, "/protonsync/work-calendar/") || strings.Contains(meta, "/protonsync/default/") {
+		t.Fatal("custom slug discovery failed", meta)
+	}
+	call("PROPFIND", "/protonsync/default/", "", 403)
+	query := `<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><C:calendar-data/></D:prop><C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/></C:comp-filter></C:filter></C:calendar-query>`
+	if !strings.Contains(call("REPORT", "/protonsync/personal-calendar/", query, 207), "BEGIN:VEVENT") {
+		t.Fatal("calendar-query missed the custom slug mount")
+	}
+	sync := `<sync-collection xmlns="DAV:"><sync-token/><sync-level>1</sync-level><prop><getetag/></prop></sync-collection>`
+	if !strings.Contains(call("REPORT", "/protonsync/personal-calendar/", sync, 207), ".ics") {
+		t.Fatal("sync-collection missed the custom slug mount")
+	}
+	created := strings.Replace(event, "UID:note", "UID:fresh", 1)
+	href := "/protonsync/personal-calendar/" + digest("fresh") + ".ics"
+	call("PUT", href, created, 201)
+}

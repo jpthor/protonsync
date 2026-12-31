@@ -81,10 +81,14 @@ The configuration has nine required fields and an optional `calendars` array.
 
 The original nine-field configuration remains valid. To mount additional
 owner-approved calendars, add an optional `calendars` array of at most 32
-entries. Each entry has a canonical alias (`default`, `calendar-1`,
-`calendar-2` and so on), the unique owner-issued calendar identity,
-a display title and a six-digit RGB color. A `default` entry customizes
-the original calendar and must match `calendar_identity`. For example,
+entries. Each entry has a URL alias, the unique owner-issued calendar
+identity, a display title and a six-digit RGB color. Aliases are
+lowercase ASCII slugs matching `^[a-z0-9][a-z0-9-]{0,62}$`, including the
+legacy names `default` and `calendar-N`. Reserved path segments such as
+`contacts`, `principal`, `health`, `sync` and `well-known` are rejected.
+The mount whose identity matches `calendar_identity` is the primary
+calendar and may keep `default` or use a readable slug. A `default`
+entry, when present, must match `calendar_identity`. For example,
 replace the identity placeholder with the verified 64-digit pin.
 
 ```json
@@ -250,8 +254,9 @@ to the owner's socket.
 For other accounts use [dedicated DAV-only owners](../proton/ENROLLMENT.md#dedicated-dav-only-owners-for-a-family).
 Export each owner's pinned `candidate.json` into its gateway state directory and run
 `enroll LABEL`. The exact address, titles, colors and alias order must match
-the TOML. The first calendar uses `default`, followed by `calendar-2` and
-so on. The gateway does not import old plaintext account sessions or device
+the TOML. Existing enrollments may keep `default` and `calendar-N`.
+New enrollments use readable slugs derived from calendar titles.
+The gateway does not import old plaintext account sessions or device
 passwords. Re-enroll through the native owner and pair each phone again.
 Check which contacts and calendars the owner approved before pairing.
 

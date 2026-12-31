@@ -59,13 +59,16 @@ priv fn dav_plan(a:Account,raw:str,path:str,uid:u32) -> Option<str> {
     if !rows.is_array() || rows.len()>32 {return .None}
     let seen=Set.new<str>()
     let mounts:Vec<str>=[]
+    let primary=false
     let it=rows.elems()
     while it.next(rows) is .Some(row) {
         mounts.push(mount_row(a,row,seen) ?? return .None)
         let _=seen.insert(provider_string(row,"alias"))
+        if provider_string(row,"id")==a.calendar {primary=true}
     }
     // A contacts-only candidate uses an unresolvable calendar pin.
-    if !mounts.is_empty() && !seen.contains("default") {return .None}
+    // The primary calendar may keep `default` or use a readable slug.
+    if !mounts.is_empty() && !primary {return .None}
     let calendar=if mounts.is_empty() {calendar_pin(a,"")} else {binding(a,true)}
     let account=binding(a,false)
     let result="{\"socket\":${quoted(path)},\"uid\":$uid,\"token\":${quoted(a.token)},\"address\":${quoted(a.address)},\"account_identity\":\"$account\",\"calendar_identity\":\"$calendar\",\"start\":\"$start\",\"end\":\"$end\",\"calendars\":[${std.text.join(mounts,",")}],\"devices\":[]}"
@@ -115,4 +118,11 @@ test "DAV candidate binds reviewed owner, alias and calendar without granting an
                     plan.replace("calendar-2","default"),plan.replace("20270101","20270102"),plan.replace("Work","bad\\rname")] {
         assert dav_plan(account,invalid,"/tmp/demo/socket",505).is_none()
     }
+    let slug_policy=policy.replace("\"calendar-2\":\"cal-two\"","\"work-calendar\":\"cal-two\",\"personal-calendar\":\"cal-one\"")
+    let slug_account=account_config(slug_policy) ?? {assert false;return}
+    assert slug_account.calendar_names[0]=="personal-calendar" && slug_account.calendar_names[1]=="work-calendar"
+    let slug_plan=plan.replace("\"alias\":\"default\"","\"alias\":\"personal-calendar\"").replace("calendar-2","work-calendar")
+    let slug_result=dav_plan(slug_account,slug_plan,"/tmp/demo/socket",505) ?? {assert false;return}
+    assert slug_result.contains("personal-calendar") && slug_result.contains("work-calendar")
+    assert dav_plan(slug_account,plan,"/tmp/demo/socket",505).is_none()
 }

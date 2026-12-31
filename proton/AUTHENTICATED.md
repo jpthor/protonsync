@@ -52,7 +52,7 @@ account or automatically retries a failed login. The owner needs a working
 | blocked_senders | Array of blocked sender addresses or domains |
 | contacts | Permit contact reads |
 | calendar_id | Pinned default calendar ID, empty to disable |
-| calendars | Up to 31 extra named pins mapping aliases such as `calendar-1` to distinct calendar IDs |
+| calendars | Named pins mapping aliases such as `calendar-1` or `work-calendar` to calendar IDs. The primary calendar may also appear here when it uses a readable slug instead of `default` |
 | worker_rsvp | Availability requires calendar access and approved senders. Responses also require event editing. Review the attendee and fresh `get_event` snapshot before `rsvp_event` |
 | worker_calendar_admin | Reviewed calendar preferences and membership changes. Requires calendar access and event editing |
 | contact_grants | Optional array of `contact_details`, `contact_create`, `contact_edit` and `groups` with both contact read switches enabled |

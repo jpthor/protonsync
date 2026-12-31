@@ -96,12 +96,22 @@ fn account_config(raw: str) -> Option<Account> {
     let ids:Vec<str>=[cal.clone()]
     let names:Vec<str>=["default"]
     if cfg.get("calendars") is .Some(table) {
-        if cal=="" || !table.is_object() || table.len()>31 {return .None}
+        if cal=="" || !table.is_object() || table.len()>32 {return .None}
+        let rename=table.fields()
+        while rename.next(table) is .Some(item) {
+            let name=item.key_str()
+            let value=item.value.as_str() ?? return .None
+            if !named_calendar(name) || !valid_handle(value) {return .None}
+            if value!=cal || name=="default" {continue}
+            if names[0]!="default" {return .None}
+            names[0]=name.clone()
+        }
         let it=table.fields()
         while it.next(table) is .Some(item) {
             let name=item.key_str()
             let value=item.value.as_str() ?? return .None
-            if !named_calendar(name) || names.contains(name) || !valid_handle(value) || ids.contains(value) {return .None}
+            if value==cal {continue}
+            if names.contains(name) || ids.contains(value) {return .None}
             names.push(name.clone())
             ids.push(value.clone())
         }

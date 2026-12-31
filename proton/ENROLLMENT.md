@@ -169,9 +169,9 @@ default as a secondary calendar.
 ```
 
 After approval, run `"$owner" --select-calendars "$HOME/selection.json"`.
-The first ID becomes the default. Omitted calendars lose access, surviving
-secondary calendars keep their aliases and new aliases never reuse removed
-slots. A missing ID, duplicate ID, stale previous mapping or mismatched
+The first ID becomes the primary calendar. Omitted calendars lose access,
+surviving calendars keep their aliases and new aliases never reuse removed
+`calendar-N` slots. New enrollments use readable slugs derived from titles. A missing ID, duplicate ID, stale previous mapping or mismatched
 account prevents the change. The owner atomically updates its calendar
 pins while preserving other settings and the worker token. Run
 `--check-access` again before restarting. Review the separate DAV calendar

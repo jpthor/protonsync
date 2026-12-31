@@ -108,9 +108,10 @@ fn precondition(intent: Intent, prior: str, matching: str, excluding: str) -> st
 fn write_resource(mut store: Store, req: Request, body: str) -> str {
     if store.read_only || !req.writable || !permitted(req.access, req.path) { return error_reply("403 Forbidden") }
     let card = child_path("/protonsync/contacts/", req.path) && req.path.ends_with(".vcf")
-    let event = child_path("/protonsync/default/", req.path) && req.path.ends_with(".ics")
+    let alias = calendar_path_alias(req.path)
+    let event = alias != "" && child_path("/protonsync/$alias/", req.path) && req.path.ends_with(".ics")
     if !card && !event { return error_reply("403 Forbidden") }
-    let parent = if card { "/protonsync/contacts/" } else { "/protonsync/default/" }
+    let parent = if card { "/protonsync/contacts/" } else { "/protonsync/$alias/" }
     let collection = find_index(store.items, parent)
     if collection == store.items.len() { return error_reply("404 Not Found") }
     let index = find_index(store.items, req.path)
@@ -152,7 +153,7 @@ fn write_resource(mut store: Store, req: Request, body: str) -> str {
         reply = response(status, "ETag: $etag\r\n", "", false)
     }
     store.items[collection].revision = revision
-    store.items[collection].token = sync_token(store.epoch, kind, revision)
+    store.items[collection].token = sync_token(store.epoch, token_stream(store.items[collection]), revision)
     if revision > 32 {
         store.journal.retain(|entry| !entry.href.starts_with(parent) || entry.revision > revision - 32)
     }
