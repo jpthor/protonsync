@@ -599,6 +599,7 @@ priv fn read_request(client: std.os.Fd, deadline: u64, gate:std.sync.Mutex<Serve
 }
 
 struct Request {
+    routes:Vec<CalendarRoute>=[],
     method: str = "",
     path: str = "",
     access: str = "",

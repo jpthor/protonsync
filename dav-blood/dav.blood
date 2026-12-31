@@ -147,7 +147,7 @@ priv fn multistatus_row(item: Item, props: Selection, req: Request) -> Option<st
             found.push(value)
         }
     }
-    let row = "<D:response><D:href>${item.href}</D:href>"
+    let row = "<D:response><D:href>${public_href(req,item.href)}</D:href>"
     if found != "" || (missing == "" && unavailable=="") {
         row.push("<D:propstat><D:prop>$found</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>")
     }
@@ -181,7 +181,7 @@ priv fn multistatus(req: Request, body: str, store: Store, target: Item) -> str 
         let expected = if target.kind == "calendar" { "C:calendar-" } else { "A:addressbook-" }
         if props.operation != "D:sync-collection" && !props.operation.starts_with(expected) { return error_reply("403 Forbidden") }
         for href in props.hrefs {
-            if !child_path(req.path, href) { return error_reply("403 Forbidden") }
+            if !child_path(public_href(req,req.path), href) { return error_reply("403 Forbidden") }
         }
     } else if props.operation != "D:propfind" { return error_reply("400 Bad Request") }
     let xml = r#"<?xml version="1.0" encoding="UTF-8"?><D:multistatus xmlns:D="DAV:" xmlns:CS="http://calendarserver.org/ns/" xmlns:I="http://apple.com/ns/ical/" xmlns:A="urn:ietf:params:xml:ns:carddav" xmlns:C="urn:ietf:params:xml:ns:caldav">"#
@@ -200,14 +200,14 @@ priv fn multistatus(req: Request, body: str, store: Store, target: Item) -> str 
         }
         if since != 0 {
             for href in removed(store, req.path, since) {
-                xml.push("<D:response><D:href>$href</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>")
+                xml.push("<D:response><D:href>${public_href(req,href)}</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>")
             }
         }
         xml.push("<D:sync-token>${target.token}</D:sync-token>")
     } else if props.operation.ends_with("-multiget") {
         let children=Map.new<str,u64>()
         for i in 0..store.items.len() {
-            if store.items[i].parent==req.path {children.insert(store.items[i].href.clone(),i)}
+            if store.items[i].parent==req.path {children.insert(public_href(req,store.items[i].href),i)}
         }
         for href in props.hrefs {
             let row=if children.lookup(href) is .Some(i) {

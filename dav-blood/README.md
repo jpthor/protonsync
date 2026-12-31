@@ -95,6 +95,32 @@ Add `calendar_identities` to a calendar-enabled device to specify its
 nonempty list of allowed pins. Include the default pin explicitly to
 keep access to it. A device without this field retains only its original
 default calendar access. Contacts-only devices cannot select calendars.
+
+#### Optional calendar URL slugs
+
+After enrollment, the owner can create `calendar-slugs.json` beside the
+member's DAV `config.json`. Use the same owner, mode 0600, and an atomic
+rename. Replace the keys below with the verified calendar identities
+from that member's mounts. Leave aliases, account settings and grants intact.
+
+```json
+{
+  "FIRST_CALENDAR_IDENTITY": "personal-calendar",
+  "SECOND_CALENDAR_IDENTITY": "work-calendar"
+}
+```
+
+Use up to 32 unique lowercase ASCII slugs of 1–64 letters or digits with
+optional single hyphens between words. The names `contacts`, `default` and
+the prefix `calendar-` are reserved. Never reuse a slug for another calendar
+while a client could still have that URL saved.
+
+On the next authenticated depth-1 PROPFIND at `/protonsync/`, check that
+each granted collection appears once with its new path and original title.
+Existing paths continue to work. A phone may need to refresh its calendar
+list to see the new URLs. An absent or invalid file restores the internal
+URLs for discovery. Clients using a removed slug will need to rediscover.
+
 The gateway filters principal discovery, checks visibility before socket
 access, sends the selected identity for each operation and checks the
 alias-to-identity mapping before and after inventory. Multiget and sync
