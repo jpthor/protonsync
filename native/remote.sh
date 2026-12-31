@@ -390,6 +390,8 @@ $(setting mcp_host) {
     }
 }
 $(setting dav_host) {
+    @davReads method PROPFIND REPORT
+    encode @davReads zstd gzip
     import $etc/dav/*.caddy
     # Keep the existing DAV server in the final fallback handle.
 }

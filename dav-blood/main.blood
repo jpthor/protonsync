@@ -36,7 +36,7 @@ fn launch()->u8 needs {std.tasks.Tasks,std.os.Libc,std.sys.Env,std.sys.Stdio,std
         }
         if std.sys.Env.var("PROTONSYNC_DAV_ACTIVATED")==.Some("1") {
             if setting.is_some() {return 2}
-            return serve_family_activated(dir,std.sys.Env.var("PROTONSYNC_DAV_FAMILY")==.Some("1")) ?? 3
+            return serve_family_activated(dir,std.sys.Env.var("PROTONSYNC_DAV_FAMILY")==.Some("1"),std.sys.Env.var("PROTONSYNC_DAV_METRICS")==.Some("1")) ?? 3
         }
         let state = classify_dav_config(dir)
         if !(state is .Ready) {
@@ -80,7 +80,7 @@ priv fn load_ready_store(dir:str) -> Store needs {std.os.Libc} fails {std.os.Err
     index
 }
 
-priv fn serve_family_activated(dir:str,all_dates:bool) -> u8 needs {std.tasks.Tasks,std.sys.Random,std.sys.Clock,std.os.Libc,std.sys.Stdio} fails {std.os.Errno} {
+priv fn serve_family_activated(dir:str,all_dates:bool,metrics:bool) -> u8 needs {std.tasks.Tasks,std.sys.Random,std.sys.Clock,std.os.Libc,std.sys.Stdio} fails {std.os.Errno} {
     let server=std.os.from_raw(3)
     defer std.os.close(move server)?
     let state=classify_dav_config(dir)
@@ -127,10 +127,10 @@ priv fn serve_family_activated(dir:str,all_dates:bool) -> u8 needs {std.tasks.Ta
     }
     note_dav_startup(.Ready)
     index.all_dates=all_dates
-    serve_activated(server,mut index)?
+    serve_activated(server,mut index,metrics)?
 }
 
-priv fn serve_activated(server:std.os.Fd,mut index:Store) -> u8 needs {std.tasks.Tasks,std.sys.Random,std.sys.Clock,std.os.Libc} fails {std.os.Errno} {
+priv fn serve_activated(server:std.os.Fd,mut index:Store,metrics:bool) -> u8 needs {std.sys.Stdio,std.tasks.Tasks,std.sys.Random,std.sys.Clock,std.os.Libc} fails {std.os.Errno} {
     let lock=std.os.open("${index.config_dir}/sync.lock",std.os.O_CREAT|std.os.O_CLOEXEC|std.os.O_WRONLY|std.os.O_NONBLOCK|std.os.o_nofollow(),0o600)?
     defer std.os.close(move lock)?
     let st=lock.fstat()?
@@ -141,7 +141,7 @@ priv fn serve_activated(server:std.os.Fd,mut index:Store) -> u8 needs {std.tasks
     // Match the TCP listener's bounded parallelism. A slow owner RPC must
     // leave capacity for discovery and requests to other collections.
     std.os.set_nonblocking(server)?
-    let gate=std.sync.Mutex.new(ServerState {store:index.clone(),family:FamilyState {},idle_until:std.perf.now_ns()+IDLE_NS})
+    let gate=std.sync.Mutex.new(ServerState {store:index.clone(),family:FamilyState {},metrics,idle_until:std.perf.now_ns()+IDLE_NS})
     scope {
         let w=fork {warmer(gate)}
         let a=fork {activated_listener(server,gate)}
@@ -219,6 +219,7 @@ fn run(mut store: Store, selected: u16,mut family:FamilyState) -> u8 needs {std.
 }
 
 struct ServerState {
+    metrics:bool=false,
     setup:SetupBudget = SetupBudget {},
     store:Store, family:FamilyState,
     active:Set<str> = Set.new<str>(),
@@ -239,7 +240,7 @@ fn activated_idle(mut s:ServerState,now:u64) -> bool {
     s.stop
 }
 
-priv fn activated_listener(server:std.os.Fd,gate:std.sync.Mutex<ServerState>) needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
+priv fn activated_listener(server:std.os.Fd,gate:std.sync.Mutex<ServerState>) needs {std.sys.Stdio,std.sys.Random,std.sys.Clock,std.os.Libc} {
     loop {
         if (gate.with {mut s=>activated_idle(mut s,std.perf.now_ns())}) {break}
         if std.os.term_poll(server.borrow().raw_fd(),std.os.POLLIN,1000)<=0 {continue}
@@ -266,7 +267,7 @@ test "activated listeners share a deadline and never retire an active request" {
     assert activated_idle(mut s,200)
 }
 
-fn listener(server:std.os.Fd,gate:std.sync.Mutex<ServerState>) needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
+fn listener(server:std.os.Fd,gate:std.sync.Mutex<ServerState>) needs {std.sys.Stdio,std.sys.Random,std.sys.Clock,std.os.Libc} {
     loop {
         let client=std.os.accept(server) ?? break
         let _=serve(move client,gate) ?? false
@@ -318,7 +319,8 @@ fn begin_scan(mut s:ServerState,req:Request,body:str) -> (str,Pending) needs {st
                 restore_cache(mut snapshot,cache,if job.card {"/protonsync/contacts/"} else {"/protonsync/${job.alias}/"})
                 return (dispatch(mut snapshot,job.req,body),Pending {})
             }
-            if !job.card && (req.method=="REPORT" || (req.method=="PROPFIND" && req.depth=="1")) {
+            if req.method=="REPORT" || (req.method=="PROPFIND" && req.depth=="1") ||
+                (job.card && (req.method=="GET" || req.method=="HEAD")) {
                 return (response("503 Service Unavailable","Retry-After: 1\r\n","",false),Pending {tenant:p.tenant,waiting:key.clone()})
             }
             return (response("503 Service Unavailable","Retry-After: 1\r\n","",false),Pending {tenant:p.tenant,retry_warm:s.warming.contains(key)})
@@ -477,25 +479,40 @@ test "a busy collection only serves nonrecursive metadata" {
     }
 }
 
+// A cold first sync can publish a safe page and immediately reacquire
+// the reservation. Do not strand readers behind the following page.
+fn progressive_contacts(store:Store) -> bool {
+    for cache in store.caches {
+        if cache.name=="contacts" {return !cache.complete && !cache.rebuilding}
+    }
+    false
+}
+
 // Only authenticated collection reads get a waiting key. A slow calendar
 // inventory can take several seconds. Sleep outside the mutex and check
 // only the reservation until publication. Reauthorize and reserve under
 // the same lock so two phone REPORTs can use one completed inventory.
-fn join_calendar(gate:std.sync.Mutex<ServerState>,req:Request,body:str,key:str,started:u64) -> (str,Pending) needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
+fn join_collection(gate:std.sync.Mutex<ServerState>,req:Request,body:str,key:str,tenant:u64,started:u64) -> (str,Pending) needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
     let busy=response("503 Service Unavailable","Retry-After: 1\r\n","",false)
+    // Four HTTP listeners bound contact waiters. Further DAVx5 requests
+    // queue on the socket. Keep the existing calendar admission limit.
+    let calendar=!key.ends_with(":contacts")
     let admitted=gate.with {mut s=>
-        if s.calendar_waiters>=2 {false} else {s.calendar_waiters+=1;true}
+        if !calendar {true} else if s.calendar_waiters>=2 {false} else {s.calendar_waiters+=1;true}
     }
     if !admitted {return (busy,Pending {})}
     loop {
         let next:Option<(str,Pending)>=gate.with {mut s=>
             if std.perf.now_ns()>=started+15000000000 || s.stop {
-                s.calendar_waiters-=1
+                if calendar {s.calendar_waiters-=1}
                 .Some((busy.clone(),Pending {}))
             } else if s.active.contains(key) {
-                .None
+                if !calendar && (if s.family.gateways.is_empty() {progressive_contacts(s.store)}
+                    else {progressive_contacts(s.family.gateways[tenant])}) {
+                    .Some(begin_scan(mut s,req,body))
+                } else {.None}
             } else {
-                s.calendar_waiters-=1
+                if calendar {s.calendar_waiters-=1}
                 .Some(begin_scan(mut s,req,body))
             }
         }
@@ -517,12 +534,12 @@ fn handle_request(gate:std.sync.Mutex<ServerState>,req:Request,body:str) -> str 
     }
     let joining=p.waiting!=""
     if joining {
-        let (next,pending)=join_calendar(gate,req,body,p.waiting,started)
+        let (next,pending)=join_collection(gate,req,body,p.waiting,p.tenant,started)
         result=next
         p=pending
     }
     let .Some(work)=p.job else {return result}
-    if joining {
+    if joining || (work.card && req.method=="REPORT" && properties(body).operation=="A:addressbook-multiget") {
         // Never turn a failed background refresh into a burst of owner
         // retries. Preserve its cooldown and avoid using a stale snapshot.
         let remaining=work.health.retry-std.time.wall_ns()/1000000000
@@ -531,7 +548,7 @@ fn handle_request(gate:std.sync.Mutex<ServerState>,req:Request,body:str) -> str 
             gate.with {mut s=>let _=s.active.remove(key)}
             return response("503 Service Unavailable","Retry-After: $remaining\r\n","",false)
         }
-        work.join_deadline=started+25000000000
+        if joining {work.join_deadline=started+25000000000}
     }
     let reply=scan_request(mut work,body)
     let status=std.num.parse_u64(reply[9..12]) ?? 500
@@ -554,7 +571,7 @@ fn ready(client: std.os.Fd, events: i16, deadline: u64) -> bool needs { std.os.L
     std.os.term_poll(client.borrow().raw_fd(), events, ms.to_i32()) > 0
 }
 
-priv fn serve(move client: std.os.Fd, gate:std.sync.Mutex<ServerState>) -> bool needs {std.sys.Random, std.sys.Clock, std.os.Libc } fails { std.os.Errno } {
+priv fn serve(move client: std.os.Fd, gate:std.sync.Mutex<ServerState>) -> bool needs {std.sys.Stdio,std.sys.Random, std.sys.Clock, std.os.Libc } fails { std.os.Errno } {
     defer std.os.close(move client)?
     std.os.set_nonblocking(client)?
     let deadline = std.perf.now_ns() + 5000000000
@@ -571,7 +588,7 @@ priv fn serve(move client: std.os.Fd, gate:std.sync.Mutex<ServerState>) -> bool 
     true
 }
 
-priv fn read_request(client: std.os.Fd, deadline: u64, gate:std.sync.Mutex<ServerState>) -> str needs {std.sys.Random, std.sys.Clock, std.os.Libc } fails { std.os.Errno } {
+priv fn read_request(client: std.os.Fd, deadline: u64, gate:std.sync.Mutex<ServerState>) -> str needs {std.sys.Stdio,std.sys.Random, std.sys.Clock, std.os.Libc } fails { std.os.Errno } {
     let data = std.bytes.Bytes.new()
     let sep = std.bytes.of_str("\r\n\r\n")
     let start = 0u64
@@ -594,7 +611,12 @@ priv fn read_request(client: std.os.Fd, deadline: u64, gate:std.sync.Mutex<Serve
             }
             let body = data.to_str_range(end + 4, total) ?? "\x00"
             if body.contains("\x00") { return error_reply("400 Bad Request") }
-            return handle_request(gate,req,body)
+            let start=std.perf.now_ns()
+            let result=handle_request(gate,req,body)
+            if req.path.starts_with("/protonsync/") && (gate.with {s=>s.metrics}) {
+                std.sys.Stdio.eprintln(metric_line(req,result,(std.perf.now_ns()-start)/1000000))
+            }
+            return result
         }
         if data.len() > 16387 { return error_reply("431 Request Header Fields Too Large") }
         if data.len() > 3 { start = data.len() - 3 }
@@ -602,6 +624,7 @@ priv fn read_request(client: std.os.Fd, deadline: u64, gate:std.sync.Mutex<Serve
 }
 
 struct Request {
+    agent:str="other",
     routes:Vec<CalendarRoute>=[],
     method: str = "",
     path: str = "",
@@ -637,6 +660,10 @@ fn parse_request(headers: str) -> Request {
         let value = pair[1].trim()
         if !seen.insert(key.clone()) || value.contains("\r") || value.contains("\n") { return bad }
         if key=="host" {req.host=std.text.ascii_lower_str(value)}
+        else if key=="user-agent" {
+            if value.starts_with("DAVx5/") || value.contains(" DAVx5/") {req.agent="davx5"}
+            else if value.contains("dataaccessd/") || value.contains("remindd/") {req.agent="apple"}
+        }
         else if key=="origin" {req.origin=value.clone()}
         else if key=="cookie" {req.cookie=value.clone()}
         else if key == "authorization" {
@@ -699,4 +726,25 @@ test "only REPORT accepts a larger bounded body" {
         assert parse_request("REPORT / HTTP/1.1\r\nContent-Length: $length").error=="413 Content Too Large"
     }
     assert parse_request("PUT / HTTP/1.1\r\nContent-Length: 65537").error=="413 Content Too Large"
+}
+
+// Never log a raw method, target, UA, authorization, body or response.
+// Timing covers dispatch to response generation, before socket delivery.
+fn metric_line(req:Request,reply:str,ms:u64) -> str {
+    let verb=match req.method {
+        "OPTIONS"|"PROPFIND"|"REPORT"|"GET"|"HEAD"|"PUT"|"DELETE"=>req.method.clone(),
+        _=>"other",
+    }
+    let kind=if req.path.starts_with("/protonsync/contacts/") {"contacts"}
+        else if calendar_path_alias(req.path)!="" {"calendar"} else {"other"}
+    let status=if reply.len()>=12 {std.num.parse_u64(reply[9..12]) ?? 0} else {0u64}
+    "dav-request method=$verb collection=$kind status=$status ms=$ms bytes=${reply.len()} client=${req.agent}"
+}
+
+test "request diagnostics keep only coarse labels and numbers" {
+    let req=parse_request("REPORT /protonsync/contacts/private.vcf HTTP/1.1\r\nUser-Agent: DAVx5/4.5 private\r\nAuthorization: Basic private")
+    let line=metric_line(req,"HTTP/1.1 207 private",42)
+    assert line=="dav-request method=REPORT collection=contacts status=207 ms=42 bytes=20 client=davx5"
+    let other=parse_request("private /protonsync/secret HTTP/1.1\r\nUser-Agent: private")
+    assert !metric_line(other,"",1).contains("private")
 }

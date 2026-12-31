@@ -31,6 +31,7 @@ struct Store {
 }
 
 struct CollectionCache {
+    by_href:Map<str,u64>=Map.new<str,u64>(),
     name:str="",
     complete:bool=false,
     rebuilding:bool=false,
@@ -61,12 +62,18 @@ fn sync_since(store: Store, target: Item, token: str) -> Option<u64> {
     .None
 }
 
-fn changed(store: Store, href: str, since: u64, etag: str) -> bool {
-    // First entry after the token gives the value seen by that client.
-    for delta in store.journal {
-        if delta.revision > since && delta.href == href { return delta.prior != etag }
+// The first change after the token holds the tag the client saw. Later
+// changes can return a resource to its original state.
+fn prior_tags(store:Store,since:u64) -> Map<str,str> {
+    let tags=Map.new<str,str>()
+    if since!=0 {
+        for delta in store.journal {
+            if delta.revision>since && tags.lookup(delta.href).is_none() {
+                tags.insert(delta.href.clone(),delta.prior.clone())
+            }
+        }
     }
-    false
+    tags
 }
 
 fn find_index(items: Vec<Item>, href: str) -> u64 {
@@ -79,9 +86,11 @@ fn find_index(items: Vec<Item>, href: str) -> u64 {
 fn removed(store: Store, parent: str, since: u64) -> Vec<str> {
     let missing: Vec<str> = []
     let seen = Set.new<str>()
+    let live=Set.new<str>()
+    for item in store.items {if item.parent==parent {let _=live.insert(item.href.clone())}}
     for delta in store.journal {
         if delta.revision <= since || !delta.href.starts_with(parent) || !seen.insert(delta.href.clone()) { continue }
-        if delta.prior != "" && find_index(store.items, delta.href) == store.items.len() {
+        if delta.prior != "" && !live.contains(delta.href) {
             missing.push(delta.href.clone())
         }
     }

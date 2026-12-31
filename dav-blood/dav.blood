@@ -190,9 +190,10 @@ priv fn multistatus(req: Request, body: str, store: Store, target: Item) -> str 
             return response("403 Forbidden", "Content-Type: application/xml; charset=utf-8\r\n",
                 r#"<D:error xmlns:D="DAV:"><D:valid-sync-token/></D:error>"#, false)
         }
+        let tags=prior_tags(store,since)
         for item in store.items {
             if item.parent != req.path { continue }
-            if since == 0 || changed(store, item.href, since, item.etag) {
+            if since == 0 || (tags.get(item.href) ?? item.etag)!=item.etag {
                 let row=multistatus_row(item,props,req) ?? return error_reply("507 Insufficient Storage")
                 if xml.len()+row.len()>33554432 {return error_reply("507 Insufficient Storage")}
                 xml.push(row)

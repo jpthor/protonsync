@@ -151,6 +151,8 @@ auth.example.invalid {
     # Retain existing phone handlers and any original /family/join here.
 }
 dav.example.invalid {
+    @davReads method PROPFIND REPORT
+    encode @davReads zstd gzip
     import /etc/protonsync-remote/dav/*.caddy
     # Keep the existing DAV upstream in a final fallback handle.
 }
@@ -498,3 +500,22 @@ device grants and journals. Read the [calendar guidance](../dav-blood/README.md)
 before enabling it. Require a complete result with `all_dates` and no
 unexpected removals. Restoring an older gateway requires restoring its
 matching pre-upgrade journals as well.
+
+### Diagnosing phone batch downloads
+
+For existing Caddy sites merge the two `@davReads` lines above inside the
+DAV host only. Validate the effective file and reload Caddy. Existing
+installations do not pick up the example just by replacing executables.
+A client must offer a supported encoding. Check a large PROPFIND or REPORT
+with gzip, verify its decompressed response and keep access logs private.
+
+For one enrolled socket-activated member set
+`Environment=PROTONSYNC_DAV_METRICS=1` in its DAV service override during
+a maintenance window. After a restart, `dav-request` lines in the service
+journal show method, collection type, status, elapsed milliseconds, bytes
+and a coarse unverified client family. Metrics cover parsed /protonsync/
+requests up to response construction including headers, before compression
+or socket delivery. They cannot count requests rejected by the proxy or
+confirm phone writes. No path, identity, headers, body or raw user agent
+is included. Unset this optional flag after diagnostics. Never enable raw
+request logging to measure sync.

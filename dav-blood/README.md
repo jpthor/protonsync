@@ -158,16 +158,20 @@ fail with 503. Failed scans never serve old data. Device-visible names
 default to UID hashes.
 
 For repeated CardDAV `addressbook-query` reports, the gateway keeps one
-successful response of at most 4 MiB in memory per account. Reuse requires
+successful response of at most 16 MiB in memory per account. Reuse requires
 the same device, permissions, configuration, depth, query bytes and sync
 checkpoint. The gateway checks the owner over the private socket on every
-request. The owner can confirm the previous inventory for at most five
-seconds from the start of the scan. Hits never extend that deadline.
-For a burst of CardDAV multigets the same owner confirmation can authorize
-reuse of a complete in-memory collection with an unchanged configuration
-and checkpoint. Each request still authenticates independently, checks
-its grant and renders its own requested properties and hrefs.
-An external contact edit may take up to five seconds to appear in this window.
+request. Identical full query replies expire five seconds after scan start.
+
+For CardDAV multigets, the owner can confirm a complete inventory for
+five minutes from completion. Hits cannot renew that window. A phone
+downloading small batches may see a remote edit up to five minutes late.
+A normal sync-token REPORT requests a new scan. Each multiget checks
+its device, grant, current configuration, owner confirmation and exact
+checkpoint before rendering only the requested hrefs. The owner can
+deliver an already decrypted export in consecutive bounded slices tied
+to one delivery ID. These slices share a checkpoint reconciliation.
+Incomplete provider exports continue at the existing paced rate.
 Local contact mutations, a new scan, account changes and failed scans
 invalidate reuse. The gateway never writes response bodies to disk.
 An expired response can remain allocated while the gateway is idle.
@@ -363,7 +367,7 @@ repeating pairing. Only exercise this flow on a trusted test setup.
 On a full snapshot the native owner reads the contact index. It can
 reuse rendered vCards for up to 30 minutes when the indexed revision
 or complete source response matches. Hits do not extend that expiry.
-Only the separate five-second confirmation above can skip the index.
+Only the owner confirmations described above can skip the index.
 The next successful snapshot replaces the set. Rebinding the account clears it. Data can remain allocated
 during idle periods. Missing, invalid or changed records encountered
 during a scan cannot fall back to an old vCard.
@@ -557,7 +561,9 @@ and background progress reset its 15-minute idle timer after enrollment. Failed 
 without progress do not keep an unused service running indefinitely. The standalone server also enforces the lower
 limit when `max_parallel` is below three. Up to two calendar REPORT or Depth 1
 PROPFIND requests can wait for an active scan of the same account and
-calendar. They wait up to 15 seconds, then recheck access and validate
+calendar. Contact REPORT, Depth 1 PROPFIND, GET and HEAD readers can also
+join the active scan for their own address book, bounded by the four HTTP
+workers. They wait up to 15 seconds, then recheck access and validate
 the published inventory with the owner. The combined wait and owner
 budget is 25 seconds. If the scan fails, waiting reads respect its
 cooldown. Excess requests and other conflicting scans can return 503

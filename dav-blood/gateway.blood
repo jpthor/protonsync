@@ -167,7 +167,8 @@ fn reconcile_members(mut snapshot:Store,parent:str,uids:Vec<str>) {
 priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store, mut failure:str,mut validation:ReportValidation,mut health:CollectionHealth) -> bool needs { std.os.Libc } {
     if card {
         let conditional=if validation.sent!="" {",\"report_lease\":\"${validation.sent}\""} else {""}
-        let args = "{\"address\":${std.json.encode(cfg.address)},\"account_identity\":\"${cfg.account_identity}\",\"offset\":${validation.cursor}$conditional}"
+        let chunk=if validation.delivery!="" {",\"delivery\":\"${validation.delivery}\""} else {""}
+        let args = "{\"address\":${std.json.encode(cfg.address)},\"account_identity\":\"${cfg.account_identity}\",\"offset\":${validation.cursor}$conditional$chunk}"
         let raw = call(conn,"contact_snapshot",args)
         // Legacy fixture owners return null for an unknown operation.
         // Transport errors and failed snapshots must never trigger a retry.
@@ -186,6 +187,13 @@ priv fn inventory(conn: Connection, cfg: Config, card: bool, mut snapshot: Store
                 return validation.hit
             }
             if load_cards(doc,cfg.account_identity,mut snapshot) {
+                let delivery=field(doc.root(),"delivery")
+                if validation.delivery!="" {
+                    let .Some(offset)=doc.root().get("offset") else {return false}
+                    if offset.as_u64()!=.Some(validation.cursor) ||
+                       (delivery!="" && delivery!=validation.delivery) {return false}
+                }
+                validation.delivery=if pin(delivery) {delivery.clone()} else {""}
                 let lease=field(doc.root(),"report_lease")
                 if pin(lease) {validation.issued=move lease}
                 validation.complete=true
@@ -325,7 +333,11 @@ fn cache_from_snapshot(snapshot:Store,parent:str,name:str,complete:bool) -> Coll
     for item in snapshot.items {
         if item.href==parent || item.parent==parent {items.push(item.clone())}
     }
-    CollectionCache {name:name.clone(),complete,epoch:snapshot.epoch,items:move items,journal:snapshot.journal.clone()}
+    let cache=CollectionCache {name:name.clone(),complete,epoch:snapshot.epoch,items:move items,journal:snapshot.journal.clone()}
+    if complete && name=="contacts" {
+        for i in 0..cache.items.len() {cache.by_href.insert(cache.items[i].href.clone(),i)}
+    }
+    cache
 }
 
 fn cache_from_snapshot_cursor(snapshot:Store,parent:str,name:str,complete:bool,cursor:u64) -> CollectionCache {
@@ -468,7 +480,7 @@ fn gateway_request(mut pending:Pending,mut index: Store, request: Request, body:
         }
         for h in index.health {
             if h.name==index.tracked {
-                let prior=if card && req.method=="REPORT" {index.report.clone()} else {ReportCache {}}
+                let prior=if card && !writing {index.report.clone()} else {ReportCache {}}
                 pending.job=.Some(ScanWork {prior:move prior,cfg:move cfg,req:move req,snapshot:move snapshot,health:h.clone(),
                     raw:move raw,dir:index.config_dir.clone(),epoch:index.epoch,card,alias:move alias,writing,event_write,
                     prior_cache:cached_collection(index,index.tracked)})
@@ -552,7 +564,11 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     // Many phones request small, disjoint groups of hrefs back-to-back.
     // Revalidate the complete collection with the owner for each group.
     let multi=query!="" && properties(body).operation=="A:addressbook-multiget"
-    if multi && work.prior.lease!="" && work.prior.config==digest(raw) && started<work.prior.until {
+    // Overlapping reads re-authorize after publication. Outside a multiget
+    // burst, only joiners may reuse a just-completed scan this way.
+    let shared=card && !writing && work.join_deadline!=0 && !multi
+    let reuse_until=if multi {work.prior.batch_until} else {work.prior.until}
+    if (multi || shared) && work.prior.lease!="" && work.prior.config==digest(raw) && started<reuse_until {
         if work.prior_cache is .Some(cache) && cache.complete && !cache.rebuilding {
             validation.sent=work.prior.lease.clone()
         }
@@ -577,6 +593,26 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
         }
         return unavailable
     }
+    // Drain only already-decrypted slices. This keeps a refresh of a
+    // multi-page book in one reservation with one checkpoint reconciliation.
+    // Legacy or still-decrypting owners retain the incremental path.
+    if card && !writing && !validation.complete && validation.delivery!="" {
+        validation.sent=""
+        let frames=1u64
+        loop {
+            let before=validation.cursor
+            if before==0 || before>CONTACT_LIMIT || frames>=128 || std.perf.now_ns()>=deadline ||
+                (private_config(work.dir) ?? "")!=raw {return unavailable}
+            if !inventory(conn,cfg,true,mut snapshot,mut unavailable,mut validation,mut work.health) ||
+                validation.cursor<=before || validation.cursor>CONTACT_LIMIT {return unavailable}
+            if validation.complete {
+                if !validation.prune {return unavailable}
+                break
+            }
+            if validation.delivery=="" {return unavailable}
+            frames+=1
+        }
+    }
     // Fail closed if the owner revoked the device or replaced the
     // configuration during a multi-call inventory.
     let current = private_config(work.dir) ?? return unavailable
@@ -594,12 +630,22 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
         // or the lease elapsed. No cached response can cover either event.
         let ledger=private_file(work.dir,"sync-$key.json",CHECKPOINT_BYTES) ?? return unavailable
         let now=std.perf.now_ns()
-        if ledger=="" || digest(ledger)!=work.prior.checkpoint || now>=work.prior.until {return unavailable}
-        if multi {
+        if ledger=="" || digest(ledger)!=work.prior.checkpoint {return unavailable}
+        if multi || shared {
             let .Some(cache)=work.prior_cache else {return unavailable}
-            restore_cache(mut snapshot,cache,parent)
+            if now>=reuse_until || !verified_snapshot(cache,digest(raw),now) ||
+                cache.checkpoint!=work.prior.checkpoint {return unavailable}
+            // Render only this request's projection. Never copy the entire
+            // journal, or reuse a different caller's XML.
+            if multi {
+                for href in properties(body).hrefs {
+                    if cache.by_href.lookup(href) is .Some(i) && cache.items[i].parent==parent {
+                        snapshot.items.push(cache.items[i].clone())
+                    }
+                }
+            } else {restore_cache(mut snapshot,cache,parent)}
             let reply=dispatch(mut snapshot,req,body)
-            if reply.starts_with("HTTP/1.1 207 ") {work.next=work.prior.clone()}
+            if reply.starts_with("HTTP/1.1 2") {work.next=work.prior.clone()}
             return reply
         }
         if !report_matches(work.prior,query,now) {return unavailable}
@@ -699,9 +745,11 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
         if !card {published.generation=validation.issued.clone()}
     }
     work.published=.Some(move published)
-    if card && validation.complete && validation.issued!="" && reply.starts_with("HTTP/1.1 207 ") {
+    if card && validation.complete && validation.issued!="" && reply.starts_with("HTTP/1.1 2") {
+        // An ordinary read can publish the same owner-confirmed inventory.
+        // Keep a short deadline for identical full query responses.
         work.next=ReportCache {config:digest(raw),lease:move validation.issued,
-            checkpoint:digest(persisted),until:started+5000000000}
+            checkpoint:digest(persisted),until:started+5000000000,batch_until:std.perf.now_ns()+300000000000}
         if query!="" && !multi && reply.len()<=CHECKPOINT_BYTES && properties(body).operation=="A:addressbook-query" {
             work.next.query=move query
             work.next.reply=reply.clone()

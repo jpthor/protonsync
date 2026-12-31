@@ -25,7 +25,13 @@ http://auth.example.invalid:18083 {
 }
 http://dav.example.invalid:18083 {
     bind 127.0.0.1
+    @davReads method PROPFIND REPORT
+    encode @davReads zstd gzip
     import /etc/protonsync-remote/dav/*.caddy
+    handle /compression-test {
+        header Content-Type application/xml
+        respond "DAV_FIXTURE" 207
+    }
     handle {
         respond 401
     }
@@ -54,8 +60,13 @@ sed -e "s|pending|$key|" -e "s|bot@|invites@|" -e "s|5242|15242|" "$suite/remote
 systemctl is-active --quiet psr-sync.path
 systemctl stop psr-sync.timer psr-sync.service
 cmp "$suite/LICENSE" /opt/protonsync-remote/licenses/ProtonSync-LICENSE
+printf '<rows>%04096d</rows>' 1 > sample.xml
+sed -i "s|DAV_FIXTURE|$(cat sample.xml)|" /etc/caddy/Caddyfile
 systemctl start caddy
 http() { curl -sS --retry 5 --retry-connrefused --max-time 10 -H "Host: $1.example.invalid" "http://127.0.0.1:18083/$2" "${@:3}"; }
+http dav compression-test -X PROPFIND -H 'Accept-Encoding: gzip' -D headers > sample.gz
+grep -iq '^Content-Encoding: gzip' headers
+gzip -dc sample.gz | cmp - sample.xml
 http auth agents > page
 grep -q 'Join ProtonSync' page
 printf '%s\n' 'outdated portal' >/opt/protonsync-remote/portal/index-join.html
@@ -70,6 +81,9 @@ grep -Fq 'pair auth.example.invalid mcp.example.invalid' client
 http auth protonsync-grok.mjs > helper
 cmp "$suite/portal/protonsync-grok.mjs" helper
 grep -Fq "$(sha256sum helper | cut -d' ' -f1)" client
+http dav compression-test -X REPORT -H 'Accept-Encoding: gzip' -D headers > sample.gz
+grep -iq '^Content-Encoding: gzip' headers
+gzip -dc sample.gz | cmp - sample.xml
 http auth agents > page
 grep -q 'Join ProtonSync' page
 printf '["protonsync-agent-join-v2","https://auth.example.invalid","invites@example.invalid","test@example.invalid",%s]' "$(date +%s)" > claims
