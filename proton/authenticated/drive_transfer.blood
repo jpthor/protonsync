@@ -137,9 +137,11 @@ fn drive_upload(mut a: Account,op: str,args: std.json.DocNode) -> str needs {std
         let doc=obj(drive_mail_file(mut a,provider_string(args,"source")))
         let hash=provider_string(args,"sha256")
         if doc.is_empty() || hash.len()!=64 || provider_string(doc.root(),"sha256")!=hash {return "null"}
-        return drive_store_file(mut a,path,provider_string(doc.root(),"base64"),"application/octet-stream")
+        let mime=provider_string(doc.root(),"type")
+        if !drive_mime_type(mime) {mime="application/octet-stream"}
+        return drive_store_file(mut a,path,provider_string(doc.root(),"base64"),mime)
     }
-    if !owner_fields(args,["path","content","content_base64","etag"]) {return "null"}
+    if !owner_fields(args,["path","content","content_base64","etag","mime_type"]) {return "null"}
     if args.get("etag") is .Some(v) && !v.is_str() {return "null"}
     let text=provider_string(args,"content")
     let encoded=provider_string(args,"content_base64")
@@ -148,6 +150,12 @@ fn drive_upload(mut a: Account,op: str,args: std.json.DocNode) -> str needs {std
     if (text=="")== (encoded=="") {return "null"}
     if text!="" {encoded=drive_encode(text)}
     let mime=if text!="" {"text/plain"} else {"application/octet-stream"}
+    if args.get("mime_type") is .Some(value) && !value.is_str() {return "null"}
+    let requested=provider_string(args,"mime_type")
+    if requested!="" {
+        if !drive_mime_type(requested) {return "null"}
+        mime=requested.clone()
+    }
     let tag=provider_string(args,"etag")
     if tag!="" {
         if !drive_permitted(a.drive_grants,"snapshot_file") || encoded.len()>6990508 ||
@@ -155,4 +163,68 @@ fn drive_upload(mut a: Account,op: str,args: std.json.DocNode) -> str needs {std
         return drive_replace(mut a,path,tag,encoded,mime)
     }
     drive_store_file(mut a,path,encoded,mime)
+}
+
+// Return only a complete block. The caller pins the revision on every
+// continuation. A fresh listing rejects a changed parent, link or revision.
+fn drive_read_block(mut a:Account,args:std.json.DocNode) -> str needs {Vault,ProtonCurl,std.sys.Random} {
+    if !owner_fields(args,["path","block","revision"]) {return "null"}
+    let first=unsigned_arg(args,"block",1)
+    if args.get("block") is .Some(value) && value.as_u64().is_none() {return "null"}
+    if args.get("revision") is .Some(value) && !value.is_str() {return "null"}
+    let asked=provider_string(args,"revision")
+    if first<1 || first>999999 || (first>1 && asked=="") {return "null"}
+    let .Some((folder,name))=drive_split(provider_string(args,"path")) else {return "null"}
+    let .Some(parent)=drive_folder(mut a,folder) else {return "null"}
+    let .Some(rows)=drive_children(mut a,parent) else {return "null"}
+    for row in rows {
+        if row.name!=name {continue}
+        let pin=drive_revision(a,parent,row)
+        if pin=="" || (asked!="" && !std.crypto.ct_eq(asked,pin)) {return "null"}
+        let source=obj(row.raw)
+        if source.is_empty() {return "null"}
+        let .Some(props)=source.root().get("FileProperties") else {return "null"}
+        let packet=provider_string(props,"ContentKeyPacket")
+        let node=drive_child_key(parent,source.root())
+        if node=="" || packet=="" {return "null"}
+        let url="/drive/shares/${parent.share}/files/${row.id}/revisions/${row.revision}?FromBlockIndex=$first&PageSize=50"
+        let page=obj(drive_api(mut a,url,"GET",""))
+        if page.is_empty() {return "null"}
+        let rev=if page.root().get("Revision") is .Some(value) {value} else {page.root()}
+        if rev.get("ID").is_some() && provider_string(rev,"ID")!=row.revision {return "null"}
+        let .Some(blocks)=rev.get("Blocks") else {return "null"}
+        if !blocks.is_array() || blocks.len()>50 {return "null"}
+        let next=if blocks.len()>1 {first+1} else {0u64}
+        let raw=quoted("")
+        if blocks.len()==0 {
+            if first!=1 || unsigned_arg(source.root(),"Size",1)!=0 {return "null"}
+        } else {
+            let ids:Vec<u64>=[]
+            let it=blocks.elems()
+            while it.next(blocks) is .Some(block) {ids.push(unsigned_arg(block,"Index",0))}
+            let order=std.json.decode<Vec<u64>>(block_order(first,ids)) ?? return "null"
+            let .Some(block)=blocks.at(order[0]) else {return "null"}
+            let hash=provider_string(block,"Hash")
+            if hash=="" {return "null"}
+            let encrypted=drive_block(block,"")
+            if encrypted=="" || !drive_hash_matches(encrypted,hash) {return "null"}
+            raw=drive_rpc("open_packet","\"Node\":$node,\"Packet\":${quoted(packet)},\"Hash\":${quoted(hash)},\"Block\":${quoted(encrypted)}")
+        }
+        let data=drive_join_blocks([raw.clone()])
+        if !data.starts_with("{") {return "null"}
+        return "{\"block\":$first,\"next_block\":$next,\"revision\":\"$pin\",${data[1..data.len()]}"
+    }
+    "null"
+}
+
+fn drive_mime_type(mime:str) -> bool {
+    let parts=mime.split("/")
+    if parts.len()!=2 || mime.len()>255 {return false}
+    for part in parts {
+        if part=="" || !std.text.is_ascii_alnum(part.byte(0)) {return false}
+        for b in std.bytes.of_str(part) {
+            if !std.text.is_ascii_alnum(b) && b!='-' && b!='+' && b!='.' && b!='_' {return false}
+        }
+    }
+    true
 }

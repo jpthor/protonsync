@@ -2,6 +2,7 @@ namespace proton
 
 fn drive_tree_op(op:str) -> bool {
     match op {
+        "list_proton_trash" | "restore_proton_trash" | "preview_directory_copy" |
         "create_directory" | "move_file" | "move_directory" | "copy_directory" |
         "delete_directory" | "delete_resource" | "list_drive_trash" |
         "trash_drive_item" | "restore_drive_item" => true,
@@ -13,7 +14,7 @@ priv fn transfer_paths(source:str,destination:str) -> bool {
     if source=="" || destination=="" || !drive_path(source) || !drive_path(destination) {return false}
     let src=filter_fold(source)
     let dst=filter_fold(destination)
-    dst!=src && !dst.starts_with("$src/")
+    destination!=source && !dst.starts_with("$src/")
 }
 
 priv fn recovery_allowed(op:str,path:str,dest:str) -> bool {
@@ -73,9 +74,20 @@ priv fn support_folder(mut a:Account,name:str,create:bool) -> Option<bool> needs
 priv fn transfer_link(mut a:Account,path:str,dest:str,tag:str,directory:bool) -> bool
     needs { Vault, ProtonCurl, std.sys.Random } {
     if !transfer_paths(path,dest) {return false}
-    let .Some((_,leaf))=drive_split(dest) else {return false}
-    let .Some(target)=vacant(mut a,dest) else {return false}
+    let .Some((to_parent,leaf))=drive_split(dest) else {return false}
+    let .Some((from_parent,_))=drive_split(path) else {return false}
     let .Some(item)=reviewed_link(mut a,path,tag,directory) else {return false}
+    let target=item.parent.clone()
+    if filter_fold(dest)==filter_fold(path) {
+        if from_parent!=to_parent {return false}
+        let .Some(siblings)=drive_children(mut a,item.parent) else {return false}
+        for row in siblings {
+            if row.id!=item.row.id && filter_fold(row.name)==filter_fold(leaf) {return false}
+        }
+    } else {
+        let .Some(resolved)=vacant(mut a,dest) else {return false}
+        target=move resolved
+    }
     if item.parent.share!=target.share || item.row.id==target.id {return false}
     let link=obj(item.row.raw)
     if link.is_empty() {return false}
@@ -116,9 +128,11 @@ struct DriveCopyItem { path:str,dest:str,tag:str,directory:bool }
 
 // Plan the entire bounded tree before creating anything. Check every link
 // again as it is consumed. Never clean up or replay writes after an error.
-priv fn copy_tree(mut a:Account,path:str,dest:str,tag:str) -> str needs { Vault, ProtonCurl, std.sys.Random } {
+priv fn copy_tree(mut a:Account,path:str,dest:str,tag:str,preview:bool,expected:str) -> str needs { Vault, ProtonCurl, std.sys.Random } {
     if !transfer_paths(path,dest) || vacant(mut a,dest).is_none() {return "null"}
     let queue:Vec<DriveCopyItem>=[DriveCopyItem {path:path.clone(),dest:dest.clone(),tag:tag.clone(),directory:true}]
+    let bytes=0u64
+    let folders=1u64
     for i in 0..101 {
         if i>=queue.len() {break}
         let item=queue[i].clone()
@@ -128,7 +142,10 @@ priv fn copy_tree(mut a:Account,path:str,dest:str,tag:str) -> str needs { Vault,
         if link.row.id!=node.id || link.parent.share!=node.share {return "null"}
         let .Some(children)=drive_children(mut a,node) else {return "null"}
         let names=Set.new<str>()
-        for child in children {
+        for idx in drive_sorted(children) {
+            if idx>=children.len() {return "null"}
+            let child=children[idx]
+            if child.directory {folders+=1} else {bytes+=child.size}
             let src=drive_join(item.path,child.name)
             let dst=drive_join(item.dest,child.name)
             let id=drive_handle(a,node,child)
@@ -137,16 +154,28 @@ priv fn copy_tree(mut a:Account,path:str,dest:str,tag:str) -> str needs { Vault,
             queue.push(DriveCopyItem {path:move src,dest:move dst,tag:move id,directory:child.directory})
         }
     }
+    let manifest:Vec<str>=[]
+    for entry in queue {manifest.push(entry.tag.clone())}
+    manifest.push(path.clone())
+    manifest.push(dest.clone())
+    let plan=fixture_digest(std.json.encode(manifest))
+    if preview {
+        return "{\"entries\":${queue.len()},\"directories\":$folders,\"provider_bytes\":$bytes,\"plan\":\"$plan\"}"
+    }
+    if expected!="" && !std.crypto.ct_eq(expected,plan) {return "null"}
+    let completed=0u64
     for entry in queue {
+        let failure="{\"write_error\":\"drive-copy\",\"completed\":$completed,\"planned\":${queue.len()}}"
         if entry.directory {
-            if reviewed_link(mut a,entry.path,entry.tag,true).is_none() || !mkdir_drive(mut a,entry.dest) {return "null"}
+            if reviewed_link(mut a,entry.path,entry.tag,true).is_none() || !mkdir_drive(mut a,entry.dest) {return failure}
         } else {
-            let .Some((folder,name))=drive_split(entry.dest) else {return "null"}
+            let .Some((folder,name))=drive_split(entry.dest) else {return failure}
             let data=obj(reviewed_copy(mut a,entry.path,entry.tag))
-            if data.is_empty() {return "null"}
-            let .Some(parent)=drive_folder(mut a,folder) else {return "null"}
-            if !put_copy(mut a,parent,name,data.root()) {return "null"}
+            if data.is_empty() {return failure}
+            let .Some(parent)=drive_folder(mut a,folder) else {return failure}
+            if !put_copy(mut a,parent,name,data.root()) {return failure}
         }
+        completed+=1
     }
     "{\"path\":${quoted(dest)},\"entries\":${queue.len()}}"
 }
@@ -161,7 +190,7 @@ priv fn recovery_page(mut a:Account,args:std.json.DocNode) -> str needs { Vault,
     if offset>100000 || limit<1 || limit>50 {return "null"}
     let name="ProtonSync Recovery"
     let .Some(found)=support_folder(mut a,name,false) else {return "null"}
-    if !found {return r#"{"items":[],"more":false}"#}
+    if !found {return r#"{"items":[],"more":false,"storage":"ProtonSync Recovery"}"#}
     let .Some(folder)=drive_folder(mut a,name) else {return "null"}
     let .Some(rows)=drive_children(mut a,folder) else {return "null"}
     let items:Vec<str>=[]
@@ -173,7 +202,7 @@ priv fn recovery_page(mut a:Account,args:std.json.DocNode) -> str needs { Vault,
         if etag=="" {return "null"}
         items.push("{\"path\":${quoted(drive_join(name,row.name))},\"collection\":${row.directory},\"etag\":\"$etag\"}")
     }
-    "{\"items\":[${std.text.join(items,",")}],\"more\":${rows.len()>offset+limit}}"
+    "{\"storage\":\"ProtonSync Recovery\",\"items\":[${std.text.join(items,",")}],\"more\":${rows.len()>offset+limit}}"
 }
 
 // Never turn an ambiguous acknowledgement into a second destructive call.
@@ -198,6 +227,7 @@ priv fn remove_volume_link(mut a:Account,volume:str,id:str) -> str needs {Vault,
 
 fn drive_manage_tree(mut a:Account,op:str,args:std.json.DocNode) -> str needs { Vault, ProtonCurl, std.sys.Random } {
     if op=="list_drive_trash" {return recovery_page(mut a,args)}
+    if op=="list_proton_trash" || op=="restore_proton_trash" {return provider_trash(mut a,args,op=="restore_proton_trash")}
     let path=provider_string(args,"path")
     let .Some((_,name))=drive_split(path) else {return "null"}
     let tag=provider_string(args,"etag")
@@ -243,8 +273,12 @@ fn drive_manage_tree(mut a:Account,op:str,args:std.json.DocNode) -> str needs { 
             if !drive_path(destination) || support_folder(mut a,"ProtonSync Recovery",true)!=.Some(true) {return "null"}
         } else if !owner_fields(args,["path","etag","destination","directory"]) {return "null"}
     } else {
+        if op=="copy_directory" || op=="preview_directory_copy" {
+            if !owner_fields(args,["path","etag","destination","plan"]) {return "null"}
+            if args.get("plan") is .Some(value) && !value.is_str() {return "null"}
+            return copy_tree(mut a,path,destination,tag,op=="preview_directory_copy",provider_string(args,"plan"))
+        }
         if !owner_fields(args,["path","etag","destination"]) {return "null"}
-        if op=="copy_directory" {return copy_tree(mut a,path,destination,tag)}
         if op!="move_file" && op!="move_directory" {return "null"}
     }
     if !transfer_link(mut a,path,destination,tag,directory) {return "null"}

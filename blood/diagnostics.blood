@@ -57,6 +57,13 @@ test "untrusted contact diagnostics are sanitized and retain recovery details" {
 }
 
 fn mutation_error(obj:std.json.DocNode) -> str {
+    if string_field(obj,"write_error")=="drive-copy" {
+        let completed=number(obj,"completed",0)
+        let planned=number(obj,"planned",0)
+        if completed<planned && planned<=101 {
+            return "Drive copy interrupted. $completed of $planned entries confirmed. Check the partial destination before retrying."
+        }
+    }
     if string_field(obj,"write_error")=="drive-replacement" {
         return "Original moved to ProtonSync Versions. Replacement unconfirmed. Check the destination and list_file_versions before retrying."
     }

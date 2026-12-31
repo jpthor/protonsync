@@ -135,3 +135,41 @@ paths, removal, snapshots and restoration to a new file. The Go mock suite
 checks ACL changes, stale approvals, replay, administrator protection
 and invitation signatures. Live Proton
 interoperability remains unverified.
+
+## Metadata and transfers
+
+`stat_drive_item` accepts an exact path. Listing, search and stat report provider
+sizes and timestamps, which may differ from the plaintext and filesystem values.
+`search_files` accepts kind, MIME type, minimum provider size and modification
+time. Follow `next_offset` while `more` is true. If `folders_truncated` is true,
+enumerate narrower roots separately. Results can change between calls.
+
+`download_file_block` reads larger files one block at a time. Begin at block 1,
+then pass both `revision` and `next_block` until the latter reaches zero.
+Decode base64 per block, verify each block's SHA-256 and concatenate in order.
+A revision change requires a fresh download. The opaque revision expires on
+owner restart. The basic file upload and download still have 5 MiB bounds.
+`upload_file` now accepts a bare MIME type. Normal file copies preserve this
+when available. A guarded replacement still moves the old link to Versions.
+
+`preview_directory_copy` reviews a bounded tree before writing. Use its plan
+with the same path, destination and ETag in `copy_directory` to detect changes.
+The limit is 100 descendants plus the source directory. After a partial write,
+inspect the destination before retrying. There is no automatic rollback.
+
+## Provider Trash and Recovery
+
+`list_drive_trash`, `trash_drive_item` and `restore_drive_item` refer to
+ProtonSync Recovery. For provider Trash use `list_proton_trash` with the exact
+original parent path. Require a whole private Drive grant and a volume-backed
+account. Page through results using `page` starting at zero while `more` is true,
+even if the current page has no matching items. A page contains up to ten
+provider entries before filtering by share and original parent. Only names in
+the selected parent are decrypted. Obtain approval for the path and any folder
+contents before `restore_proton_trash`. Use that page, exact path and ETag.
+The original parent must still exist and the target name must be available.
+Verify the new listing after a write, including on ambiguous acknowledgement.
+
+The provider contracts follow Proton's [volume listing](https://github.com/ProtonMail/WebClients/blob/main/packages/shared/lib/api/drive/volume.ts),
+[Trash response](https://github.com/ProtonMail/WebClients/blob/main/packages/shared/lib/interfaces/drive/volume.ts)
+and [restore method](https://github.com/ProtonMail/WebClients/blob/main/packages/shared/lib/api/drive/link.ts).

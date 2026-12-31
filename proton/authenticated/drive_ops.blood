@@ -8,7 +8,7 @@ fn drive_operation(op: str, args: std.json.DocNode) -> bool {
         "list_file_versions" | "snapshot_file" | "restore_file_version" |
         "list_share_destinations" | "list_shared_files" | "share_file" | "unshare_file" => true,
         "probe" => provider_string(args,"service")=="drive",
-        "drive" | "search_files" | "download_file" | "upload_file" |
+        "drive" | "search_files" | "download_file_block" | "stat_drive_item" | "download_file" | "upload_file" |
         "create_folder" | "rename_file" | "trash_file" | "copy_file" => true,
         _ => false,
     }
@@ -21,8 +21,8 @@ fn drive_permitted(grants: Vec<str>, op: str) -> bool {
         "list_file_versions" | "snapshot_file" | "restore_file_version" => drive_copy_scope(grants) && grants.contains("tree_write"),
         "list_share_destinations" | "list_shared_files" | "share_file" | "unshare_file" => drive_copy_scope(grants) && grants.contains("shares"),
         "probe" | "drive" => true,
-        "search_files" => grants.contains("tree"),
-        "download_file" => grants.contains("download"),
+        "stat_drive_item" | "search_files" => grants.contains("tree"),
+        "download_file_block" | "download_file" => grants.contains("download"),
         "upload_file" | "create_folder" => grants.contains("upload"),
         "rename_file" | "trash_file" => grants.contains("file_edit"),
         "copy_file" => grants.contains("upload") && grants.contains("download"),
@@ -65,7 +65,7 @@ fn drive_sorted(rows: Vec<DriveRow>) -> Vec<u64> {
 
 // Project only public properties and plaintext names inside the approved root.
 // Never copy link keys, addresses, download URLs or provider IDs.
-priv fn drive_metadata(row:DriveRow,path:str) -> str {
+fn drive_metadata(row:DriveRow,path:str) -> str {
     let fields="\"name\":${quoted(row.name)},\"path\":${quoted(path)},\"bytes\":${row.size}"
     let doc=obj(row.raw)
     if !doc.is_empty() {
@@ -85,25 +85,32 @@ priv fn drive_listing(mut a: Account, op: str, args: std.json.DocNode) -> str ne
     let search=op=="search_files"
     let probe=op=="probe"
     if probe && !owner_fields(args,["service"]) {return "null"}
-    if search && !owner_fields(args,["folder","query","max_folders"]) {return "null"}
+    if search && !owner_fields(args,["folder","query","max_folders","limit","offset","kind","mime_type","modified_since","min_bytes"]) {return "null"}
     if op=="drive" && !owner_fields(args,["folder","query","limit","offset"]) {return "null"}
-    for key in ["folder","query"] {
+    for key in ["folder","query","kind","mime_type"] {
         if args.get(key) is .Some(v) && !v.is_str() {return "null"}
     }
-    for key in ["limit","offset","max_folders"] {
+    for key in ["limit","offset","max_folders","modified_since","min_bytes"] {
         if args.get(key) is .Some(v) && v.as_u64().is_none() {return "null"}
     }
     let original=provider_string(args,"query")
     if search && clean_text(original,160)!=original {return "null"}
     let query=filter_fold(original)
-    if std.text.char_count(original)>160 || (search && query=="") {return "null"}
+    let kind=provider_string(args,"kind")
+    if kind!="" && kind!="file" && kind!="folder" {return "null"}
+    let mime=filter_fold(provider_string(args,"mime_type"))
+    let since=unsigned_arg(args,"modified_since",0)
+    let minimum=unsigned_arg(args,"min_bytes",0)
+    if std.text.char_count(original)>160 || mime.len()>255 ||
+       (search && query=="" && kind=="" && mime=="" && since==0 && minimum==0) {return "null"}
     let max=if search {unsigned_arg(args,"max_folders",10)} else {1u64}
-    let limit=if search {100u64} else {unsigned_arg(args,"limit",50)}
+    let limit=unsigned_arg(args,"limit",if search {100u64} else {50u64})
     let offset=unsigned_arg(args,"offset",0)
-    if offset>100000 || max==0 || max>50 || limit==0 || (!search && limit>50) {return "null"}
+    if offset>100000 || max==0 || max>50 || limit==0 || limit>100 || (!search && limit>50) {return "null"}
     let items:Vec<str> = []
     let queue:Vec<str> = [provider_string(args,"folder")]
     let truncated=false
+    let incomplete=false
     let count=0u64
     for i in 0..max {
         if i>=queue.len() {break}
@@ -118,20 +125,28 @@ priv fn drive_listing(mut a: Account, op: str, args: std.json.DocNode) -> str ne
             let full=drive_join(path,row.name)
             if search && row.directory {
                 if queue.len()<max && drive_path(full) {queue.push(full.clone())}
-                else {truncated=true}
+                else {incomplete=true}
             }
             if !filter_fold(row.name).contains(query){continue}
+            if kind!="" && (kind=="folder")!=row.directory {continue}
+            if row.size<minimum {continue}
+            if mime!="" || since>0 {
+                let doc=obj(row.raw)
+                if doc.is_empty() {return "null"}
+                if mime!="" && filter_fold(provider_string(doc.root(),"MIMEType"))!=mime {continue}
+                if since>0 && unsigned_arg(doc.root(),"ModifyTime",0)<since {continue}
+            }
             count+=1
             if count<=offset {continue}
             if items.len()>=limit {truncated=true;break}
-            let handle=drive_handle(a,folder,row)
-            let file=if handle=="" {""} else {",\"file_id\":\"$handle\",\"etag\":\"$handle\""}
-            let fields=drive_metadata(row,full)
-            items.push("{$fields,\"collection\":${row.directory}$file}")
+            items.push(drive_result(a,folder,row,full))
         }
         if items.len()==limit && truncated {break}
     }
-    let flag=if search {"truncated"} else {"more"}
+    if search {
+        return "{\"items\":[${std.text.join(items,",")}],\"truncated\":${truncated || incomplete},\"more\":$truncated,\"folders_truncated\":$incomplete,\"next_offset\":${offset+items.len()}}"
+    }
+    let flag="more"
     "{\"items\":[${std.text.join(items,",")}],\"$flag\":$truncated}"
 }
 
@@ -173,7 +188,8 @@ fn drive_change(mut a: Account, op: str, args: std.json.DocNode) -> str needs { 
     let id=""
     let hash=""
     for row in rows {
-        if target!="" && filter_fold(target)==filter_fold(row.name) {return "null"}
+        if target!="" && filter_fold(target)==filter_fold(row.name) &&
+           (creating || row.name!=name || target==name) {return "null"}
         if !creating && !row.directory && row.name==name {
             let expected=drive_handle(a,folder,row)
             if expected=="" || !std.crypto.ct_eq(expected,provider_string(args,"file_id")) {return "null"}
@@ -211,6 +227,8 @@ fn drive_request(mut a: Account, op: str, args: std.json.DocNode) -> str needs {
         "list_drive_acl" | "manage_drive_acl" => drive_acl(mut a,op,args),
         "probe" | "drive" | "search_files" => drive_listing(mut a,op,args),
         "rename_file" | "trash_file" | "create_folder" => drive_change(mut a,op,args),
+        "download_file_block" => drive_read_block(mut a,args),
+        "stat_drive_item" => drive_stat(mut a,args),
         "download_file" => {
             if !owner_fields(args,["path"]) {return "null"}
             let result=drive_mail_file(mut a,provider_string(args,"path"))
@@ -230,4 +248,32 @@ test "Drive grants and paths cannot cross the selected root" {
     assert !drive_permitted(["upload"],"trash_file")
     for path in ["/x","a//b","../name","a/../b","a\\b","a/ ","x\n"] {assert !drive_path(path)}
     assert drive_path("Staff/Zoë") && drive_path("")
+}
+
+
+fn drive_revision(a:Account,parent:DriveNode,row:DriveRow) -> str {
+    if row.revision=="" || row.directory || !a.drive_grants.contains("download") || a.seed=="" {return ""}
+    let fields:Vec<str>=["download",a.seed.clone(),a.expected.clone(),parent.share.clone(),parent.id.clone(),parent.path.clone(),row.name.clone(),row.id.clone(),row.revision.clone()]
+    fixture_digest(std.json.encode(fields))
+}
+
+priv fn drive_result(a:Account,folder:DriveNode,row:DriveRow,path:str) -> str {
+    let fields=drive_metadata(row,path)
+    let tag=drive_handle(a,folder,row)
+    if tag!="" {fields.push(",\"file_id\":\"$tag\",\"etag\":\"$tag\"")}
+    let rev=drive_revision(a,folder,row)
+    if rev!="" {fields.push(",\"revision\":\"$rev\"")}
+    "{$fields,\"collection\":${row.directory}}"
+}
+
+priv fn drive_stat(mut a:Account,args:std.json.DocNode) -> str needs {Vault,ProtonCurl,std.sys.Random} {
+    if !owner_fields(args,["path"]) {return "null"}
+    let path=provider_string(args,"path")
+    let .Some((folder,name))=drive_split(path) else {return "null"}
+    let .Some(parent)=drive_folder(mut a,folder) else {return "null"}
+    let .Some(rows)=drive_children(mut a,parent) else {return "null"}
+    for row in rows {
+        if row.name==name {return drive_result(a,parent,row,path)}
+    }
+    "null"
 }
