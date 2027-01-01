@@ -2878,6 +2878,305 @@ func TestActivatedFamilyDAV(t *testing.T) {
 	}
 }
 
+func TestActivatedIdleHoldsDuringInitialSync(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
+	if bin == "" {
+		t.Skip("set PROTONSYNC_DAV_BLOOD_BIN")
+	}
+	if !filepath.IsAbs(bin) || os.Geteuid() == 0 {
+		t.Fatal("requires absolute binary and unprivileged account")
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := os.MkdirTemp("/tmp", "dav-idle-")
+	must(err)
+	defer os.RemoveAll(dir)
+	must(os.Chmod(dir, 0700))
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	account, calendar, key := digest("owner"), digest("calendar"), digest("fixture")
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("guest:"+rand.Text()+rand.Text()))
+	path := filepath.Join(dir, "owner.sock")
+	cfg := map[string]any{
+		"uid": os.Geteuid(), "socket": path, "address": "mock@example.invalid", "token": key,
+		"account_identity": account, "calendar_identity": calendar,
+		"start": "20261224T000000Z", "end": "20261225T000000Z",
+		"devices": []map[string]any{{"authorization_sha256": digest(auth), "scope": "all"}},
+	}
+	raw, err := json.Marshal(cfg)
+	must(err)
+	must(os.WriteFile(filepath.Join(dir, "config.json"), raw, 0600))
+	owner, err := net.Listen("unix", path)
+	must(err)
+	defer owner.Close()
+	const pages = 12
+	const pageSize = 50
+	var snaps atomic.Int32
+	go func() {
+		for {
+			conn, e := owner.Accept()
+			if e != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				conn.SetDeadline(time.Now().Add(5 * time.Second))
+				var frame []any
+				if json.NewDecoder(conn).Decode(&frame) != nil || len(frame) != 3 || frame[0] != key {
+					return
+				}
+				resp := map[string]any{"account_identity": account}
+				switch frame[1] {
+				case "check_contact_account":
+					resp["matches"] = true
+				case "list_calendars":
+					resp["identities"] = map[string]any{"default": calendar}
+					resp["dav_generation"] = digest("one")
+				case "bound_calendar":
+					args, _ := frame[2].(map[string]any)
+					if args["action"] == "calendar" {
+						resp["items"] = []any{}
+						resp["more"] = false
+					} else {
+						resp = nil
+					}
+				case "contact_snapshot":
+					snaps.Add(1)
+					time.Sleep(250 * time.Millisecond)
+					args, _ := frame[2].(map[string]any)
+					offset := 0
+					if n, ok := args["offset"].(float64); ok {
+						offset = int(n)
+					}
+					total := pages * pageSize
+					end := offset + pageSize
+					if end > total {
+						end = total
+					}
+					cards := make([]string, 0, end-offset)
+					for i := offset; i < end; i++ {
+						cards = append(cards, fmt.Sprintf("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person-%d\r\nFN:Fixture Contact\r\nEND:VCARD\r\n", i))
+					}
+					resp["cards"] = cards
+					resp["offset"] = offset
+					resp["next"] = end
+					resp["page"] = end/pageSize + 1
+					if end >= total {
+						resp["page"] = pages
+					}
+					resp["pages"] = pages
+					resp["complete"] = end >= total
+					if end >= total {
+						uids := make([]string, total)
+						for i := 0; i < total; i++ {
+							uids[i] = fmt.Sprintf("person-%d", i)
+						}
+						resp["uids"] = uids
+					}
+				default:
+					resp = nil
+				}
+				json.NewEncoder(conn).Encode(resp)
+			}(conn)
+		}
+	}()
+	sock := filepath.Join(t.TempDir(), "dav.sock")
+	ln, err := net.Listen("unix", sock)
+	must(err)
+	file, err := ln.(*net.UnixListener).File()
+	must(err)
+	cmd := exec.Command(bin)
+	cmd.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir, "PROTONSYNC_DAV_ACTIVATED=1", "PROTONSYNC_DAV_IDLE_MS=700"}
+	cmd.ExtraFiles = []*os.File{file}
+	must(cmd.Start())
+	file.Close()
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	defer func() {
+		ln.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		select {
+		case <-exited:
+		case <-time.After(2 * time.Second):
+		}
+	}()
+	deadline := time.Now().Add(12 * time.Second)
+	var lastHealth string
+	ready := false
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-exited:
+			health, _ := os.ReadFile(filepath.Join(dir, "health.json"))
+			t.Fatalf("activated service idle-exited during initial sync: %v snaps=%d health=%s", err, snaps.Load(), health)
+		default:
+		}
+		health, e := os.ReadFile(filepath.Join(dir, "health.json"))
+		if e == nil {
+			lastHealth = string(health)
+			var metrics struct {
+				Collections map[string]struct {
+					Phase   string
+					Records int
+				}
+			}
+			if json.Unmarshal(health, &metrics) == nil {
+				contacts := metrics.Collections["contacts"]
+				if contacts.Phase == "ready" && contacts.Records == pages*pageSize {
+					ready = true
+					break
+				}
+			}
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatal("initial contacts sync never reached ready", lastHealth)
+	}
+	select {
+	case err := <-exited:
+		t.Fatal("activated service exited as soon as collections became ready", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	select {
+	case err := <-exited:
+		if err != nil {
+			t.Fatal("idle exit after ready was not clean", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("idle countdown did not start after collections became ready")
+	}
+}
+
+func TestActivatedIdleHoldsWhileContactsRetry(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
+	if bin == "" {
+		t.Skip("set PROTONSYNC_DAV_BLOOD_BIN")
+	}
+	if !filepath.IsAbs(bin) || os.Geteuid() == 0 {
+		t.Fatal("requires absolute binary and unprivileged account")
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := os.MkdirTemp("/tmp", "dav-idle-retry-")
+	must(err)
+	defer os.RemoveAll(dir)
+	must(os.Chmod(dir, 0700))
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	account, calendar, key := digest("owner"), digest("calendar"), digest("fixture")
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("guest:"+rand.Text()+rand.Text()))
+	path := filepath.Join(dir, "owner.sock")
+	cfg := map[string]any{
+		"uid": os.Geteuid(), "socket": path, "address": "mock@example.invalid", "token": key,
+		"account_identity": account, "calendar_identity": calendar,
+		"start": "20261224T000000Z", "end": "20261225T000000Z",
+		"devices": []map[string]any{{"authorization_sha256": digest(auth), "scope": "all"}},
+	}
+	raw, err := json.Marshal(cfg)
+	must(err)
+	must(os.WriteFile(filepath.Join(dir, "config.json"), raw, 0600))
+	owner, err := net.Listen("unix", path)
+	must(err)
+	defer owner.Close()
+	go func() {
+		for {
+			conn, e := owner.Accept()
+			if e != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				conn.SetDeadline(time.Now().Add(5 * time.Second))
+				var frame []any
+				if json.NewDecoder(conn).Decode(&frame) != nil || len(frame) != 3 || frame[0] != key {
+					return
+				}
+				resp := map[string]any{"account_identity": account}
+				switch frame[1] {
+				case "check_contact_account":
+					resp["matches"] = true
+				case "list_calendars":
+					resp["identities"] = map[string]any{"default": calendar}
+					resp["dav_generation"] = digest("one")
+				case "bound_calendar":
+					args, _ := frame[2].(map[string]any)
+					if args["action"] == "calendar" {
+						resp["items"] = []any{}
+						resp["more"] = false
+					} else {
+						resp = nil
+					}
+				case "contact_snapshot":
+					resp["cards"] = []string{"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person-0\r\nFN:Fixture Contact\r\nEND:VCARD\r\n"}
+					resp["complete"] = false
+					resp["page"] = 1
+					resp["pages"] = 60
+					resp["offset"] = 0
+					resp["next"] = 1
+				default:
+					resp = nil
+				}
+				json.NewEncoder(conn).Encode(resp)
+			}(conn)
+		}
+	}()
+	sock := filepath.Join(t.TempDir(), "dav.sock")
+	ln, err := net.Listen("unix", sock)
+	must(err)
+	file, err := ln.(*net.UnixListener).File()
+	must(err)
+	cmd := exec.Command(bin)
+	cmd.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir, "PROTONSYNC_DAV_ACTIVATED=1", "PROTONSYNC_DAV_IDLE_MS=1500"}
+	cmd.ExtraFiles = []*os.File{file}
+	must(cmd.Start())
+	file.Close()
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	defer func() {
+		ln.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		select {
+		case <-exited:
+		case <-time.After(2 * time.Second):
+		}
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	sawPending := false
+	for time.Now().Before(deadline) {
+		health, e := os.ReadFile(filepath.Join(dir, "health.json"))
+		if e == nil && (bytes.Contains(health, []byte(`"phase":"syncing"`)) || bytes.Contains(health, []byte(`"phase":"retrying"`))) {
+			sawPending = true
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if !sawPending {
+		health, _ := os.ReadFile(filepath.Join(dir, "health.json"))
+		t.Fatal("contacts never entered syncing or retrying", string(health))
+	}
+	select {
+	case err := <-exited:
+		health, _ := os.ReadFile(filepath.Join(dir, "health.json"))
+		t.Fatalf("activated service idle-exited while contacts were still pending: %v health=%s", err, health)
+	case <-time.After(2 * time.Second):
+	}
+	health, err := os.ReadFile(filepath.Join(dir, "health.json"))
+	must(err)
+	if bytes.Contains(health, []byte(`"contacts":{"phase":"ready"`)) {
+		t.Fatal("stalled contacts unexpectedly became ready", string(health))
+	}
+}
+
 func TestLargeContactWritesDrainVerifiedSlices(t *testing.T) {
 	bin := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
 	if bin == "" {
