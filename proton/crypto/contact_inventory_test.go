@@ -339,7 +339,18 @@ func TestLargeContactSnapshotBatches(t *testing.T) {
 	if first["complete"] != false || len(cards) <= 50 || len(cards) > 1000 || size > 1<<20 {
 		t.Fatal("large snapshot did not return a bounded batch", len(cards), size)
 	}
+	delivery, ok := first["delivery"].(string)
+	if !ok || len(delivery) != 64 {
+		t.Fatal("complete sliced export missing delivery binding")
+	}
+	next := record{"address": args["address"], "account_identity": pin, "offset": first["next"], "delivery": delivery}
+	if page := call("contact_snapshot", next); page["delivery"] != delivery || page["offset"] != first["next"] {
+		t.Fatal("failed continuation")
+	}
 	result := completeSnapshot(t, call, args)
+	if stale := call("contact_snapshot", next); stale["cards"] != nil {
+		t.Fatal("prior delivery outlived refresh")
+	}
 	items := result["cards"].([]any)
 	if len(items) != count || !snapshotHas(items, "UID:c0000") || !snapshotHas(items, "UID:c3199") {
 		t.Fatal("large inventory never completed", len(items), result["complete"])

@@ -151,6 +151,12 @@ auth.example.invalid {
     # Retain existing phone handlers and any original /family/join here.
 }
 dav.example.invalid {
+    @davReads method PROPFIND REPORT
+    encode @davReads zstd gzip {
+        match {
+            header Content-Type application/xml*
+        }
+    }
     import /etc/protonsync-remote/dav/*.caddy
     # Keep the existing DAV upstream in a final fallback handle.
 }
@@ -235,7 +241,7 @@ address bar. It is sent only inside same-origin POST requests.
    mailbox passwords and supported Proton verification challenges.
    Security-key-only accounts are unsupported.
 3. Review access and approve. Mail, Drive, Calendar and Contacts each start
-   selected and grant full read-write access for that service. Calendars
+   selected and enable the standard operations. Calendars
    start selected (choose up to 32 manually for larger inventories). On iPhone, iPhone sync starts selected.
    Consent always starts unchecked. Selecting a phone enables calendar sync by
    default when calendars exist. You can turn it off for contacts only.
@@ -254,7 +260,8 @@ address bar. It is sent only inside same-origin POST requests.
    a local stdio MCP connector. Its access expires 90 days after pairing.
 5. Save each phone password before closing the page. For [iPhone](#iphone-discovery),
    use the attachment or **Install on iPhone**. On Android use DAVx⁵ with the
-   displayed URL, username and Android password.
+   displayed URL, member email username and Android password. Existing phones
+   that still use a `family-<hash>` username keep working.
 
    When the verified Proton address supports sending, ProtonSync attempts
    one encrypted email from that address to itself after approval. The
@@ -286,7 +293,7 @@ The same file is available on the final page via **Install on iPhone**
 for 15 minutes using a secure HttpOnly cookie.
 A used invitation cannot show the password again. For manual setup, add
 CardDAV and, if enabled, CalDAV separately. Use the DAV hostname, the
-generated family username and the password for that iPhone. Leave SSL
+member email address as the username and the password for that iPhone. Leave SSL
 enabled on port 443. The account URL is `https://dav.example.invalid:443/protonsync/`
 with the configured DAV host. The unauthenticated discovery response is
 401. Authenticated PROPFIND on the discovery URL redirects to /protonsync/
@@ -428,6 +435,11 @@ before applying. Do not change the auth origin on an enrolled installation.
 Signed receipts and the receiver ledger are bound to it. A change of MCP
 hostname invalidates previous bearer approvals and requires new pairing.
 
+After upgrading, run `sudo /opt/protonsync-remote/remote.sh apply` so Caddy
+routes both the member email username and any existing `family-<hash>` phone
+login to that member. New enrollments show the email address as the phone
+username. Already enrolled phones keep their original `family-<hash>` login.
+
 Up to 16 labels can be provisioned. By default each has two simultaneous HTTP workers
 at most. The shared slice defaults to one CPU, a 640 MiB soft memory limit
 and an 896 MiB hard limit. These are ceilings, not capacity guarantees.
@@ -441,3 +453,75 @@ until success. For rollback stop the timer, remove the three imports and
 validate and reload Caddy. Stop remote MCP, browser and DAV sockets, owner paths and services,
 and psr-family.service. Keep the registry, private account directories and
 existing phone services intact. No remote data is removed automatically.
+
+### Optional administrative capabilities
+
+On the new sign-in page, the four service switches remain selected by
+default. **Additional permissions** starts unchecked. The member can enable
+mail rules and scheduling with a send-capable mailbox, or calendar settings
+and sharing with calendar access. This does not issue new permissions to
+previously paired workers.
+
+For an existing paired member with all four services, use the procedure
+above with `preview-admin` in place of `preview` and `apply-admin` in place
+of `apply`. The regular `commit` and `rollback` commands are unchanged.
+This adds the standard upgrades plus filters, scheduling and calendar
+administration. The approved sender, phone grants, existing account,
+selected calendars, expiry and bot binding are preserved. An unused or
+expired pairing cannot use this mode. Do not change a pending link.
+
+To include Drive publishing and ACLs, first confirm the exact private
+folder, destination alias and separate sharing folder with the owner.
+Both folders should already exist. On a previously whole-Drive scope,
+this mode **narrows normal Drive operations to the private folder**.
+Folder paths are relative to Drive. The share destination must be outside
+the private tree. Use the same three arguments for preview and apply.
+For example, the following commands are for a member who explicitly
+approved these example paths and all additional capabilities.
+
+```bash
+family_access preview-admin Private Team Published/Team
+# Review all additions. After approval and after quiescing the slot
+family_access apply-admin "$review" Private Team Published/Team
+# Verify the staged state before committing
+family_access preview
+family_access commit "$review"
+```
+
+A changed path or alias invalidates the review. Inspect the audience of
+the destination before any publication. The change itself does not create
+folders, share files, add recipients or send mail. Do not enable it
+automatically for members who need whole-Drive operations. An isolated root
+also prevents provider Trash access, even though the service may advertise
+those tools in discovery.
+
+### Family calendars across dates
+
+New family DAV units set `PROTONSYNC_DAV_FAMILY=1`. For an existing
+enrollment upgrade the owner first, then enable this variable on the
+corresponding family DAV service only. Keep the original dates, identities,
+device grants and journals. Read the [calendar guidance](../dav-blood/README.md)
+before enabling it. Require a complete result with `all_dates` and no
+unexpected removals. Restoring an older gateway requires restoring its
+matching pre-upgrade journals as well.
+
+### Diagnosing phone batch downloads
+
+Fresh installs, upgrades and subsequent apply commands write the same restricted
+compression settings to the managed /etc/protonsync-remote/dav/initial.caddy,
+using a separate matcher name. An existing DAV site only needs to import
+/etc/protonsync-remote/dav/*.caddy. Previously added manual compression blocks
+remain compatible.
+A client must offer a supported encoding. Check a large PROPFIND or REPORT
+with gzip, verify its decompressed response and keep access logs private.
+
+For one enrolled socket-activated member set
+`Environment=PROTONSYNC_DAV_METRICS=1` in its DAV service override during
+a maintenance window. After a restart, `dav-request` lines in the service
+journal show method, collection type, status, elapsed milliseconds, bytes
+and a coarse unverified client family. Metrics cover parsed /protonsync/
+requests up to response construction including headers, before compression
+or socket delivery. They cannot count requests rejected by the proxy or
+confirm phone writes. No path, identity, headers, body or raw user agent
+is included. Unset this optional flag after diagnostics. Never enable raw
+request logging to measure sync.

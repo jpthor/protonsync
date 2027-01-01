@@ -201,7 +201,7 @@ while read -r module version directory; do
     done
 done < "$stage/modules"
 install -m644 "$(go env GOROOT)/LICENSE" "$root/licenses/Go-LICENSE"
-(cd "$root" && sha256sum LICENSE NOTICE install stage.sh offline.sh remote.sh remote.example.yaml portal/* protonsync-mcp libexec/* systemd/system/* systemd/user/* licenses/* *.md Caddyfile mcp.example.json native/*.md dav-blood/{README.md,deploy/*} proton/{*.md,aliases/*.md,deploy/*,transport/*.md} > SHA256SUMS)
+(cd "$root" && sha256sum LICENSE NOTICE install stage.sh offline.sh remote.sh remote.example.yaml portal/* protonsync-mcp libexec/* systemd/system/* systemd/user/* licenses/* *.md Caddyfile mcp.example.json native/*.md native/FEATURES.csv dav-blood/{README.md,deploy/*} proton/{*.md,aliases/*.md,deploy/*,transport/*.md} > SHA256SUMS)
 native/check-package.sh "$root"
 dest="$PWD/$stage/check"
 (cd "$root" && ./install --stage "$dest" fixture)

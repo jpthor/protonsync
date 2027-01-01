@@ -4,23 +4,23 @@ fn event_ops(mut a:Account,op:str,args:std.json.DocNode) -> str needs {std.os.Li
     if !a.worker_calendar || a.calendar=="" {return "null"}
     if op=="check_availability" && a.worker_rsvp {return busy_report(mut a,args)}
     if !a.worker_event_edit && !(op=="create_event" && a.worker_event_create) {return "null"}
+    if op=="prepare_event_copy" {return prepare_event_copy(mut a,args)}
     if op=="search_events" {
-        if !owner_fields(args,["query","calendar","start","end","offset"]) {return "null"}
+        if !owner_fields(args,["query","calendar","start","end","offset","field"]) {return "null"}
         let query=filter_fold(provider_string(args,"query").trim())
         if query=="" || std.text.char_count(query)>160 {return "null"}
         let start=quoted(provider_string(args,"start"))
         let end=quoted(provider_string(args,"end"))
         let offset=unsigned_arg(args,"offset",0)
         let request=obj("{\"start\":$start,\"end\":$end,\"calendar\":${quoted(a.calendar_alias)},\"limit\":50,\"offset\":$offset}")
-        let page=obj(suite_call(mut a,"calendar",request.root()))
+        let field=provider_string(args,"field")
+        if field=="" {field="title"}
+        if field!="title" && field!="any" && field!="location" && field!="description" {return "null"}
+        let page=obj(calendar_summary_page(mut a,request.root(),field,query))
         if page.is_empty() {return "null"}
         let .Some(rows)=page.root().get("items") else {return "null"}
-        let it=rows.elems()
-        let matches:Vec<str>=[]
-        while it.next(rows) is .Some(row) {
-            if filter_fold(provider_string(row,"title")).contains(query) {matches.push(row.encode())}
-        }
-        return "{\"items\":[${std.text.join(matches,",")}],\"more\":${provider_bool(page.root(),"more")}}"
+        if !rows.is_array() {return "null"}
+        return "{\"items\":${rows.encode()},\"more\":${provider_bool(page.root(),"more")}}"
     }
     if op=="read_event" {return read_resource(mut a,args,true)}
     if op=="get_event" && owner_fields(args,["event_id"]) {
@@ -125,4 +125,50 @@ fn busy_report(mut a:Account,args:std.json.DocNode) -> str needs {std.sys.Clock,
     let uid=owner_nonce() ?? return "null"
     let text="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//ProtonSync//EN\r\nBEGIN:VFREEBUSY\r\nUID:${uid[0..32]}\r\nDTSTAMP:${event_clock()}\r\nDTSTART:$start\r\nDTEND:$end\r\n${std.text.join(intervals,"")}END:VFREEBUSY\r\nEND:VCALENDAR\r\n"
     "{\"address\":${quoted(address)},\"available\":${intervals.is_empty()},\"freebusy\":${quoted(text)}}"
+}
+
+// A move is two reviewed operations. Never delete a source as a side effect
+// of saving the destination, especially when the acknowledgement is lost.
+fn prepare_event_copy(mut a:Account,args:std.json.DocNode) -> str needs {Vault,ProtonCurl,std.sys.Random,std.sys.Clock} {
+    if !a.worker_event_create || !a.worker_event_edit || !owner_fields(args,["event_id","snapshot","destination","destination_identity"]) {return "null"}
+    let dest=provider_string(args,"destination")
+    let pin=provider_string(args,"destination_identity")
+    let selected=false
+    for i in 0..a.calendar_ids.len() {
+        if dest==a.calendar_names[i] && std.crypto.ct_eq(pin,calendar_pin(a,a.calendar_ids[i])) {selected=true}
+    }
+    if !selected {return "null"}
+    let req=obj("{\"path\":${quoted(provider_string(args,"event_id"))}}")
+    let loaded=obj(read_resource(mut a,req.root(),true))
+    if loaded.is_empty() || !std.crypto.ct_eq(provider_string(args,"snapshot"),provider_string(loaded.root(),"etag")) {return "null"}
+    let id=creation_uuid() ?? return "null"
+    let copy=event_copy_body(provider_string(loaded.root(),"content"),id,event_clock()) ?? return "null"
+    "{\"source_calendar\":${quoted(a.calendar_alias)},\"source_retained\":true,\"save_event\":{\"calendar\":${quoted(dest)},\"calendar_identity\":${quoted(pin)},\"icalendar\":${quoted(copy)}}}"
+}
+
+priv fn event_copy_body(raw:str,id:str,now:str) -> Option<str> {
+    let result="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:$id@proton.me\r\nDTSTAMP:$now\r\n"
+    let events=0u64
+    let inside=false
+    for line in raw.replace("\r\n ","").replace("\r\n\t","").split("\r\n") {
+        if line=="BEGIN:VEVENT" {events+=1;inside=true;continue}
+        if line=="END:VEVENT" {inside=false;continue}
+        if !inside {continue}
+        let (key,_)=part_field(line) ?? return .None
+        match key {
+            "UID" | "SEQUENCE" | "DTSTAMP" | "CREATED" | "LAST-MODIFIED" => {},
+            "DTSTART" | "DTEND" | "DESCRIPTION" | "SUMMARY" | "LOCATION" | "TRANSP" | "CLASS" | "STATUS" | "RRULE" | "EXDATE" => {result.push("${sdk_fold(line)}\r\n")},
+            _=>{return .None},
+        }
+    }
+    if events!=1 || inside || !result.contains("\r\nDTSTART") || !result.contains("\r\nDTEND") {return .None}
+    result.push("END:VEVENT\r\nEND:VCALENDAR\r\n")
+    .Some(move result)
+}
+
+test "copy preparation changes identity and refuses to carry an audience" {
+    let sample="BEGIN:VEVENT\r\nUID:old\r\nDTSTART:20260101T120000Z\r\nDTEND:20260101T130000Z\r\nEND:VEVENT\r\n"
+    let copy=event_copy_body(sample,"new","20260101T110000Z") ?? {assert false;return}
+    assert copy.contains("UID:new@proton.me") && !copy.contains("UID:old")
+    assert event_copy_body(sample.replace("UID:old","ATTENDEE:mailto:a@example.invalid"),"new","now").is_none()
 }

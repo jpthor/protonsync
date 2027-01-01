@@ -1,0 +1,88 @@
+namespace proton
+
+// The volume listing spans shares. Project only links from the primary
+// share and decrypt names only after matching the selected original parent.
+// Never accept a link, volume or share identifier from the caller.
+fn provider_trash(mut a:Account,args:std.json.DocNode,restore:bool) -> str needs {Vault,ProtonCurl,std.sys.Random} {
+    if a.drive_root!="/" || a.seed=="" {return "null"}
+    let original=provider_string(args,"parent")
+    let expected=""
+    let asked=""
+    if restore {
+        if !owner_fields(args,["path","etag","page"]) {return "null"}
+        expected=provider_string(args,"etag")
+        if expected.len()!=64 {return "null"}
+        asked=provider_string(args,"path")
+        let .Some((parent,_))=drive_split(asked) else {return "null"}
+        original=move parent
+    } else {
+        if !owner_fields(args,["parent","page"]) {return "null"}
+        if args.get("parent") is .Some(value) && !value.is_str() {return "null"}
+    }
+    let page=unsigned_arg(args,"page",0)
+    if page>999 {return "null"}
+    if args.get("page") is .Some(value) && value.as_u64().is_none() {return "null"}
+    let .Some(parent)=drive_folder(mut a,original) else {return "null"}
+    if parent.volume=="" {return "null"}
+    let url="/drive/volumes/${parent.volume}/trash?Page=$page&PageSize=10"
+    let listing=obj(drive_api(mut a,url,"GET",""))
+    if listing.is_empty() {return "null"}
+    let .Some(groups)=listing.root().get("Trash") else {return "null"}
+    if !groups.is_array() || groups.len()>10 {return "null"}
+    let total=0u64
+    let ids=Set.new<str>()
+    let items:Vec<str>=[]
+    let found=""
+    let it=groups.elems()
+    while it.next(groups) is .Some(group) {
+        let .Some(links)=group.get("LinkIDs") else {return "null"}
+        if !links.is_array() || links.len()>10-total {return "null"}
+        total+=links.len()
+        let share=provider_string(group,"ShareID")
+        if !valid_handle(share) {return "null"}
+        if share!=parent.share {continue}
+        let cursor=links.elems()
+        while cursor.next(links) is .Some(value) {
+            let id=value.as_str() ?? return "null"
+            if !valid_handle(id) || !ids.insert(id.clone()) {return "null"}
+            let meta=obj(drive_api(mut a,"/drive/shares/$share/links/$id","GET",""))
+            if meta.is_empty() {return "null"}
+            let .Some(link)=meta.root().get("Link") else {return "null"}
+            if provider_string(link,"LinkID")!=id {return "null"}
+            if provider_string(link,"ParentLinkID")!=parent.id {continue}
+            let stamp=unsigned_arg(link,"Trashed",0)
+            let kind=unsigned_arg(link,"Type",0)
+            if stamp==0 || (kind!=1 && kind!=2) {return "null"}
+            let cipher=provider_string(link,"Name")
+            let names=drive_rpc("open_many","\"Node\":${parent.key},\"Names\":[${quoted(cipher)}]")
+            let decoded=std.json.decode<Vec<str>>(names) ?? return "null"
+            if decoded.len()!=1 || !drive_filename(decoded[0]) {return "null"}
+            let path=drive_join(original,decoded[0])
+            if !drive_path(path) {return "null"}
+            let bind:Vec<str>=["provider-trash",a.seed.clone(),a.expected.clone(),parent.volume.clone(),share.clone(),parent.id.clone(),id.clone(),path.clone(),"$kind","$stamp",cipher.clone()]
+            let tag=fixture_digest(std.json.encode(bind))
+            if restore {
+                if asked==path && std.crypto.ct_eq(tag,expected) {found=id.clone()}
+            } else {
+                let bytes=unsigned_arg(link,"Size",0)
+                items.push("{\"path\":${quoted(path)},\"collection\":${kind==1},\"trashed_epoch\":$stamp,\"bytes\":$bytes,\"etag\":\"$tag\"}")
+            }
+        }
+    }
+    if !restore {return "{\"storage\":\"Proton Drive Trash\",\"items\":[${std.text.join(items,",")}],\"more\":${total==10}}"}
+    if found=="" {return "null"}
+    let .Some(fresh)=drive_folder(mut a,original) else {return "null"}
+    if fresh.id!=parent.id || fresh.share!=parent.share || fresh.volume!=parent.volume {return "null"}
+    let .Some(rows)=drive_children(mut a,fresh) else {return "null"}
+    for row in rows {
+        if filter_fold(drive_join(original,row.name))==filter_fold(asked) {return "null"}
+    }
+    let body="{\"LinkIDs\":[${quoted(found)}]}"
+    let raw=drive_api(mut a,"/drive/v2/volumes/${fresh.volume}/trash/restore_multiple","PUT",body)
+    let reply=obj(raw)
+    if reply.is_empty() || !drive_success(raw,found) {return write_failure("drive-acknowledgement",0,raw)}
+    let .Some(results)=reply.root().get("Responses") else {return write_failure("drive-acknowledgement",0,raw)}
+    let .Some(result)=results.at(0) else {return write_failure("drive-acknowledgement",0,raw)}
+    if provider_string(result,"LinkID")!=found {return write_failure("drive-acknowledgement",0,raw)}
+    "{\"restored\":${quoted(asked)},\"storage\":\"Proton Drive Trash\"}"
+}

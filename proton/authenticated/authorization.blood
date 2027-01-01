@@ -13,7 +13,7 @@ fn can_request(policy: Access, op: str) -> bool {
     if !policy.bound { return false }
     match op {
         "mail" => policy.mail,
-        "list_folders" | "read_email" => policy.mail && policy.content,
+        "list_folders" | "read_email" | "read_email_headers" => policy.mail && policy.content,
         "organize_email" | "archive_email" | "move_to_spam" | "delete_email" => policy.mail && policy.organize,
         "list_calendars" | "bound_calendar" => policy.calendar,
         "check_contact_account" | "contact_snapshot" | "contacts" | "read_contact" => policy.contacts,
@@ -34,7 +34,7 @@ test "resource handles cannot cross resource types or server restarts" {
 fn outgoing_allowed(grants: Vec<str>, drive: Vec<str>, op: str) -> bool {
     match op {
         "save_draft" => grants.contains("draft"),
-        "schedule_email" => grants.contains("send") && grants.contains("schedule"),
+        "schedule_email" | "cancel_scheduled_email" => grants.contains("send") && grants.contains("schedule"),
         "reply_all" => grants.contains("send") && grants.contains("content"),
         "send_email" => grants.contains("send"),
         "read_attachment" | "download_attachment" => grants.contains("attachments"),

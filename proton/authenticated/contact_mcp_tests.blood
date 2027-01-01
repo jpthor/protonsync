@@ -31,7 +31,9 @@ impl verify.Model<ContactScope,ContactGrant> for ContactGrantModel {
         if s.edit {grants.push("contact_edit")}
         if s.create {grants.push("contact_create")}
         if s.groups {grants.push("groups")}
-        if contact_allowed(grants,"read_contact",false)!=s.detail ||
+        if contact_allowed(grants,"search_contact_records",false)!=s.detail ||
+           contact_allowed(grants,"delete_contact_group",false)!=(s.groups && s.edit) ||
+           contact_allowed(grants,"read_contact",false)!=s.detail ||
            contact_allowed(grants,"save_contact",true)!=(s.create && s.edit) ||
            contact_allowed(grants,"delete_resource",false)!=s.edit ||
            contact_allowed(grants,"save_contact_group",false)!=s.groups ||

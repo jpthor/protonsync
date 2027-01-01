@@ -9,6 +9,31 @@ A send necessarily creates an intermediate encrypted draft. A draft grant
 alone never permits delivery. Confirm the actual recipients, sender, message
 and every file with the owner before sending.
 
+## Compose and edit
+
+For `save_draft`, `send_email` and `schedule_email`, use `recipients` for To
+and optional arrays `cc` and `bcc` for copies. Include at least one To
+recipient. Duplicates across any of the three lists are rejected. Review
+all three lists before delivery. Only the explicit address lists feed the
+delivery packages. Reply-all never derives blind copies from the source.
+
+The default body format is `text/plain`. To supply approved HTML, use
+`mime_type` set to `text/html`. The owner encrypts the supplied markup
+as-is. Review URLs and remote images in the source. Text forwarding and
+calendar invitations remain plain text. Reading a message returns its text
+projection. Continue long reads with the returned `next_offset` as `offset`.
+
+To replace a draft, obtain a current handle in Drafts and use
+`read_email` with `folder` set to `Drafts`. Read all pages and check that
+`draft_etag` is present. Call `save_draft` with that tag, the handle as
+`draft_id`, the same folder and sender, and the complete replacement
+subject, body and address lists. This requires content and draft access.
+Only plain drafts without attachments, Bcc, scheduled delivery or parent
+references qualify. The owner rechecks the snapshot immediately before
+[updating the draft](https://github.com/ProtonMail/WebClients/blob/main/packages/shared/lib/api/messages.ts#L134-L138).
+Avoid simultaneous edits on other devices. Re-read after submitting and
+use the new handle if present.
+
 ## Scheduled delivery and reply-all
 
 Both the worker and the owner must grant `send` and `schedule` for
@@ -40,6 +65,14 @@ submission does not guarantee delivery. Check the scheduled message in
 Proton before considering a retry. Removing permission cannot cancel
 previous submissions.
 
+For one of the last 100 active receipts in the current owner process,
+use `cancel_scheduled_email` with the same `sender` and the returned
+`cancellation_handle`. Review the subject and time, obtain approval, then
+resubmit with `confirmation`. The receipt is consumed before the
+[cancellation request](https://github.com/ProtonMail/WebClients/blob/main/packages/shared/lib/api/messages.ts#L236-L239).
+An acknowledgement cannot recall mail already delivered. Check Proton
+after submission, for a missing receipt or if delivery time is near.
+
 ## Message path
 
 The owner accepts one to 25 distinct bare recipient addresses. The subject
@@ -66,12 +99,17 @@ verification in this implementation.
 * Reading and downloading a numbered attachment requires `attachments`.
   This permission alone grants no access to the message body. The owner checks the source message and decrypts the
   selected data packet with its address key. Text reads accept UTF-8 plain
-  text, CSV or calendar content with a 12,000-character display bound.
+  text, CSV or calendar content with a 12,000-character page size. For more
+  text, pass the returned `next_offset` as `offset`.
   Binary downloads return base64 and a SHA-256 digest.
 * Saving to Drive additionally requires an approved Drive root and
   `upload` permission. Attaching reviewed Drive files requires `download`
   and a SHA-256 match for every requested path. Up to ten paths are
-  supported. Forwarding an EML with attachments also requires the
+  supported. For drafts, sending, scheduling and reply-all, supply `files`
+  as a map of Drive paths to reviewed SHA-256 digests. Optional
+  `attachment_names` maps those same paths to outgoing filenames without
+  renaming the original. Unsafe MIME types fall back to generic binary.
+  Forwarding an EML with attachments also requires the
   attachment grant. Calendar attachments accept METHOD:REPLY only.
 * The attachment download limit is 5 MiB. Each outbound message has a
   combined budget of 5 MiB counting the UTF-8 body and base64-encoded

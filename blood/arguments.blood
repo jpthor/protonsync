@@ -133,11 +133,11 @@ test "all declared MCP names have unique consistent schemas" {
 
 // SHA-256 of tools/list after the ProtonSync rename, with Drive-path attachment descriptions.
 // Covers property defaults, annotations, argument order and tool visibility.
-test "fully authorized discovery preserves all 104 legacy MCP contracts" {
+test "fully authorized discovery includes all 116 MCP contracts" {
     let raw=r#"{"backend":"protonlite","protonlite":{"uid":1,"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","services":["contacts","calendar","drive"],"grants":["send","draft","schedule","attachments","content","organize","folders","filters","empty_trash","empty_spam","calendar_admin","event_create","event_edit","rsvp","contact_create","contact_edit","contact_details","groups","tree","tree_write","download","upload","file_edit","acl","shares"],"folders":["INBOX","Sent","Drafts","Archive","Trash","Spam"],"senders":["fixture@example.invalid"]},"simplelogin":{"token":"synthetic","write":true,"forwarding":true,"delete":true}}"#
     let scope=parse_scope(raw)
-    assert scope.ok && tool_names().len()==104
+    assert scope.ok && tool_names().len()==116
     for name in tool_names() {assert visible(scope,name)}
     let digest=std.enc.hex_32(std.crypto.sha256(catalog(scope)))
-    assert digest=="1e7fce8d984697cc57a42abec790ef8eab6367c4a38e83050a9a671e3f23b627"
+    assert digest=="c62073ff4273ac0ae96778feb8af266974233ccf79768869a5e667261df313f8"
 }

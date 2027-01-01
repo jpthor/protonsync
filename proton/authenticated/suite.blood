@@ -11,9 +11,27 @@ fn suite_call(mut a: Account, op: str, args: std.json.DocNode) -> str needs { Va
     let probe = op == "probe"
     if probe && !owner_fields(args,["service"]) { return "null" }
     let target = if probe { provider_string(args,"service") } else { op.clone() }
+    if probe && target=="mail" && a.mail {
+        let doc=obj(fetch(mut a,"/mail/v4/messages/count"))
+        if !doc.is_empty() && doc.root().get("Counts") is .Some(rows) && rows.is_array() {
+            return r#"{"ok":true}"#
+        }
+        return "null"
+    }
     if target == "contacts" && a.worker_contacts && a.contact_access {
         return index_page(mut a,args,probe)
     }
+    return summary_page(mut a,op,args,"","")
+}
+
+fn calendar_summary_page(mut a:Account,args:std.json.DocNode,field:str,query:str) -> str needs {Vault,ProtonCurl,std.sys.Random} {
+    if !a.worker_event_edit {return "null"}
+    summary_page(mut a,"calendar",args,field,query)
+}
+
+priv fn summary_page(mut a:Account,op:str,args:std.json.DocNode,field:str,query:str) -> str needs {Vault,ProtonCurl,std.sys.Random} {
+    let probe=op=="probe"
+    let target=provider_string(args,"service")
     if !a.worker_calendar || a.calendar.is_empty() { return "null" }
     if probe && target != "calendar" { return "null" }
     if op == "list_calendars" { return dav_request(mut a,op,args) }
@@ -45,6 +63,18 @@ fn suite_call(mut a: Account, op: str, args: std.json.DocNode) -> str needs { Va
         let (title,all_day) = summary
         let start = unsigned_arg(row,"start_epoch",0)
         let end = unsigned_arg(row,"end_epoch",0)
+        if field!="" {
+            let matched=(field=="any" || field=="title") && filter_fold(title).contains(query)
+            if !matched && field!="title" {
+                let meta=obj("{\"StartTime\":$start,\"EndTime\":$end}")
+                let details=obj(event_details(provider_string(event.root(),"content"),"",meta.root()))
+                if details.is_empty() {return "null"}
+                for key in ["description","location"] {
+                    if (field=="any" || field==key) && filter_fold(provider_string(details.root(),key)).contains(query) {matched=true}
+                }
+            }
+            if !matched {continue}
+        }
         let id = if a.worker_event_edit { ",\"event_id\":${quoted(handle)}" } else { "" }
         items.push("{\"title\":${quoted(title)},\"start_epoch\":$start,\"end_epoch\":$end,\"all_day\":${all_day}$id}")
     }

@@ -1,0 +1,90 @@
+namespace proton
+
+// Reject duplicates across every recipient class before any delivery attempt.
+fn copy_recipients(args:std.json.DocNode,key:str) -> Option<Vec<str>> {
+    let empty:Vec<str>=[]
+    let .Some(values)=args.get(key) else {return .Some(move empty)}
+    if !values.is_array() || values.len()>25 {return .None}
+    let items=std.json.decode<Vec<str>>(values.encode()) ?? return .None
+    .Some(move items)
+}
+
+fn mail_mime(args:std.json.DocNode) -> Option<str> {
+    let .Some(value)=args.get("mime_type") else {return .Some("text/plain")}
+    let mime=value.as_str() ?? return .None
+    if mime!="text/plain" && mime!="text/html" {return .None}
+    .Some(move mime)
+}
+
+// Only a full, ordinary, unattached draft is eligible for replacement.
+// A reply, protected draft or scheduled item must be edited in Proton.
+fn draft_stamp(a:Account,row:std.json.DocNode) -> str {
+    if !a.grants.contains("draft") || !a.content || !a.folders.contains("Drafts") ||
+       !strings(row,"LabelIDs").contains("8") || provider_string(row,"ParentID")!="" ||
+       unsigned_arg(row,"NumAttachments",0)!=0 || unsigned_arg(row,"ExpirationTime",0)!=0 ||
+       unsigned_arg(row,"DeliveryTime",0)!=0 || provider_string(row,"MIMEType")!="text/plain" {return ""}
+    for key in ["Attachments","BCCList"] {
+        if row.get(key) is .Some(values) && (!values.is_array() || values.len()!=0) {return ""}
+    }
+    let sender=row.get("Sender") ?? return ""
+    if !a.senders.contains(provider_string(sender,"Address")) {return ""}
+    let fields:Vec<str>=[a.seed.clone(),a.expected.clone(),row.encode()]
+    fixture_digest(std.json.encode(fields))
+}
+
+fn mail_upload_mime(raw:str) -> str {
+    let mime=std.text.ascii_lower_str(raw.split(";")[0].trim())
+    let parts=mime.split("/")
+    if parts.len()!=2 || parts[0]=="" || parts[1]=="" || mime.len()>127 {return "application/octet-stream"}
+    for c in std.bytes.of_str(mime) {
+        if !std.text.is_ascii_alnum(c) && c!='+' && c!='/' && c!='-' && c!='.' && c!='_' {
+            return "application/octet-stream"
+        }
+    }
+    move mime
+}
+
+// Review the same path, digest and filename that delivery will consume.
+// Decryption happens only on submission and verifies the reviewed digest.
+fn mail_file_plan(a:Account,args:std.json.DocNode) -> Option<str> {
+    let names="null"
+    if args.get("attachment_names") is .Some(entries) && !entries.is_null() {
+        if !entries.is_object() || entries.len()>10 {return .None}
+        let seen=Set.new<str>()
+        let it=entries.fields()
+        while it.next(entries) is .Some(item) {
+            let path=item.key_str()
+            let file=item.value.as_str() ?? return .None
+            let files=args.get("files") ?? return .None
+            if !files.is_object() || files.get(path).is_none() || !seen.insert(path.clone()) ||
+               !safe_path(file) || file.contains("/") || file.trim()!=file || file!=clean_text(file,400) {return .None}
+        }
+        names=entries.encode()
+    }
+    let plan="null"
+    if args.get("files") is .Some(files) && !files.is_null() {
+        if !files.is_object() || files.len()>10 || !a.drive_grants.contains("download") || a.drive_root=="" {return .None}
+        let seen=Set.new<str>()
+        let targets=Set.new<str>()
+        let it=files.fields()
+        while it.next(files) is .Some(item) {
+            let path=item.key_str()
+            let hash=item.value.as_str() ?? return .None
+            if hash.len()!=64 || !safe_path(path) || !seen.insert(path.clone()) {return .None}
+            for ch in std.bytes.of_str(hash) {
+                if !std.text.is_ascii_digit(ch) && (ch<'a' || ch>'f') {return .None}
+            }
+            let name=attachment_filename(args,path)
+            if name!=clean_text(name,400) || !targets.insert(filter_fold(name)) {return .None}
+        }
+        plan=files.encode()
+    }
+    .Some("\"files\":$plan,\"attachment_names\":$names")
+}
+
+fn attachment_filename(args:std.json.DocNode,path:str) -> str {
+    if args.get("attachment_names") is .Some(names) && names.is_object() &&
+       names.get(path) is .Some(value) {return value.as_str() ?? ""}
+    let parts=path.split("/")
+    parts[parts.len()-1].clone()
+}

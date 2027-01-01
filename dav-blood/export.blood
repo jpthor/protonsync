@@ -1,0 +1,52 @@
+namespace davpilot
+
+fn family_inventory(conn:Connection,cfg:Config,mut snapshot:Store,mut health:CollectionHealth) -> bool needs {std.os.Libc} {
+    health.error="calendar_export"
+    let prior=0u64
+    for batch in 0..129 {
+        let raw=bound(conn,cfg.calendar_identity,"phone_export","{}")
+        let doc=std.json.Doc.parse(raw) ?? return false
+        if doc.is_empty() {return false}
+        let fault=field(doc.root(),"fault")
+        if fault=="calendar_limit" || fault=="calendar_ids" || fault=="calendar_recheck" || fault=="calendar_size" {
+            health.error=move fault
+            return false
+        }
+        let count=doc.root().get("total") ?? return false
+        let total=count.as_u64() ?? return false
+        if total>512 {return false}
+        let flag=doc.root().get("complete") ?? return false
+        let complete=flag.as_bool() ?? return false
+        if !complete {
+            let progress=doc.root().get("step") ?? return false
+            let step=progress.as_u64() ?? return false
+            if step<=prior || step>=total {return false}
+            prior=step
+            health.step=step
+            health.pages=total
+            continue
+        }
+        let rows=doc.root().get("items") ?? return false
+        if !rows.is_array() || rows.len()!=total {return false}
+        let seen=Set.new<str>()
+        let it=rows.elems()
+        let size=0u64
+        while it.next(rows) is .Some(row) {
+            let handle=field(row,"path")
+            if !pin(handle) || !seen.insert(handle.clone()) {return false}
+            let body=field(row,"content")
+            size+=body.len()
+            if size>2097152 {return false}
+            health.error="calendar_parse"
+            let meta=configured_event(body,true) ?? return false
+            let item=record_item(body,false,meta)
+            item.owner_handle=move handle
+            item.parent="/protonsync/${cfg.selected}/"
+            item.href="${item.parent}${digest(item.uid)}.ics"
+            if !collect_item(mut snapshot,item) {return false}
+        }
+        health.pages=0
+        return true
+    }
+    false
+}

@@ -1,0 +1,72 @@
+namespace proton
+
+// Match only the requested public/secret vCard fields after decryption.
+// In particular do not index UID, photo data, unknown extensions or signatures.
+priv fn contact_field(key:str) -> str {
+    match key {
+        "FN" | "N" | "NICKNAME"=>"name", "EMAIL"=>"email", "TEL"=>"phone",
+        "ADR"=>"address", "BDAY"=>"birthday", "ANNIVERSARY"=>"anniversary",
+        "ORG"=>"org", "TITLE"=>"title", "NOTE"=>"note", "URL"=>"url", _=>"",
+    }
+}
+
+priv fn lookup_match(body:str,field:str,needle:str) -> Option<str> {
+    let name=""
+    let matched=false
+    for line in body.replace("\r\n ","").replace("\r\n\t","").split("\r\n") {
+        let .Some((key,value))=part_field(line) else {continue}
+        let category=contact_field(key)
+        if category=="" {continue}
+        if key=="FN" {name=clean_text(sdk_unescape(value),400)}
+        if !matched && (field=="any" || category==field) {
+            matched=filter_fold(sdk_unescape(value)).contains(needle)
+        }
+    }
+    if matched {.Some(move name)} else {.None}
+}
+
+fn lookup_contacts(mut a:Account,args:std.json.DocNode) -> str needs {Vault,ProtonCurl,std.sys.Random} {
+    if !owner_fields(args,["query","field","offset","limit","snapshot"]) {return "null"}
+    let field=provider_string(args,"field")
+    let allowed:Vec<str>=["any","name","email","phone","address","birthday","anniversary","org","title","note","url"]
+    let needle=filter_fold(provider_string(args,"query").trim())
+    let offset=unsigned_arg(args,"offset",0)
+    let limit=unsigned_arg(args,"limit",25)
+    let prior=provider_string(args,"snapshot")
+    if !allowed.contains(field) || !contact_value(needle,160) || limit==0 || limit>50 || offset>16384 || (offset>0 && prior=="") {return "null"}
+    let now=std.perf.now_ns()
+    if !a.contact_cache.ready_complete || now>=a.contact_cache.ready_until {
+        let cards=inventory_cards(mut a,now+contact_scan_budget(a),false) ?? return "null"
+        if !cards.complete {return "{\"pending\":true,\"page\":${cards.page},\"pages\":${cards.pages},\"retry_after\":10}"}
+        a.contact_cache.scan_ready_ids=move cards.ids
+        a.contact_cache.scan_ready_bodies=move cards.bodies
+        a.contact_cache.ready_complete=true
+        a.contact_cache.ready_until=std.perf.now_ns()+600000000000
+    }
+    let total=a.contact_cache.scan_ready_ids.len()
+    if total!=a.contact_cache.scan_ready_bodies.len() || offset>total {return "null"}
+    let binding_fields:Vec<str>=[a.seed.clone(),field.clone(),needle.clone(),"${a.contact_cache.ready_until}"]
+    let snapshot=fixture_digest(std.json.encode(binding_fields))
+    if prior!="" && !std.crypto.ct_eq(prior,snapshot) {return r#"{"stale":true,"restart_offset":0}"#}
+    let rows:Vec<str>=[]
+    let next=offset
+    for i in offset..total {
+        let .Some(name)=lookup_match(a.contact_cache.scan_ready_bodies[i],field,needle) else {next+=1;continue}
+        if rows.len()>=limit {break}
+        let id=a.contact_cache.scan_ready_ids[i].clone()
+        let handle=issue_handle(mut a,"contact",id)
+        if handle=="" {return "null"}
+        rows.push("{\"name\":${quoted(name)},\"contact_id\":\"$handle\"}")
+        next+=1
+    }
+    let inaccessible=a.contact_cache.inaccessible
+    "{\"items\":[${std.text.join(rows,",")}],\"searched_records\":$total,\"unreadable\":$inaccessible,\"snapshot\":\"$snapshot\",\"next_offset\":$next,\"more\":${next<total}}"
+}
+
+test "record lookup respects grouped fields and literal phone values" {
+    let card="BEGIN:VCARD\r\nUID:private\r\nFN:Zoe\r\nitem1.TEL;TYPE=cell:04 555 123\r\nORG:Demo Inc\r\nPHOTO:secret\r\nEND:VCARD\r\n"
+    assert lookup_match(card,"phone","04 555")==.Some("Zoe")
+    assert lookup_match(card,"org","demo")==.Some("Zoe")
+    assert lookup_match(card,"any","secret").is_none()
+    assert lookup_match(card,"name","04").is_none()
+}

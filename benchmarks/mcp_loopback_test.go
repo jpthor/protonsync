@@ -100,7 +100,7 @@ func TestMixedReads(t *testing.T) {
 				delay = 300 * time.Millisecond
 			case "slow-mid-session":
 				// Start after enrollment, probes and five calendar reads.
-				if sockets[r.RemoteAddr] > 9 {
+				if sockets[r.RemoteAddr] > 10 {
 					delay = 180 * time.Millisecond
 				}
 			}
@@ -213,7 +213,7 @@ func TestMixedReads(t *testing.T) {
 					}
 					begin := time.Now()
 					data := rpc("tools/call", fmt.Sprintf(`{"name":"%s","arguments":%s}`, name, args))
-					if i == 0 && strings.Count(data, `"connected"`) < 2 {
+					if i == 0 && strings.Count(data, `"connected"`) < 3 {
 						t.Fatal("missing service")
 					}
 					samples[name] = append(samples[name], time.Since(begin))
@@ -236,14 +236,14 @@ func TestMixedReads(t *testing.T) {
 			for _, count := range sockets {
 				total += count
 			}
-			// Two enrollment requests, then five rounds of two probes,
+			// Two enrollment requests, then five rounds of three probes,
 			// five calendars, two label lookups and five live counts.
-			if total != 72 || counts != 25 || (!degraded && len(sockets) != 1) || (degraded && len(sockets) != 2) {
+			if total != 77 || counts != 30 || (!degraded && len(sockets) != 1) || (degraded && len(sockets) != 2) {
 				t.Fatal("unexpected requests, counts or sockets", total, counts, len(sockets))
 			}
 			if mode == "slow-mid-session" || mode == "uniformly-slow" {
 				for _, count := range sockets {
-					if count != 11 && count != 61 {
+					if count != 12 && count != 65 {
 						t.Fatal("expected rotation after the two label reads", count)
 					}
 				}
