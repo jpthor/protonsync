@@ -15,7 +15,7 @@ live interoperability.
 | No pinned DAV candidate or isolated family accounts | `tests/check_enrollment.sh` and `TestDAVBootstrap` cover owner export, two DAV-only accounts, separate sockets, restart and discovery. `TestOwnerSharedRestart` covers stale socket recovery and protecting a live listener. See [private enrollment](../proton/ENROLLMENT.md). |
 | Cold Android sync, fixes `ca64888` and `4fa3d9c` | `dav-blood/gateway_test.go` checks discovery during a stalled 2,969-card inventory, missing sync tokens, a 50-card multiget and delayed calendar scans. Collection OPTIONS can bypass inventory. Same-collection work remains serialized. |
 | Alias setup and sender refresh, fix `7d0174a` | `tests/native_access_linux.sh` exercises a fresh alias policy, owner-UID stats socket, credential separation, stale worker refusal and rollback. Owner tests cover interrupted changes and active sender inventory. |
-| Replacing an existing installation | `tests/native_upgrade_linux.sh` exercises the [upgrade procedure](UPGRADE.md), including a missing old template or utility, refusal of a substituted path, preservation of configuration and rollback before commit. |
+| Replacing an existing installation | `tests/native_upgrade_linux.sh` exercises the [upgrade procedure](UPGRADE.md), including a missing old template or utility, refusal of a substituted path, preservation of configuration and rollback before commit. `native/remote-backup-test.sh` checks backup retention order, the protected rollback snapshot and the upgrade free-space threshold. |
 
 ## Mail, import and recovery
 
