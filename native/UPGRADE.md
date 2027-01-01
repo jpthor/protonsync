@@ -56,7 +56,14 @@ Rollback refuses changed snapshots and unexpected edits to managed files.
 Keep services stopped while investigating a failure. Do not delete a
 pending marker to bypass the checks.
 
-The installer retains root-only `.release-*` directories under
-`/opt/protonsync-native` for inspection. Each contains copies of the managed
-files from both releases. Allow disk space for both sets. Keep the snapshot
-until the transaction is closed and rollback is no longer needed.
+The installer stores root-only snapshots in `/var/backups/protonsync`
+(mode 0700) as `release-*` directories. Each contains copies of the managed
+files from both releases. Allow disk space for both sets. The upgrade refuses
+to start when the root filesystem has less than 1 GiB free or is more than
+85% used. After staging or closing a transaction the installer keeps the last
+three snapshots by default, or `PROTONSYNC_BACKUP_KEEP` when set to a positive
+integer, and never deletes the snapshot named by a remaining
+`pending-release` marker. Keep that snapshot until the transaction is closed
+and rollback is no longer needed. After `--commit-upgrade`, verified release
+archives and a checksum-verified `protonsync-native` staging tree in the
+operator home are removed.
