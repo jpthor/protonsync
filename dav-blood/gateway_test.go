@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -2734,8 +2735,10 @@ func TestActivatedFamilyDAV(t *testing.T) {
 
 	missing := filepath.Join(t.TempDir(), "absent")
 	cmd, sock, stderr := startActivated(missing)
-	_ = cmd
 	client := unixClient(sock)
+	if _, err := os.Stat(sock); err != nil {
+		t.Fatal("pending activation removed the socket path", err)
+	}
 	for i := 0; i < 16; i++ {
 		res := propfind(client, "Basic dGVzdDpwZW5kaW5n")
 		body, _ := io.ReadAll(res.Body)
@@ -2744,8 +2747,39 @@ func TestActivatedFamilyDAV(t *testing.T) {
 			t.Fatal("pending activation exposed data or skipped the challenge", res.StatusCode, string(body), stderr.String())
 		}
 	}
-	if !strings.Contains(stderr.String(), "dav-startup: pending-enrollment") || strings.Contains(stderr.String(), "absent") {
-		t.Fatal("missing pending diagnostic", stderr.String())
+	abort, err := net.Dial("unix", sock)
+	must(err)
+	abort.Close()
+	res := propfind(client, "Basic dGVzdDpwZW5kaW5n")
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 401 || res.Header.Get("WWW-Authenticate") != `Basic realm="ProtonSync"` {
+		t.Fatal("aborted pending client retired the listener", res.StatusCode, string(body), stderr.String())
+	}
+	if cmd.ProcessState != nil || cmd.Process == nil {
+		t.Fatal("pending activation exited before enrollment", stderr.String())
+	}
+	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatal("pending activation process is gone", err, stderr.String())
+	}
+	if _, err := os.Stat(sock); err != nil {
+		t.Fatal("pending activation lost the socket path", err)
+	}
+	if strings.Count(stderr.String(), "dav-startup: enrollment=pending") != 1 || strings.Contains(stderr.String(), "absent") {
+		t.Fatal("pending diagnostic was missing or repeated", stderr.String())
+	}
+
+	openDir, err := os.MkdirTemp("/tmp", "dav-open-")
+	must(err)
+	t.Cleanup(func() { os.RemoveAll(openDir) })
+	must(os.Chmod(openDir, 0755))
+	cmd, sock, stderr = startActivated(openDir)
+	client = unixClient(sock)
+	res = propfind(client, "Basic dGVzdDpwZW5kaW5n")
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 401 || res.Header.Get("WWW-Authenticate") != `Basic realm="ProtonSync"` {
+		t.Fatal("pending directory without config.json did not challenge", res.StatusCode, string(body), stderr.String())
 	}
 
 	dir, err := os.MkdirTemp("/tmp", "dav-pending-")
@@ -2790,7 +2824,7 @@ func TestActivatedFamilyDAV(t *testing.T) {
 	if !promoted {
 		t.Fatal("authenticated DAV did not start after enrollment", stderr.String())
 	}
-	res := propfind(client, "")
+	res = propfind(client, "")
 	io.Copy(io.Discard, res.Body)
 	res.Body.Close()
 	if res.StatusCode != 401 {

@@ -55,12 +55,13 @@ authentication rate limits is needed before allowing outside clients.
 Family socket activation sets `PROTONSYNC_DAV_ACTIVATED=1` and may start
 before enrollment writes `config.json`. While that file is genuinely
 absent, the activated gateway answers each request with `401` and
-`WWW-Authenticate: Basic realm="ProtonSync"`, stays within the idle
-timeout, and does not trip the service start limit. After enrollment it
-loads the private configuration and serves authenticated DAV without a
-manual restart. Invalid, malformed, symlinked or otherwise unsafe
-configuration still exits with status 3. Startup writes one fixed
-`dav-startup:` category and never logs credentials or file contents.
+`WWW-Authenticate: Basic realm="ProtonSync"`, stays up for the whole
+pending lifetime, and does not trip the service start limit. After
+enrollment it loads the private configuration and serves authenticated
+DAV without a manual restart. Invalid, malformed, symlinked or otherwise
+unsafe configuration still exits with status 3. Startup writes one fixed
+`dav-startup:` category, including `enrollment=pending`, and never logs
+credentials or file contents.
 The gateway throttles all devices for the remainder of a minute-long
 window after 60 failed credential attempts. Empty challenges do not count.
 
