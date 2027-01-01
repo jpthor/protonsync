@@ -254,7 +254,15 @@ protonsync-dav-blood --config /etc/protonsync-dav/config.toml check
 protonsync-dav-blood --config /etc/protonsync-dav/config.toml --state /var/lib/protonsync-dav enroll alex
 protonsync-dav-blood --config /etc/protonsync-dav/config.toml --state /var/lib/protonsync-dav pair alex phone --qr
 protonsync-dav-blood --config /etc/protonsync-dav/config.toml --state /var/lib/protonsync-dav serve
+protonsync-dav-blood --config /etc/protonsync-dav/config.toml --state /var/lib/protonsync-dav health alex
+protonsync-dav-blood --config /etc/protonsync-dav/config.toml --state /var/lib/protonsync-dav status alex
 ```
+
+Run `health` and `status` for one configured account as the service user, not
+as root. `health` returns only the sanitized collection summary from the current
+running instance. It fails if that server is stopped or the report is stale.
+`status` reports whether the account worker is running and its configured device
+count. Neither command contacts Proton or starts a sync.
 
 The parser accepts the documented top-level keys, `[users.LABEL]` tables,
 inline calendar arrays and the optional `[invitations]` table. Other TOML

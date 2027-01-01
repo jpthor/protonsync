@@ -109,7 +109,9 @@ fn serve_site(args:Vec<str>) -> u8 needs {std.tasks.Tasks,std.sys.Random,std.sys
                 for m in cfg.calendars {commands.push("--calendar");commands.push(m.alias.clone())}
             }
         } else if op=="revoke" && args.len()==pos+3 {commands.push(args[pos+2].clone())}
-        else if args.len()!=pos+2 || (op!="approve" && op!="enroll" && op!="devices") {return 2}
+        else if args.len()!=pos+2 || (op!="approve" && op!="enroll" && op!="devices" && op!="health" && op!="status") {return 2}
+        if op=="health" {commands=["--health"]}
+        if op=="status" {commands=["--status"]}
         if op=="approve" && (site.auth=="" || !family_browser(dir,site)) {return 3}
         if op=="enroll" && user.calendars.is_empty() {commands.push("--contacts-only")}
         return manage_devices(dir,commands)?
