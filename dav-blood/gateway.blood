@@ -595,8 +595,9 @@ fn scan_request(mut work:ScanWork,body:str) -> str needs {std.sys.Clock,std.os.L
     }
     // Drain only already-decrypted slices. This keeps a refresh of a
     // multi-page book in one reservation with one checkpoint reconciliation.
+    // Mutations require the same complete verified inventory before submission.
     // Legacy or still-decrypting owners retain the incremental path.
-    if card && !writing && !validation.complete && validation.delivery!="" {
+    if card && !validation.complete && validation.delivery!="" {
         validation.sent=""
         let frames=1u64
         loop {

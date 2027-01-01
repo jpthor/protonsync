@@ -2774,3 +2774,266 @@ func TestActivatedFamilyDAV(t *testing.T) {
 		t.Fatal("non-activated missing configuration started", err, string(out))
 	}
 }
+
+func TestLargeContactWritesDrainVerifiedSlices(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
+	if bin == "" {
+		t.Skip("set PROTONSYNC_DAV_BLOOD_BIN")
+	}
+	if !filepath.IsAbs(bin) || os.Geteuid() == 0 {
+		t.Fatal("requires absolute binary and unprivileged account")
+	}
+	for _, scenario := range []string{"ready", "cold", "changed delivery", "missing membership", "configuration changed", "provider incomplete", "provider failure"} {
+		t.Run(scenario, func(t *testing.T) {
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+			dir, err := os.MkdirTemp("/tmp", "dav-write-")
+			must(err)
+			defer os.RemoveAll(dir)
+			owner, err := net.Listen("unix", filepath.Join(dir, "owner.sock"))
+			must(err)
+			defer owner.Close()
+			type row = map[string]any
+			account := digest("owner")
+			auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("guest:"+rand.Text()+rand.Text()))
+			cfg := row{"uid": os.Geteuid(), "socket": filepath.Join(dir, "owner.sock"), "address": "mock@example.invalid",
+				"token": digest("key"), "account_identity": account, "calendar_identity": digest("default"),
+				"start": "20261224T000000Z", "end": "20261225T000000Z",
+				"calendars": []row{},
+				"devices":   []row{{"authorization_sha256": digest(auth), "scope": "contacts-delete"}}}
+			data, err := json.Marshal(cfg)
+			must(err)
+			configPath := filepath.Join(dir, "config.json")
+			must(os.WriteFile(configPath, data, 0600))
+
+			var mu sync.Mutex
+			var cards, ids []string
+			for i := 0; i < 2979; i++ {
+				id := fmt.Sprintf("card-%04d", i)
+				ids = append(ids, id)
+				cards = append(cards, "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:"+id+"\r\nFN:"+id+"\r\nEND:VCARD\r\n")
+			}
+			mode := ""
+			if scenario == "cold" {
+				mode = "cold"
+			}
+			writes := 0
+			finalPartial := false
+			go func() {
+				for {
+					c, err := owner.Accept()
+					if err != nil {
+						return
+					}
+					func() {
+						defer c.Close()
+						c.SetDeadline(time.Now().Add(10 * time.Second))
+						var frame []any
+						if json.NewDecoder(c).Decode(&frame) != nil || len(frame) != 3 {
+							return
+						}
+						mu.Lock()
+						defer mu.Unlock()
+						result := row{"account_identity": account}
+						args, _ := frame[2].(row)
+						switch frame[1] {
+						case "check_contact_account":
+							result["matches"] = true
+						case "list_calendars":
+							result["identities"] = map[string]string{"default": digest("default")}
+						case "contact_snapshot":
+							start := int(args["offset"].(float64))
+							if mode == "provider incomplete" {
+								result["cards"] = cards[:1000]
+								result["offset"] = 0
+								result["next"] = 1000
+								result["complete"] = false
+								break
+							}
+							if start > 0 && args["delivery"] != digest("slices") {
+								t.Error("unbound continuation")
+							}
+							if start > 0 {
+								switch mode {
+								case "provider failure":
+									json.NewEncoder(c).Encode(row{"contact_error": "ReadTimeout", "page": 1, "pages": 3})
+									return
+								case "configuration changed":
+									changed := append([]byte(nil), data...)
+									changed = append(changed, '\n')
+									_ = os.WriteFile(configPath, changed, 0600)
+								case "changed delivery":
+									result = row{}
+									json.NewEncoder(c).Encode(row{"account_identity": account, "cards": cards[start:min(start+1000, len(cards))],
+										"offset": start, "next": min(start+1000, len(cards)), "complete": false, "delivery": digest("other")})
+									return
+								}
+							}
+							end := min(start+1000, len(cards))
+							result["cards"] = cards[start:end]
+							result["offset"] = start
+							result["next"] = end
+							result["complete"] = end == len(cards)
+							if end < len(cards) {
+								result["delivery"] = digest("slices")
+							} else if mode == "missing membership" {
+								finalPartial = true
+							} else {
+								result["uids"] = ids
+							}
+						case "write_contact":
+							writes++
+							uid, _ := args["uid"].(string)
+							content, _ := args["content"].(string)
+							index := -1
+							for i, id := range ids {
+								if id == uid {
+									index = i
+								}
+							}
+							expected := ""
+							if index >= 0 {
+								expected = digest(cards[index])
+							}
+							if args["expected"] != expected {
+								t.Error("write used an incorrect previous contact")
+							}
+							switch {
+							case index < 0:
+								ids = append(ids, uid)
+								cards = append(cards, content)
+							case content == "":
+								ids = append(ids[:index], ids[index+1:]...)
+								cards = append(cards[:index], cards[index+1:]...)
+							default:
+								cards[index] = content
+							}
+							result = row{"accepted": true}
+						default:
+							json.NewEncoder(c).Encode(nil)
+							return
+						}
+						json.NewEncoder(c).Encode(result)
+					}()
+				}
+			}()
+
+			ln, err := net.Listen("unix", filepath.Join(dir, "dav.sock"))
+			must(err)
+			defer ln.Close()
+			file, err := ln.(*net.UnixListener).File()
+			must(err)
+			cmd := exec.Command(bin)
+			cmd.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir, "PROTONSYNC_DAV_ACTIVATED=1"}
+			cmd.ExtraFiles = []*os.File{file}
+			must(cmd.Start())
+			file.Close()
+			defer func() {
+				_ = cmd.Process.Kill()
+				_, _ = cmd.Process.Wait()
+			}()
+			client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
+				Proxy: nil,
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					var d net.Dialer
+					return d.DialContext(ctx, "unix", ln.Addr().String())
+				},
+			}}
+			defer client.CloseIdleConnections()
+			if scenario != "cold" {
+				deadline := time.Now().Add(15 * time.Second)
+				for {
+					h, _ := os.ReadFile(filepath.Join(dir, "health.json"))
+					var health struct {
+						Collections map[string]struct {
+							Phase   string
+							Records int
+						}
+					}
+					_ = json.Unmarshal(h, &health)
+					c := health.Collections["contacts"]
+					if c.Phase == "ready" && c.Records == 2979 {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("warmup", string(h))
+					}
+					time.Sleep(25 * time.Millisecond)
+				}
+			}
+			send := func(method, id, body, header, value string) int {
+				t.Helper()
+				req, err := http.NewRequest(method, "http://localhost/protonsync/contacts/"+digest(id)+".vcf", strings.NewReader(body))
+				must(err)
+				req.Header.Set("Authorization", auth)
+				if body != "" {
+					req.Header.Set("Content-Type", "text/vcard")
+				}
+				if header != "" {
+					req.Header.Set(header, value)
+				}
+				resp, err := client.Do(req)
+				must(err)
+				io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				return resp.StatusCode
+			}
+			mu.Lock()
+			mode = scenario
+			last := cards[len(cards)-1]
+			mu.Unlock()
+			created := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:new-card\r\nFN:New Contact\r\nEND:VCARD\r\n"
+			if scenario != "ready" && scenario != "cold" {
+				status := send("PUT", "new-card", created, "If-None-Match", "*")
+				mu.Lock()
+				defer mu.Unlock()
+				if status == 201 || status == 204 || writes != 0 {
+					t.Fatalf("unsafe write: status %d, writes %d, final partial %v", status, writes, finalPartial)
+				}
+				return
+			}
+			if status := send("PUT", "new-card", created, "If-None-Match", "*"); status != 201 {
+				t.Fatalf("create: got %d, want 201", status)
+			}
+			// A successful write retires the cache; subsequent writes must
+			// again assemble the complete address book.
+			if status := send("PUT", "card-2978", created, "If-None-Match", "*"); status != 409 && status != 412 {
+				t.Fatalf("duplicate create: got %d", status)
+			}
+			updated := strings.Replace(last, "FN:card-2978", "FN:Updated Contact", 1)
+			// Allow background warmup to finish before the next mutation.
+			waitIdle := func() {
+				deadline := time.Now().Add(15 * time.Second)
+				for time.Now().Before(deadline) {
+					h, _ := os.ReadFile(filepath.Join(dir, "health.json"))
+					if bytes.Contains(h, []byte("\"contacts\":{\"phase\":\"ready\"")) {
+						time.Sleep(200 * time.Millisecond)
+						return
+					}
+					time.Sleep(25 * time.Millisecond)
+				}
+			}
+			waitIdle()
+			if status := send("PUT", "card-2978", updated, "If-Match", "\"stale\""); status != 412 {
+				t.Fatalf("stale update: got %d, want 412", status)
+			}
+			if status := send("PUT", "card-2978", updated, "If-Match", "\""+digest(last)+"\""); status != 204 {
+				t.Fatalf("update in final slice: got %d, want 204", status)
+			}
+			waitIdle()
+			if status := send("DELETE", "card-2978", "", "If-Match", "\""+digest(updated)+"\""); status != 204 {
+				t.Fatalf("delete in final slice: got %d, want 204", status)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if writes != 3 || len(cards) != 2979 {
+				t.Fatalf("writes %d, cards %d", writes, len(cards))
+			}
+		})
+	}
+}
