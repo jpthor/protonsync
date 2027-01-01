@@ -507,9 +507,11 @@ matching pre-upgrade journals as well.
 
 ### Diagnosing phone batch downloads
 
-For existing Caddy sites merge the `@davReads` matcher and encode block above inside the
-DAV host only. Validate the effective file and reload Caddy. Existing
-installations do not pick up the example just by replacing executables.
+Fresh installs, upgrades and subsequent apply commands write the same restricted
+compression settings to the managed /etc/protonsync-remote/dav/initial.caddy,
+using a separate matcher name. An existing DAV site only needs to import
+/etc/protonsync-remote/dav/*.caddy. Previously added manual compression blocks
+remain compatible.
 A client must offer a supported encoding. Check a large PROPFIND or REPORT
 with gzip, verify its decompressed response and keep access logs private.
 

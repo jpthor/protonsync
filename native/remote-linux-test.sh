@@ -25,12 +25,6 @@ http://auth.example.invalid:18083 {
 }
 http://dav.example.invalid:18083 {
     bind 127.0.0.1
-    @davReads method PROPFIND REPORT
-    encode @davReads zstd gzip {
-        match {
-            header Content-Type application/xml*
-        }
-    }
     import /etc/protonsync-remote/dav/*.caddy
     handle /compression-test {
         header Content-Type application/xml
@@ -75,6 +69,8 @@ http auth agents > page
 grep -q 'Join ProtonSync' page
 printf '%s\n' 'outdated portal' >/opt/protonsync-remote/portal/index-join.html
 printf '%s\n' 'outdated notice' >/opt/protonsync-remote/licenses/ProtonSync-NOTICE
+# Simulate an older installation whose managed DAV snippet was only a comment.
+echo '# Fallback stays in the parent DAV site' > /etc/protonsync-remote/dav/initial.caddy
 "$suite/remote.sh" upgrade
 cmp "$suite/NOTICE" /opt/protonsync-remote/licenses/ProtonSync-NOTICE
 systemctl is-active --quiet psr-sync.path
@@ -85,6 +81,32 @@ grep -Fq 'pair auth.example.invalid mcp.example.invalid' client
 http auth protonsync-grok.mjs > helper
 cmp "$suite/portal/protonsync-grok.mjs" helper
 grep -Fq "$(sha256sum helper | cut -d' ' -f1)" client
+http dav compression-test -X REPORT -H 'Accept-Encoding: gzip' -D headers > sample.gz
+grep -iq '^Content-Encoding: gzip' headers
+gzip -dc sample.gz | cmp - sample.xml
+grep -Fq '@protonsyncDAVReads method PROPFIND REPORT' /etc/protonsync-remote/dav/initial.caddy
+http dav compression-test -X PROPFIND -D headers > sample.plain
+if grep -iq '^Content-Encoding:' headers; then exit 1; fi
+cmp sample.plain sample.xml
+http dav compression-test -X GET -H 'Accept-Encoding: gzip' -D headers > sample.plain
+if grep -iq '^Content-Encoding:' headers; then exit 1; fi
+# Sites that previously added the manual compression block remain valid.
+cat > manual.caddy <<'CADDY'
+    @davReads method PROPFIND REPORT
+    encode @davReads zstd gzip {
+        match {
+            header Content-Type application/xml*
+        }
+    }
+CADDY
+awk 'FILENAME == "manual.caddy" { next }
+$0 == "    import /etc/protonsync-remote/dav/*.caddy" { while ((getline line < "manual.caddy") > 0) print line }
+{ print }' manual.caddy /etc/caddy/Caddyfile > caddy.next
+cat caddy.next > /etc/caddy/Caddyfile
+grep -Fq '@davReads method PROPFIND REPORT' /etc/caddy/Caddyfile
+caddy validate --config /etc/caddy/Caddyfile >/dev/null
+systemctl reload caddy
+sleep 1
 http dav compression-test -X REPORT -H 'Accept-Encoding: gzip' -D headers > sample.gz
 grep -iq '^Content-Encoding: gzip' headers
 gzip -dc sample.gz | cmp - sample.xml

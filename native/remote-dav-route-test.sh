@@ -95,4 +95,56 @@ CADDY
     wait "$pid" 2>/dev/null || true
 fi
 
+# Managed compression upgrades the old placeholder without touching member routes.
+(
+    compression_tmp=$(mktemp -d)
+    trap 'rm -rf "$compression_tmp"' EXIT
+    etc="$compression_tmp"
+    mkdir "$etc/dav"
+    echo '# Fallback stays in the parent DAV site' > "$etc/dav/initial.caddy"
+    echo '# existing member route' > "$etc/dav/family-0123456789abcdef.caddy"
+    cp "$etc/dav/family-0123456789abcdef.caddy" "$compression_tmp/member.before"
+    write_dav_initial
+    cmp "$etc/dav/family-0123456789abcdef.caddy" "$compression_tmp/member.before"
+    [[ $(stat -c %a "$etc/dav/initial.caddy") == 644 ]]
+    grep -Fxq '@protonsyncDAVReads method PROPFIND REPORT' "$etc/dav/initial.caddy"
+    grep -Fxq 'header Content-Type application/xml*' <(sed 's/^ *//' "$etc/dav/initial.caddy")
+    cp "$etc/dav/initial.caddy" "$compression_tmp/generated"
+    inode=$(stat -c %i "$etc/dav/initial.caddy")
+    write_dav_initial
+    cmp "$etc/dav/initial.caddy" "$compression_tmp/generated"
+    [[ $(stat -c %i "$etc/dav/initial.caddy") == "$inode" ]]
+
+    if command -v caddy >/dev/null; then
+        for manual in no yes; do
+            {
+                echo 'http://127.0.0.1:18086 {'
+                if [[ $manual == yes ]]; then
+                    cat <<'CADDY'
+    @davReads method PROPFIND REPORT
+    encode @davReads zstd gzip {
+        match {
+            header Content-Type application/xml*
+        }
+    }
+CADDY
+                fi
+                echo "import $etc/dav/*.caddy"
+                echo 'handle { respond "other" 401'
+                echo '}'
+                echo '}'
+            } > "$compression_tmp/Caddyfile"
+            caddy adapt --config "$compression_tmp/Caddyfile" --adapter caddyfile > "$compression_tmp/adapted.json" 2>/dev/null
+            grep -q '"handler":"encode"' "$compression_tmp/adapted.json"
+            caddy validate --config "$compression_tmp/Caddyfile" --adapter caddyfile >/dev/null 2>&1 ||
+                fail "managed compression invalid with manual block=$manual"
+        done
+    fi
+
+    rm "$etc/dav/initial.caddy"
+    ln -s "$compression_tmp/member.before" "$etc/dav/initial.caddy"
+    if (write_dav_initial) 2>/dev/null; then fail "followed DAV compression symlink"; fi
+    cmp "$etc/dav/family-0123456789abcdef.caddy" "$compression_tmp/member.before"
+)
+
 echo 'Family DAV email and legacy username routing tests passed'
