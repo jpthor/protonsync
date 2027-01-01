@@ -1,0 +1,87 @@
+namespace davpilot
+
+// Keep storage, cache keys, sync tokens and owner calls in the original
+// namespace. Only translate hrefs at the authenticated DAV boundary.
+struct CalendarRoute { internal:str, external:str }
+
+priv fn safe_slug(s:str) -> bool {
+    if s.len()<1 || s.len()>64 || s=="default" || s=="contacts" || s.starts_with("calendar-") ||
+        s.starts_with("-") || s.ends_with("-") || s.contains("--") {return false}
+    for c in std.bytes.of_str(s) {
+        if !(c>='a' && c<='z' || std.text.is_ascii_digit(c) || c=='-') {return false}
+    }
+    true
+}
+
+fn route_calendars(mut req:Request,store:Store,raw:str) {
+    let doc=std.json.Doc.parse(raw) ?? return
+    if doc.is_empty() {return}
+    let root=doc.root()
+    if !root.is_object() || root.len()>32 {return}
+    let names=Set.new<str>()
+    let ids=Set.new<str>()
+    let fields=root.fields()
+    while fields.next(root) is .Some(pair) {
+        let id=pair.key_str()
+        let slug=field(root,id)
+        if !pin(id) || !ids.insert(id.clone()) || !safe_slug(slug) || !names.insert(slug.clone()) {return}
+    }
+    for item in store.items {
+        if item.kind!="calendar" || !pin(item.identity) {continue}
+        let slug=field(root,item.identity)
+        if slug=="" {continue}
+        let prefix="/protonsync/$slug/"
+        if req.path.starts_with(prefix) {
+            req.path="${item.href}${req.path[prefix.len()..req.path.len()]}"
+            req.routes.push(CalendarRoute {internal:item.href.clone(),external:move prefix})
+            return
+        }
+        if req.path==item.parent && req.method=="PROPFIND" {
+            req.routes.push(CalendarRoute {internal:item.href.clone(),external:move prefix})
+        }
+    }
+}
+
+fn public_href(req:Request,href:str) -> str {
+    for route in req.routes {
+        if href.starts_with(route.internal) {
+            return "${route.external}${href[route.internal.len()..href.len()]}"
+        }
+    }
+    href.clone()
+}
+
+test "calendar slugs preserve internal paths, reports and device grants" {
+    let store=initial_store(1)
+    let a=digest("first")
+    let b=digest("second")
+    store.items[3].identity=a.clone()
+    store.items.push(Item {href:"/protonsync/calendar-2/",parent:"/protonsync/",title:"Second",kind:"calendar",identity:b.clone()})
+    let raw="{\"$b\":\"second-calendar\",\"$a\":\"first-calendar\"}"
+    let home=Request {method:"PROPFIND",path:"/protonsync/",depth:"1",access:"calendar"}
+    route_calendars(mut home,store,raw)
+    let xml=dispatch(mut store,home,"")
+    assert xml.contains("/protonsync/first-calendar/") && xml.contains("/protonsync/second-calendar/")
+    assert !xml.contains("/protonsync/default/") && !xml.contains("/protonsync/calendar-2/")
+    let req=Request {method:"REPORT",path:"/protonsync/first-calendar/",access:"calendar",depth:"1"}
+    route_calendars(mut req,store,raw)
+    assert req.path=="/protonsync/default/"
+    let body=r#"<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><D:getetag/></D:prop><D:href>/protonsync/first-calendar/e1.ics</D:href></C:calendar-multiget>"#
+    let result=dispatch(mut store,req,body)
+    assert result.contains("fixture-e1-v1") && result.contains("/first-calendar/e1.ics")
+    assert dispatch(mut store,req,body.replace("first-calendar","second-calendar")).contains("403 Forbidden")
+    let old=Request {method:"GET",path:"/protonsync/default/e1.ics",access:"calendar"}
+    route_calendars(mut old,store,raw)
+    let get=Request {method:"GET",path:"/protonsync/first-calendar/e1.ics",access:"calendar"}
+    route_calendars(mut get,store,raw)
+    assert dispatch(mut store,get,"")==dispatch(mut store,old,"") && dispatch(mut store,get,"").contains("BEGIN:VEVENT")
+    for bad in ["contacts","calendar-2","default","../bad","a%2fb","a?b","first-calendar"] {
+        let check=Request {method:"PROPFIND",path:"/protonsync/"}
+        route_calendars(mut check,store,raw.replace("second-calendar",bad))
+        assert check.routes.is_empty()
+    }
+    restrict_store(mut store,Device {authorization_sha256:digest("test"),scope:"calendar",calendar_identities:[a.clone()]})
+    let denied=Request {method:"PUT",path:"/protonsync/second-calendar/x.ics"}
+    route_calendars(mut denied,store,raw)
+    assert !can_send_event("calendar-write",denied.path,"PUT",true)
+}

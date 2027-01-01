@@ -1,0 +1,54 @@
+namespace proton
+
+// Retain only owner-issued receipts. No provider ID, body or recipient list
+// is accepted as cancellation authority, and no receipt survives a restart.
+struct ScheduledReceipt {
+    handle:str, id:str, sender:str, subject:str, stamp:u64,
+}
+
+fn remember_scheduled(mut a:Account,id:str,sender:str,subject:str,stamp:u64) -> str {
+    a.serial+=1
+    let handle=fixture_digest("${a.seed}:scheduled:${a.serial}:$id")
+    let item=ScheduledReceipt {handle:handle.clone(),id:id.clone(),sender:sender.clone(),subject:subject.clone(),stamp}
+    if a.scheduled.len()<100 {a.scheduled.push(move item)}
+    else {
+        let oldest=0u64
+        for i in 1..a.scheduled.len() {
+            if a.scheduled[i].stamp<a.scheduled[oldest].stamp {oldest=i}
+        }
+        a.scheduled[oldest]=move item
+    }
+    move handle
+}
+
+fn cancel_scheduled(mut a:Account,args:std.json.DocNode) -> str needs { std.sys.Clock,std.sys.Random,ProtonCurl } {
+    let prior=a.mail_review.clone()
+    a.mail_review=RuleReview {}
+    if !owner_fields(args,["sender","cancellation_handle","confirmation"]) {return "null"}
+    let sender=provider_string(args,"sender")
+    let handle=provider_string(args,"cancellation_handle")
+    let token=provider_string(args,"confirmation")
+    if handle.len()!=64 || !a.senders.contains(sender) {return "null"}
+    let now=mail_now_ms()
+    if now==0 {return "null"}
+    for i in 0..a.scheduled.len() {
+        let item=a.scheduled[i].clone()
+        if !std.crypto.ct_eq(item.handle,handle) {continue}
+        if item.sender!=sender || !valid_message_id(item.id) || item.stamp*1000<=now {return "null"}
+        let details="\"sender\":${quoted(sender)},\"subject\":${quoted(item.subject)},\"delivery_time\":${item.stamp},\"action\":\"cancel\""
+        let snapshot=fixture_digest("cancel:${a.expected}:$handle:$details")
+        if token=="" {
+            let nonce=owner_nonce() ?? return "null"
+            a.mail_review=RuleReview {token:nonce.clone(),snapshot:move snapshot,until:std.perf.now_ns()+300000000000}
+            return "{$details,\"requires_confirmation\":true,\"confirmation\":\"$nonce\",\"expires_in\":300}"
+        }
+        if !review_valid(prior,std.perf.now_ns(),token,snapshot) {return "null"}
+        // Consume the receipt even if the response is lost.
+        a.scheduled[i].handle=""
+        a.scheduled[i].stamp=0
+        let reply=http_write(a.uid,a.access,"POST","/mail/v4/messages/${item.id}/cancel_send","{}")
+        if !successful(reply) {return "null"}
+        return r#"{"cancellation_accepted":true}"#
+    }
+    "null"
+}

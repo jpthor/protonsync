@@ -12,7 +12,7 @@ import (
 // Only the selected attachment may be decrypted under this grant.
 func TestAttachmentOnly(t *testing.T) {
 	scope := record{"grants": []string{"attachments"}, "folders": []string{"INBOX", "Sent"}}
-	_, write, call := startContactFixture(t, scope, func(write func(string, record), ring *pgp.KeyRing) {
+	dir, write, call := startContactFixture(t, scope, func(write func(string, record), ring *pgp.KeyRing) {
 		encrypted := fixture[*pgp.PGPMessage](t)(ring.Encrypt(pgp.NewPlainMessageFromString("example text"), nil))
 		split := fixture[*pgp.PGPSplitMessage](t)(encrypted.SplitMessage())
 		write("attachment.json", record{"Code": 1000, "Data": split.GetBinaryDataPacket()})
@@ -37,6 +37,22 @@ func TestAttachmentOnly(t *testing.T) {
 	req := record{"folder": "INBOX", "message_id": id}
 	if call("read_email", req) != nil {
 		t.Fatal("mail body readable")
+	}
+	for _, remote := range []bool{false, true} {
+		t.Run(map[bool]string{true: "family", false: "stdio"}[remote], func(t *testing.T) {
+			mcp := featureClient(t, dir, record{"grants": []string{"attachments"}, "folders": []string{"INBOX", "Sent"}, "services": []string{}}, remote)
+			mcp("read_email", req, false)
+			mcp("read_email_headers", req, false)
+			files := mcp("list_attachments", req, true)["attachments"].([]any)
+			if len(files) != 3 {
+				t.Fatal("wrong attachment count")
+			}
+			selected := record{"message_id": id, "number": files[0].(record)["number"]}
+			if mcp("read_attachment", selected, true)["body"] != "example text" || mcp("download_attachment", selected, true)["base64"] != base64.StdEncoding.EncodeToString([]byte("example text")) {
+				t.Fatal("MCP failed attachment round trip")
+			}
+			mcp("save_attachment", record{"message_id": id, "number": 1, "path": "test.txt"}, false)
+		})
 	}
 	req["number"] = 1
 	if call("read_attachment", req)["body"] != "example text" || call("download_attachment", req)["base64"] != base64.StdEncoding.EncodeToString([]byte("example text")) {

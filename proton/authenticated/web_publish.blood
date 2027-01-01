@@ -1,13 +1,14 @@
 namespace proton
 
 struct JoinGrant {
+    mail_admin:bool=false,calendar_admin:bool=false,
     agent:bool=false,mail:bool=false,send:bool=false,contacts:bool=false,
     calendar:bool=false,drive:bool=false,iphone:bool=false,android:bool=false,
     email_setup:bool=false,setup_link:bool=false,phone_calendar:bool=false,selected:Vec<str>=[],
 }
 
 priv fn join_grant(req:std.json.DocNode,inventory:OwnerInventory) -> Option<JoinGrant> {
-    let keys:Vec<str>=["mail","drive","calendar","contacts","iphone","android","phone_calendar","email_setup","setup_link"]
+    let keys:Vec<str>=["mail_admin","calendar_admin","mail","drive","calendar","contacts","iphone","android","phone_calendar","email_setup","setup_link"]
     let permissions=req.get("permissions") ?? return .None
     if !owner_fields(permissions,keys) {return .None}
     for key in keys {
@@ -17,6 +18,9 @@ priv fn join_grant(req:std.json.DocNode,inventory:OwnerInventory) -> Option<Join
         calendar:provider_bool(permissions,"calendar"),drive:provider_bool(permissions,"drive"),
         iphone:provider_bool(permissions,"iphone"),android:provider_bool(permissions,"android"),
         setup_link:provider_bool(permissions,"setup_link"),email_setup:provider_bool(permissions,"email_setup"),phone_calendar:provider_bool(permissions,"phone_calendar")}
+    plan.mail_admin=provider_bool(permissions,"mail_admin")
+    plan.calendar_admin=provider_bool(permissions,"calendar_admin")
+    if (plan.mail_admin && !plan.mail) || (plan.calendar_admin && !plan.calendar) {return .None}
     plan.agent=plan.mail || plan.drive || plan.calendar || plan.contacts
     if plan.setup_link && !plan.agent || plan.email_setup && !plan.iphone && !plan.setup_link {return .None}
     let phones=plan.iphone || plan.android
@@ -43,6 +47,7 @@ priv fn join_profile(site:JoinSite,s:JoinState,g:JoinGrant) -> str {
         grants.push("empty_trash")
         grants.push("empty_spam")
         if g.send {grants.push("send");grants.push("draft")}
+        if g.mail_admin {grants.push("filters");grants.push("schedule")}
     }
     let senders=if g.send {"[${quoted(s.a.address)}]"} else {"[]"}
     let folders=if g.mail {"[\"INBOX\",\"Sent\",\"Drafts\",\"Archive\",\"Trash\",\"Spam\"]"} else {"[\"INBOX\"]"}
@@ -61,6 +66,7 @@ priv fn join_profile(site:JoinSite,s:JoinState,g:JoinGrant) -> str {
         let aliases:Vec<str>=[]
         for i in 1..g.selected.len() {aliases.push("\"calendar-${i+1}\":${quoted(g.selected[i])}")}
         let rsvp=g.calendar && g.send
+        if g.calendar_admin {result.push(",\"worker_calendar_admin\":true")}
         result.push(",\"calendar_id\":${quoted(g.selected[0])},\"calendars\":{${std.text.join(aliases,",")}},\"worker_calendar\":${g.calendar},\"calendar_write\":${g.phone_calendar},\"calendar_delete\":${g.phone_calendar},\"worker_event_create\":${g.calendar},\"worker_event_edit\":${g.calendar},\"worker_event_delete\":${g.calendar},\"worker_rsvp\":$rsvp")
     }
     result.push("}")
@@ -101,7 +107,9 @@ priv fn join_dav(site:JoinSite,s:JoinState,a:Account,g:JoinGrant,now:i64) -> Opt
     for device in ["iphone","android"] {
         if device=="iphone" && !g.iphone || device=="android" && !g.android {continue}
         let secret=owner_nonce() ?? return .None
-        let header="Basic ${std.enc.base64_str(std.bytes.of_str("${site.label}:$secret"),.Standard)}"
+        let user=std.text.ascii_lower_str(a.address)
+        if !family_agent_address(user) {return .None}
+        let header="Basic ${std.enc.base64_str(std.bytes.of_str("$user:$secret"),.Standard)}"
         let hash=fixture_digest(header)
         devices.push("{\"label\":\"$device\",\"authorization_sha256\":\"$hash\",\"scope\":\"$scope\"$extra}")
         credentials.push("\"$device\":\"$secret\"")
@@ -254,6 +262,7 @@ fn join_approve(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
         let meta=owner_metadata(s.a,false,false) ?? return ""
         g.send=g.mail && meta.senders.contains(s.a.address)
         if g.email_setup && !meta.senders.contains(s.a.address) {return ""}
+        if g.mail_admin && !g.send {return ""}
     }
     let now=join_now()
     let digest=""
@@ -282,7 +291,10 @@ fn join_approve(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
     if home_status=="used" {return r#"{"step":"used"}"#}
     if home_status=="blocked" {return join_publish_fail("blocked")}
     let expiry=now+7776000
-    let out="{\"step\":\"done\",\"username\":${quoted(site.label)},\"dav\":\"https://${site.dav}\",\"mcp\":\"https://${site.mcp}/mcp/${site.label}\""
+    let phone_user=std.text.ascii_lower_str(s.a.address)
+    if (g.iphone || g.android) && !family_agent_address(phone_user) {return join_publish_fail("dav")}
+    let shown_user=if g.iphone || g.android {phone_user.clone()} else {site.label.clone()}
+    let out="{\"step\":\"done\",\"username\":${quoted(shown_user)},\"dav\":\"https://${site.dav}\",\"mcp\":\"https://${site.mcp}/mcp/${site.label}\""
     let stage=std.os.temp_dir(std.path.normalize("${site.home}/.."),"join")?
     let published=false
     let granted=false
@@ -305,7 +317,7 @@ fn join_approve(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
         if g.iphone {
             s.profile=owner_nonce()?
             // Render once so both copies have identical account UUIDs.
-            let xml=iphone_xml(site,g.phone_calendar)
+            let xml=iphone_xml(site,g.phone_calendar,phone_user)
             if xml=="" {return join_publish_fail("profile")}
             let grant="${fixture_digest(s.profile)}|${now+900}|$xml"
             if !join_write("$stage/iphone-profile",grant,false)? {return join_publish_fail("profile")}
@@ -403,7 +415,7 @@ fn join_claim(site:JoinSite,req:std.json.DocNode,now:u64) -> str
 // identity is scoped to this terminating web process, never to the worker.
 fn join_setup_email(site:JoinSite,mut s:JoinState)
     needs {std.sys.Random,std.sys.Clock,std.os.Libc,std.sys.Env,std.sys.Process,std.sys.Stdio,PrivateOwner,Vault,ProtonCurl} {
-    let address=s.a.address.clone()
+    let address=std.text.ascii_lower_str(s.a.address)
     if !family_agent_address(address) || site.label!="family-${fixture_digest(address)[0..16]}" {return}
     let xml=""
     let body=""
@@ -421,6 +433,9 @@ fn join_setup_email(site:JoinSite,mut s:JoinState)
         body.push("Copy the two lines below to your own Grok in a private chat. Anyone with the link can claim your approved access once within 72 hours.\n\nConnect me to ProtonSync\n${s.bot_link}")
     }
     if body=="" {return}
+    if std.os.exists("${site.home}/config.json") ?? false {
+        body.push("\nPhone username: $address\n")
+    }
     let email=quoted(address)
     let message=obj("{\"sender\":$email,\"recipients\":[$email],\"subject\":\"Your ProtonSync setup\",\"body\":${quoted(body)}}")
     s.a.senders=[address.clone()]

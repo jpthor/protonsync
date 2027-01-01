@@ -4,6 +4,7 @@ struct Fault { key:str, status:u64, stamp:i64 }
 struct CollectionHealth {
     name:str,
     phase:str="loading",
+    all_dates:bool=false,
     retry:i64=0,
     records:u64=0,
     scan:i64=0,
@@ -80,6 +81,7 @@ fn health_record(data:Vec<CollectionHealth>,marker:str) -> str {
         let body="\"phase\":\"${s.phase}\",\"records\":${s.records},\"scan\":${s.scan},\"report\":${s.report},\"write\":${s.write}"
         body.push(",\"step\":${s.step},\"pages\":${s.pages},\"error\":\"$err\",\"retry\":${s.retry},\"blocked\":${s.blocked},\"groups\":${s.groups},\"conflicts\":${std.json.encode(s.conflicts)}")
         body.push(",\"failed\":${s.faults.len()},\"overflow\":${s.overflow},\"recent\":[${std.text.join(recent,",")}]")
+        if s.name!="contacts" {body.push(",\"all_dates\":${s.all_dates}")}
         rows.push("${std.json.encode(s.name)}:{$body}")
     }
     "{\"instance\":\"$marker\",\"collections\":{${std.text.join(rows,",")}}}"

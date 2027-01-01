@@ -47,11 +47,20 @@ fn read_series(mut a:Account, path:str, body:str) -> Option<SeriesSnapshot> need
     if !body.contains("\r\nRRULE:") {return .Some(move current)}
     let bounds=(a.handles.get("range:$path") ?? "").split(":")
     if bounds.len()!=2 {return .Some(move current)}
+    if bounds[0]=="all" {
+        if bounds[1]=="" {return .Some(move current)}
+        return expand_series(mut a,body,bounds[1].split(","),PhoneScan {})
+    }
     let lo=std.num.parse_u64(bounds[0]) ?? return .None
     let hi=std.num.parse_u64(bounds[1]) ?? return .None
+    let ids=detached_ids(mut a,lo,hi) ?? return .None
+    expand_series(mut a,body,ids,PhoneScan {})
+}
+
+fn expand_series(mut a:Account,body:str,ids:Vec<str>,scan:PhoneScan) -> Option<SeriesSnapshot> needs {Vault,ProtonCurl,std.sys.Random} {
+    let current=SeriesSnapshot {content:body.clone()}
     let uid=submitted_uid(body)
     let cal=a.calendar.clone()
-    let ids=detached_ids(mut a,lo,hi) ?? return .None
     let seen=Set.new<str>()
     let hashes=""
     let size=0u64
@@ -59,7 +68,14 @@ fn read_series(mut a:Account, path:str, body:str) -> Option<SeriesSnapshot> need
     if !body.ends_with(finish) {return .None}
     let aggregate=body[0..body.len()-finish.len()].clone()
     for id in ids {
-        let raw=fetch(mut a,"/calendar/v1/$cal/events/$id")
+        let raw=""
+        if scan.ids.is_empty() {
+            raw=fetch(mut a,"/calendar/v1/$cal/events/$id")
+        } else {
+            for i in 0..scan.ids.len() {
+                if scan.ids[i]==id {raw=scan.records[i].clone();break}
+            }
+        }
         let doc=obj(raw)
         if doc.is_empty() {return .None}
         let record=doc.root().get("Event") ?? return .None

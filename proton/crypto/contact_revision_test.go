@@ -50,6 +50,8 @@ func TestContactRevisionRecovery(t *testing.T) {
 	}
 	check("Initial")
 	first := lease
+	// A batch arriving after the old lease must still avoid the provider.
+	time.Sleep(5100 * time.Millisecond)
 	args["report_lease"] = first
 	if r := call("contact_snapshot", args); r["unchanged"] != true || r["report_lease"] != first || r["cards"] != nil || r["account_identity"] != args["account_identity"] {
 		t.Fatal("current lease was not confirmed")

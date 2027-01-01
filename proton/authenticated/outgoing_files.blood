@@ -69,8 +69,9 @@ fn prepare_uploads(mut a: Account, args: std.json.DocNode, bytes: u64, auth: str
             let encoded = provider_string(doc.root(),"base64")
             total += encoded.len()
             if total>5242880 { return .None }
-            let parts = path.split("/")
-            let .Some(file) = protect_file(auth,parts[parts.len()-1],"application/octet-stream",encoded) else { return .None }
+            let name=attachment_filename(args,path)
+            let mime=mail_upload_mime(provider_string(doc.root(),"type"))
+            let .Some(file) = protect_file(auth,name,mime,encoded) else { return .None }
             out.push(move file)
         }
     }
@@ -114,7 +115,8 @@ fn receive_attachment(mut a: Account, op: str, args: std.json.DocNode) -> str ne
     let save = op=="save_attachment"
     let text = op=="read_attachment"
     if !text && !save && op!="download_attachment" { return "null" }
-    if !owner_fields(args,["message_id","folder","number","path"]) || save!=args.get("path").is_some() { return "null" }
+    if text && !owner_fields(args,["message_id","folder","number","offset"]) {return "null"}
+    if !text && !owner_fields(args,["message_id","folder","number","path"]) || save!=args.get("path").is_some() { return "null" }
     let path = provider_string(args,"path")
     if save && (a.drive_root=="" || !safe_path(path) || !a.drive_grants.contains("upload")) { return "null" }
     let number = unsigned_arg(args,"number",0)
@@ -153,12 +155,16 @@ fn receive_attachment(mut a: Account, op: str, args: std.json.DocNode) -> str ne
     let encoded=std.json.decode<str>(raw) ?? return "null"
     if save {
         if encoded=="" { return "null" }
-        return drive_store_file(mut a,path,encoded,"application/octet-stream")
+        return drive_store_file(mut a,path,encoded,mail_upload_mime(mime))
     }
-    attachment_content(name,mime,encoded,text)
+    attachment_page(name,mime,encoded,text,unsigned_arg(args,"offset",0))
 }
 
 fn attachment_content(name:str,mime:str,encoded:str,text:bool) -> str {
+    attachment_page(name,mime,encoded,text,0)
+}
+
+fn attachment_page(name:str,mime:str,encoded:str,text:bool,offset:u64) -> str {
     let bytes=std.enc.base64_decode_vec(encoded,.Standard) ?? return "null"
     if bytes.len()>5242880 {return "null"}
     let prefix="{\"name\":${quoted(name)},\"type\":${quoted(mime)},"
@@ -169,13 +175,20 @@ fn attachment_content(name:str,mime:str,encoded:str,text:bool) -> str {
     let body=std.text.from_utf8_slice(bytes.view_of()) ?? return "null"
     if body.contains("\x00") {return "null"}
     let start=if body.starts_with(std.text.from_scalar(0xfeff)) {3u64} else {0u64}
+    let skip=0u64
+    while start<body.len() && skip<offset {
+        start+=std.text.scalar_len(body.byte(start))
+        skip+=1
+    }
+    if skip!=offset {return "null"}
     let end=start
     let count=0u64
     while end<body.len() && count<12000 {
         end+=std.text.scalar_len(body.byte(end))
         count+=1
     }
-    "$prefix\"body\":${quoted(body[start..end])},\"truncated\":${end<body.len()}}"
+    let next=if end<body.len() {",\"next_offset\":${offset+count}"} else {""}
+    "$prefix\"body\":${quoted(body[start..end])},\"truncated\":${end<body.len()}$next}"
 }
 
 test "outgoing attachment codec validates the full text before limiting Unicode scalars" {
@@ -183,6 +196,9 @@ test "outgoing attachment codec validates the full text before limiting Unicode 
     let raw="${std.text.from_scalar(0xfeff)}${sample}☃"
     let value=obj(attachment_content("n","text/plain",std.enc.base64_str(raw,.Standard),true))
     assert provider_string(value.root(),"body")==sample && provider_bool(value.root(),"truncated")
+    assert unsigned_arg(value.root(),"next_offset",0)==12000
+    let final=obj(attachment_page("n","text/plain",std.enc.base64_str(raw,.Standard),true,12000))
+    assert provider_string(final.root(),"body")=="☃" && !final.root().get("next_offset").is_some()
     assert attachment_content("n","text/plain","AA==",true)=="null"
     assert attachment_content("n","text/plain","/w==",true)=="null"
     let digest=obj(attachment_content("n","application/octet-stream","YWJj",false))

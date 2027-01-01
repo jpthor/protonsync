@@ -10,7 +10,7 @@ for path in install stage.sh offline.sh remote.sh protonsync-mcp libexec/protons
 done
 for path in LICENSE NOTICE licenses/{ProtonSync-LICENSE,ProtonSync-NOTICE,LICENSE,Portal-GPL-3,Portal-NOTICE} \
     README.md ENROLLMENT.md CONNECTOR.md mcp.example.json remote.example.yaml portal/{join.css,index-join.html,join.js,protonsync-grok.mjs} Caddyfile \
-    native/{README,COVERAGE,AUDIT,UPGRADE,RECOVERY,IMPORT,CONTAINER,REMOTE}.md proton/{AUTHENTICATED,ENROLLMENT}.md \
+    native/{README,COVERAGE,AUDIT,UPGRADE,RECOVERY,IMPORT,CONTAINER,REMOTE,FEATURES}.md native/FEATURES.csv proton/{AUTHENTICATED,ENROLLMENT}.md \
     proton/transport/{README,CALENDAR,DRIVE,FAMILY,OUTGOING}.md proton/aliases/README.md \
     dav-blood/README.md dav-blood/deploy/example.toml \
     systemd/user/protonsync-{auth.service,auth@.service,dav-blood.service,aliases.socket,aliases@.service} \

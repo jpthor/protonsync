@@ -1,0 +1,111 @@
+namespace proton
+
+// One short-lived upload per account. Keep encrypted draft metadata and
+// provider receipts in the owner only. Never buffer the file across calls.
+struct DriveUploadState {
+    transfer:str="", path:str="", mime:str="", binding:str="", until:u64=0,
+    total:u64=0, sent:u64=0, draft:str="", id:str="", rev:str="", code:str="",
+    hashes:Vec<str>=[], receipts:Vec<str>=[],
+}
+
+priv fn drive_progress(s:DriveUploadState) -> str {
+    let finished=s.sent==s.total
+    let next=if finished {0u64} else {s.sent/4194304+1}
+    "{\"transfer\":${quoted(s.transfer)},\"next_block\":$next,\"accepted_bytes\":${s.sent},\"committed\":$finished,\"verified\":false}"
+}
+
+fn drive_upload_block(mut a:Account,args:std.json.DocNode) -> str needs {Vault,ProtonCurl,std.sys.Random} {
+    if !owner_fields(args,["path","total_bytes","mime_type","transfer","block","content_base64"]) {return "null"}
+    for field in ["path","mime_type","transfer","content_base64"] {
+        if args.get(field) is .Some(v) && !v.is_str() {return "null"}
+    }
+    if args.get("block") is .Some(v) && v.as_u64().is_none() {return "null"}
+    let index=unsigned_arg(args,"block",0)
+    let total=unsigned_arg(args,"total_bytes",0)
+    let transfer=provider_string(args,"transfer")
+    let path=provider_string(args,"path")
+    let mime=provider_string(args,"mime_type")
+    let encoded=provider_string(args,"content_base64")
+    if total==0 || total>134217728 || !drive_mime_type(mime) {return "null"}
+    let .Some((folder,name))=drive_split(path) else {return "null"}
+    let now=std.perf.now_ns()
+    if now>=a.drive_upload_state.until {a.drive_upload_state=DriveUploadState {}}
+    let state=a.drive_upload_state.clone()
+    if transfer=="" {
+        if index!=0 || encoded!="" || state.sent!=state.total {return "null"}
+    } else {
+        if !std.crypto.ct_eq(transfer,state.transfer) || state.path!=path || state.mime!=mime || state.total!=total {return "null"}
+        if index==0 && encoded=="" {return drive_progress(state)}
+        if state.sent>=total || index!=state.sent/4194304+1 || encoded.len()>5592408 {return "null"}
+        let bytes=std.enc.base64_decode_vec(encoded,.Standard) ?? return "null"
+        defer bytes.zeroize()
+        if bytes.len()!=std.num.min(4194304u64,total-state.sent) {return "null"}
+    }
+    let .Some(parent)=drive_folder(mut a,folder) else {return "null"}
+    let bind:Vec<str>=[a.seed.clone(),a.expected.clone(),parent.share.clone(),parent.volume.clone(),parent.id.clone(),parent.email.clone()]
+    let binding=fixture_digest(std.json.encode(bind))
+    if transfer!="" && binding!=state.binding {return "null"}
+    let .Some(rows)=drive_children(mut a,parent) else {return "null"}
+    for row in rows {if filter_fold(row.name)==filter_fold(name) {return "null"}}
+    if transfer=="" {
+        let token=owner_nonce() ?? return "null"
+        a.drive_upload_state=DriveUploadState {transfer:move token,path:move path,mime:move mime,total,binding:move binding,until:now+600000000000}
+        return drive_progress(a.drive_upload_state)
+    }
+    // Invalidate the cursor before any possible mutation. A timeout may
+    // leave an uncommitted draft. Never assume a replay would be safe.
+    a.drive_upload_state=DriveUploadState {}
+    let failed=r#"{"write_error":"drive-block"}"#
+    let base="/drive/shares/${parent.share}"
+    if index==1 {
+        state.draft=drive_new(parent,name,"file")
+        let fields=state.draft.clone()
+        if !fields.starts_with("{") {return "null"}
+        let body="{\"ParentLinkID\":${quoted(parent.id)},\"SignatureAddress\":${quoted(parent.email)},\"MIMEType\":${quoted(mime)},${fields[1..fields.len()]}"
+        let created=obj(drive_api(mut a,"$base/files","POST",body))
+        if created.is_empty() {return failed}
+        let .Some(file)=created.root().get("File") else {return failed}
+        state.id=provider_string(file,"ID")
+        state.rev=provider_string(file,"RevisionID")
+        if !valid_handle(state.id) || !valid_handle(state.rev) {return failed}
+        let verify=obj(drive_api(mut a,"$base/links/${state.id}/revisions/${state.rev}/verification","GET",""))
+        if verify.is_empty() {return failed}
+        state.code=provider_string(verify.root(),"VerificationCode")
+    }
+    let draft=obj(state.draft)
+    if draft.is_empty() {return failed}
+    let packet=provider_string(draft.root(),"ContentKeyPacket")
+    let node=drive_child_key(parent,draft.root())
+    let .Some(data)=drive_seal_blocks(encoded,state.code,node,parent.signer,packet,index-1) else {return failed}
+    if data.encrypted.len()!=1 {return failed}
+    let info=obj(data.info)
+    if info.is_empty() {return failed}
+    let .Some(block)=info.root().at(0) else {return failed}
+    state.hashes.push(provider_string(block,"Hash"))
+    let register="{\"AddressID\":${quoted(parent.address_id)},\"ShareID\":${quoted(parent.share)},\"LinkID\":${quoted(state.id)},\"RevisionID\":${quoted(state.rev)},\"BlockList\":${data.info}}"
+    let upload=obj(drive_api(mut a,"/drive/blocks","POST",register))
+    if upload.is_empty() {return failed}
+    let .Some(links)=upload.root().get("UploadLinks") else {return failed}
+    if !links.is_array() || links.len()!=1 {return failed}
+    let .Some(link)=links.at(0) else {return failed}
+    if drive_block(link,data.encrypted[0])!="ok" {return failed}
+    state.receipts.push("{\"Index\":$index,\"Token\":${quoted(provider_string(link,"Token"))}}")
+    state.sent=std.num.min(total,state.sent+4194304)
+    if state.sent==total {
+        let ordered=std.bytes.Bytes.new()
+        for digest in state.hashes {
+            let bytes=std.enc.base64_decode_vec(digest,.Standard) ?? return failed
+            if bytes.len()!=32 {return failed}
+            ordered.push_bytes(bytes.view_of())
+        }
+        let manifest=std.enc.base64_str(ordered.view_of(),.Standard)
+        let signature=drive_rpc("sign","\"Node\":${parent.signer},\"Block\":\"$manifest\"")
+        if signature=="" {return failed}
+        let commit="{\"BlockList\":[${std.text.join(state.receipts,",")}],\"State\":1,\"ManifestSignature\":${quoted(signature)},\"SignatureAddress\":${quoted(parent.email)}}"
+        if !drive_success(drive_api(mut a,"$base/files/${state.id}/revisions/${state.rev}","PUT",commit),state.id) {return failed}
+        state=DriveUploadState {transfer:move transfer,path:move path,mime:move mime,total,sent:total}
+    }
+    state.until=std.perf.now_ns()+600000000000
+    a.drive_upload_state=move state
+    drive_progress(a.drive_upload_state)
+}

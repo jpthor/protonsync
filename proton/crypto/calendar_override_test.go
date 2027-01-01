@@ -30,7 +30,7 @@ func TestCalendarOverride(t *testing.T) { calendarFixture(t, "") }
 // Synthetic iOS Simulator uploads. Replay through the real DAV listener,
 // account process, event sealing, provider response and decrypted GET.
 func TestPhoneCalendar(t *testing.T) {
-	for _, name := range []string{"timed", "all-day"} {
+	for _, name := range []string{"timed", "all-day", "future", "historic", "crossing"} {
 		t.Run(name, func(t *testing.T) { calendarFixture(t, name) })
 	}
 }
@@ -84,6 +84,14 @@ func calendarFixture(t *testing.T, phone string) {
 		config["calendars"] = []record{{"alias": "default", "identity": id, "title": "Test", "color": "123456"}}
 		config["devices"].([]record)[0]["calendar_identities"] = []string{id}
 	}
+	family := phone == "future" || phone == "historic" || phone == "crossing"
+	if family {
+		config["start"] = "20261201T000000Z"
+		config["end"] = "20261231T000000Z"
+		config["devices"].([]record)[0]["label"] = "iphone"
+		save("fixture_count", record{"Code": 1000, "Total": 0})
+		save("fixture_ids", record{"Code": 1000, "IDs": []string{}})
+	}
 	save("config", config)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	t.Cleanup(cancel)
@@ -109,7 +117,11 @@ func calendarFixture(t *testing.T, phone string) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	out := launch(dav, "PROTONSYNC_DAV_CONFIG_DIR="+dir)
+	env := []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir}
+	if family {
+		env = append(env, "PROTONSYNC_DAV_FAMILY=1")
+	}
+	out := launch(dav, env...)
 	line := fixture[string](t)(bufio.NewReader(out).ReadString('\n'))
 	port := fixture[uint64](t)(strconv.ParseUint(strings.TrimSpace(line), 10, 16))
 	url := fmt.Sprintf("http://127.0.0.1:%d/protonsync/default/%s.ics", port, digest("e1"))
@@ -251,6 +263,15 @@ END:VCALENDAR
 			trigger, start = "PT9H", "DTSTART;VALUE=DATE:20261224"
 			row = record{"ID": "e1", "StartTime": 1798070400, "EndTime": 1798156800, "FullDay": 1}
 		}
+		if family {
+			day := map[string]string{"future": "20280201", "historic": "20220303", "crossing": "20261231"}[phone]
+			body = strings.ReplaceAll(body, "20261224", day)
+			start = strings.ReplaceAll(start, "20261224", day)
+			if phone == "crossing" {
+				body = strings.NewReplacer("20261231T160000", "20261231T033000", "20261231T170000", "20261231T043000").Replace(body)
+				start = strings.ReplaceAll(start, "20261231T160000", "20261231T033000")
+			}
+		}
 		body = strings.ReplaceAll(body, "\n", "\r\n")
 		url = fmt.Sprintf("http://127.0.0.1:%d/protonsync/default/phone.ics", port)
 		request(strings.Replace(body, "ACTION:DISPLAY", "ACTION:EMAIL", 1), "*", 400)
@@ -275,6 +296,10 @@ END:VCALENDAR
 		stored["Notifications"] = created["Event"].(record)["Notifications"]
 		save("event", record{"Code": 1000, "Event": stored})
 		save("events", record{"Code": 1000, "More": 0, "Events": []record{row}})
+		if family {
+			save("fixture_count", record{"Code": 1000, "Total": 1})
+			save("fixture_ids", record{"Code": 1000, "IDs": []string{"e1"}})
+		}
 		value, tag := request("", "", 200)
 		for _, part := range []string{start, "TRIGGER:" + trigger, "SUMMARY:Offline QA", "TRANSP:OPAQUE", "X-APPLE-CREATOR-IDENTITY:org.example.offline.Lab", "LAST-MODIFIED:"} {
 			if !strings.Contains(value, part) {
@@ -342,6 +367,14 @@ END:VCALENDAR
 			t.Fatal(err)
 		}
 		return answer
+	}
+	// The family export must join detached records independently of order,
+	// and must produce the same representation as the bounded reader.
+	save("fixture_count", record{"Code": 1000, "Total": 2})
+	save("fixture_ids", record{"Code": 1000, "IDs": []string{"detached-one", "e1"}})
+	export := bound("phone_export", record{})
+	if export["complete"] != true || export["total"] != float64(1) || export["items"].([]any)[0].(record)["content"] != value {
+		t.Fatal("detached occurrence lost in family export")
 	}
 	page := bound("calendar", record{"calendar": "default", "start": "20261224T000000Z", "end": "20261225T000000Z", "limit": 10, "offset": 0})
 	handle := page["items"].([]any)[0].(record)["event_id"]

@@ -1,0 +1,163 @@
+namespace proton
+
+// A projection of reported evidence only. Never feed this into authorization,
+// automatic replies, or invitation approval. Keep disjoint results per hop.
+struct MailEvidence {
+    auth:Vec<str>=[], received:Vec<str>=[], domains:Vec<str>=[],
+    replies:Vec<str>=[], paths:Vec<str>=[], ids:Vec<str>=[], partial:bool=false,
+}
+
+priv fn evidence_tag(part:str) -> str {
+    let value=std.text.ascii_lower_str(part.trim().replace("\t"," "))
+    // Parse only a leading method=result. Do not scan comments for "pass".
+    if value.starts_with("(") {return ""}
+    let pair=std.text.splitn(value,"=",2)
+    if pair.len()!=2 {return ""}
+    let method=pair[0].trim()
+    if method!="spf" && method!="dkim" && method!="dmarc" {return ""}
+    let result=pair[1].trim().split(" ")[0]
+    match result {
+        "pass" | "fail" | "softfail" | "none" | "neutral" | "temperror" | "permerror" | "policy" =>
+            "{\"method\":\"$method\",\"result\":\"$result\"}",
+        _=>"",
+    }
+}
+
+priv fn evidence_add(mut e:MailEvidence,key:str,raw:str) {
+    if key!="authentication-results" && key!="dkim-signature" && key!="received" &&
+       key!="reply-to" && key!="return-path" && key!="message-id" {return}
+    if raw.len()>8192 {e.partial=true;return}
+    let value=raw.replace("\r\n "," ").replace("\r\n\t"," ").replace("\t"," ").trim()
+    if value=="" || clean_text(value,8192)!=value {e.partial=true;return}
+    if key=="dkim-signature" {
+        if e.domains.len()>=8 {e.partial=true;return}
+        for tag in value.split(";") {
+            let pair=std.text.splitn(tag,"=",2)
+            if pair.len()!=2 || std.text.ascii_lower_str(pair[0].trim())!="d" {continue}
+            let domain=pair[1].trim()
+            if domain=="" || domain.len()>253 {e.partial=true;return}
+            for c in std.bytes.of_str(domain) {
+                if !std.text.is_ascii_alnum(c) && c!='.' && c!='-' {e.partial=true;return}
+            }
+            e.domains.push(domain.clone())
+            return
+        }
+        e.partial=true
+        return
+    }
+    let line=clean_text(value,1024)
+    if line!=value {e.partial=true}
+    if key=="authentication-results" && e.auth.len()<6 {
+        let claims:Vec<str>=[]
+        // A semicolon inside a comment or quoted string isn't a separator.
+        // Retain complex headers verbatim without trying to infer results.
+        let simple=line==value && !line.contains("(") && !line.contains(")") && !line.contains("\"")
+        let parts=if simple {line.split(";")} else {"".split(";")}
+        for i in 1..parts.len() {
+            let result=evidence_tag(parts[i])
+            if result!="" {
+                if claims.len()>=12 {e.partial=true;break}
+                claims.push(move result)
+            }
+        }
+        e.auth.push("{\"value\":${quoted(line)},\"reported\":[${std.text.join(claims,",")}]}")
+    } else if key=="received" && e.received.len()<12 {e.received.push(move line)}
+    else if key=="reply-to" && e.replies.len()<8 {e.replies.push(move line)}
+    else if key=="return-path" && e.paths.len()<2 {e.paths.push(move line)}
+    else if key=="message-id" && e.ids.len()<2 {e.ids.push(move line)}
+    else {e.partial=true}
+}
+
+priv fn evidence_source(mut e:MailEvidence,row:std.json.DocNode) {
+    let supplied=Set.new<str>()
+    if row.get("ParsedHeaders") is .Some(headers) && headers.is_object() {
+        let it=headers.fields()
+        let count=0u64
+        while it.next(headers) is .Some(field) {
+            count+=1
+            if count>256 {e.partial=true;break}
+            let key=std.text.ascii_lower_str(field.key_str())
+            let _=supplied.insert(key.clone())
+            if field.value.is_array() {
+                let items=field.value.elems()
+                let n=0u64
+                while items.next(field.value) is .Some(item) {
+                    n+=1
+                    if n>16 {e.partial=true;break}
+                    evidence_add(mut e,key,item.as_str() ?? "")
+                }
+            } else {evidence_add(mut e,key,field.value.as_str() ?? "")}
+        }
+    }
+    // Some provider responses omit parsed fields. Stop at the header/body
+    // boundary before unfolding. Never return the whole header or signatures.
+    let raw=provider_string(row,"Header")
+    if raw.len()>65536 {e.partial=true;return}
+    let block=std.text.splitn(raw.replace("\r\n","\n"),"\n\n",2)[0]
+    let count=0u64
+    for line in block.replace("\n "," ").replace("\n\t"," ").split("\n") {
+        count+=1
+        if count>256 {e.partial=true;break}
+        let parts=std.text.splitn(line,":",2)
+        if parts.len()!=2 {continue}
+        let key=std.text.ascii_lower_str(parts[0])
+        if !supplied.contains(key) {evidence_add(mut e,key,parts[1])}
+    }
+}
+
+fn message_headers(row:std.json.DocNode) -> str {
+    let e=MailEvidence {}
+    evidence_source(mut e,row)
+    if e.ids.is_empty() && provider_string(row,"ExternalID")!="" {
+        evidence_add(mut e,"message-id",provider_string(row,"ExternalID"))
+    }
+    if e.replies.is_empty() {
+        if row.get("ReplyTos") is .Some(list) && list.is_array() {
+            let it=list.elems()
+            while it.next(list) is .Some(addr) {
+                if e.replies.len()>=8 {e.partial=true;break}
+                evidence_add(mut e,"reply-to",provider_string(addr,"Address"))
+            }
+        }
+        if e.replies.is_empty() && row.get("ReplyTo") is .Some(addr) && addr.is_object() {
+            evidence_add(mut e,"reply-to",provider_string(addr,"Address"))
+        }
+    }
+    let flags="null"
+    if row.get("Flags") is .Some(f) && f.as_u64() is .Some(bits) {
+        let dmarc=(bits & 67108864)!=0
+        let phishing=(bits & 1073741824)!=0
+        let suspicious=(bits & 8589934592)!=0
+        flags="{\"dmarc_fail\":$dmarc,\"phishing_auto\":$phishing,\"suspicious\":$suspicious}"
+    }
+    let sender=row.get("Sender") ?? return "null"
+    let from=quoted(clean_text(provider_string(sender,"Address"),320))
+    let name=quoted(clean_text(provider_string(sender,"Name"),320))
+    let spam=strings(row,"LabelIDs").contains("4")
+    let subject=quoted(clean_text(provider_string(row,"Subject"),400))
+    let result="{\"subject\":$subject,\"in_spam_folder\":$spam,\"untrusted\":true,\"truncated\":${e.partial},\"from\":$from,\"sender_name\":$name,\"provider_flags\":$flags"
+    result.push(",\"authentication_results\":[${std.text.join(e.auth,",")}],\"dkim_domains\":${std.json.encode(e.domains)}")
+    result.push(",\"received\":${std.json.encode(e.received)},\"return_path\":${std.json.encode(e.paths)}")
+    result.push(",\"reply_to\":${std.json.encode(e.replies)},\"message_id_headers\":${std.json.encode(e.ids)}}")
+    move result
+}
+
+fn attachment_index(row:std.json.DocNode) -> str {
+    let entries:Vec<str>=[]
+    if row.get("Attachments") is .Some(files) {
+        if !files.is_array() || files.len()>512 {return "null"}
+        let it=files.elems()
+        while it.next(files) is .Some(file) {
+            if !file.is_object() {return "null"}
+            let n=entries.len()+1
+            let name=quoted(clean_text(provider_string(file,"Name"),400))
+            let mime=quoted(clean_text(provider_string(file,"MIMEType"),256))
+            let disposition=quoted(clean_text(provider_string(file,"Disposition"),64))
+            let size="null"
+            if file.get("Size") is .Some(v) && v.as_u64() is .Some(bytes) {size="$bytes"}
+            entries.push("{\"number\":$n,\"name\":$name,\"mime_type\":$mime,\"bytes\":$size,\"disposition\":$disposition}")
+        }
+    }
+    if unsigned_arg(row,"NumAttachments",entries.len())!=entries.len() {return "null"}
+    "{\"attachments\":[${std.text.join(entries,",")}]}"
+}

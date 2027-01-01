@@ -4,11 +4,11 @@ namespace davpilot
 // credentials. Only addressbook-query stores a reply. A multiget may
 // reuse a confirmed collection, but must render its own projection.
 struct ReportCache {
-    config:str="",query:str="",lease:str="",checkpoint:str="",reply:str="",until:u64=0,
+    config:str="",query:str="",lease:str="",checkpoint:str="",reply:str="",until:u64=0,batch_until:u64=0,
 }
 
 struct ReportValidation {
-    sent:str="",issued:str="",hit:bool=false,complete:bool=true,page:u64=0,pages:u64=0,cursor:u64=0,uids:Vec<str>=[],prune:bool=false,
+    delivery:str="",sent:str="",issued:str="",hit:bool=false,complete:bool=true,page:u64=0,pages:u64=0,cursor:u64=0,uids:Vec<str>=[],prune:bool=false,
 }
 
 // The request has already passed paired_device and mount authorization.
@@ -47,7 +47,7 @@ fn publish_scan_cache(mut index:Store,work:ScanWork) {
 }
 
 // Publication and releasing the collection reservation share the same mutex.
-// Every non-query contact scan, failed scan or write retires the old entry.
+// A new complete scan replaces the lease. Failed scans and writes retire it.
 fn complete_scan(mut index:Store,work:ScanWork) needs {std.os.Libc} {
     if work.card {index.report=work.next.clone()}
     publish_scan_cache(mut index,work)

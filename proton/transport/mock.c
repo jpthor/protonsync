@@ -70,6 +70,10 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
                 file="event_sync"; flag="VM_EVENT_CAPTURE";
             } else if (contains(route,len,"/calendar/v1/")) {
                 file=contains(route,len,"/attendees/")?"rsvp":"calendar_admin"; flag="VM_EVENT_CAPTURE";
+            } else if (EQ(route,len,"/mail/v4/messages/sent-1/cancel_send") && meta[0]==1 && EQ(body,body_len,"{}")) {
+                file="cancel"; flag="VM_MAIL_CAPTURE";
+            } else if (EQ(route,len,"/mail/v4/messages/m1") && meta[0]==2) {
+                file="draft_update"; flag="VM_MAIL_CAPTURE";
             } else if (contains(route,len,"/mail/v4/messages") && meta[0]==1) {
                 file=EQ(route,len,"/mail/v4/messages")?"draft":"send"; flag="VM_MAIL_CAPTURE";
             } else if (contains(route,len,"/mail/v4/filters")) {
@@ -231,6 +235,14 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
         else if (contains(route,len,"/members/all")) file="members";
         else if (contains(route,len,"/invitations")) file="calendar_invitations";
         else if (contains(route,len,"/bootstrap")) file = "bootstrap";
+        else if (EQ(route,len,"/calendar/v1/phone2/modelevents/latest")) file="phone2_latest";
+        else if (EQ(route,len,"/calendar/v1/fixture-calendar/events/count")) file="fixture_count";
+        else if (EQ(route,len,"/calendar/v1/fixture-calendar/events/ids?Limit=100")) file="fixture_ids";
+        else if (EQ(route,len,"/calendar/v1/phone1/events/count")) file="phone1_count";
+        else if (EQ(route,len,"/calendar/v1/phone1/events/ids?Limit=100")) file="phone1_ids";
+        else if (EQ(route,len,"/calendar/v1/phone2/events/count")) file="phone2_count";
+        else if (EQ(route,len,"/calendar/v1/phone2/events/ids?Limit=100")) file="phone2_ids";
+        else if (EQ(route,len,"/calendar/v1/phone2/events/ids?Limit=100&AfterID=phone_event_100")) file="phone2_ids_2";
         else if (contains(route,len,"/calendar/v1/phone1/events?")) file="phone1_events";
         else if (contains(route,len,"/calendar/v1/phone2/events?")) file="phone2_events";
         else if (contains(route,len,"/events?")) file = "events";
@@ -242,7 +254,7 @@ uint64_t vm_proton_https(const uint8_t *uid, size_t uid_len,
             memcpy(url,route,len);
             url[len]=0;
             if(sscanf(url,"/calendar/v1/phone%u/events/phone_event_%u%c",&calendar,&event,&extra)!=2 ||
-               calendar<1 || calendar>2 || event>11) return 0;
+               calendar<1 || calendar>2 || event>101) return 0;
             snprintf(event_name,sizeof event_name,"phone%u_event_%u",calendar,event);
             file=event_name;
         }

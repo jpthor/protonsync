@@ -196,7 +196,7 @@ fn submit_event(conn: Connection, cfg: Config, snapshot: Store, req: Request,
         let .Some(event) = configured_event(body,false) else { return error_reply("400 Bad Request") }
         if (!creating && uid != event.uid) || !valid_reservation("/protonsync/${cfg.selected}/",digest(event.uid),req.path) ||
            (!creating && !compatible_day(snapshot.items[index].window,event.window)) || event.window.end == "" ||
-           !event_visible(event.window,cfg.start,cfg.end) { return error_reply("409 Conflict") }
+           (!cfg.all_dates && !event_visible(event.window,cfg.start,cfg.end)) { return error_reply("409 Conflict") }
         if !creating && !req.deletable {
             for old in snapshot.items[index].window.replacements {
                 let found=false
@@ -212,7 +212,7 @@ fn submit_event(conn: Connection, cfg: Config, snapshot: Store, req: Request,
         for item in snapshot.items {
             if item.kind == "event" && item.href != req.path { count += 1; total += item.body.len() }
         }
-        if count > 128 || total > 1048576 { return error_reply("507 Insufficient Storage") }
+        if count>512 || total>2097152 || (!cfg.all_dates && (count>128 || total>1048576)) { return error_reply("507 Insufficient Storage") }
     }
     let args = "{\"account_identity\":\"${cfg.account_identity}\",\"calendar_identity\":\"${cfg.calendar_identity}\",\"uid\":${std.json.encode(uid)},\"path\":${std.json.encode(handle)},\"expected\":\"$expected\",\"content\":${std.json.encode(body)}}"
     let current = private_config(dir) ?? return error_reply("503 Service Unavailable")

@@ -39,7 +39,8 @@ impl verify.Model<Client, Action> for GuardModel {
         let excluding = if creating { "*" } else { "" }
         let allowed = precondition(Intent { writable: s.writable, deleting }, old, matching, excluding) == ""
         let expected = s.writable && ((creating && !s.exists) ||
-            ((action is .Delete || action is .Update) && s.current && s.exists))
+            ((action is .Delete || action is .Update) && s.current && s.exists) ||
+            (action is .BlindDelete && s.exists))
         n.violation = allowed != expected
         if allowed {
             n.exists = !deleting
@@ -66,6 +67,22 @@ test "negative control detects an update with a stale tag" {
     let mutant = verify.spec<GuardModel, Client, Action>(GuardModel { ignore_tag: true })
     let result = mutant.try_explore(verify.ExploreOptions {})
     assert result.verdict is .Violated { .. }
+}
+
+test "unconditional DELETE is allowed when permitted while PUT and mismatched If-Match stay guarded" {
+    let del = Intent { writable: true, deleting: true }
+    let put = Intent { writable: true, deleting: false }
+    let ro_del = Intent { writable: false, deleting: true }
+    assert precondition(del, "\"tag\"", "", "") == ""
+    assert precondition(del, "", "", "") == "404 Not Found"
+    assert precondition(ro_del, "\"tag\"", "", "") == "403 Forbidden"
+    assert precondition(del, "\"tag\"", "\"tag\"", "") == ""
+    assert precondition(del, "\"tag\"", "\"stale\"", "") == "412 Precondition Failed"
+    assert precondition(del, "", "\"tag\"", "") == "412 Precondition Failed"
+    assert precondition(del, "\"tag\"", "\"tag\"", "*") == "400 Bad Request"
+    assert precondition(put, "\"tag\"", "", "") == "428 Precondition Required"
+    assert precondition(put, "", "", "") == "428 Precondition Required"
+    assert precondition(put, "", "", "*") == ""
 }
 
 test "a stale contact tag never revives after delete and recreate" (seed: u64) {

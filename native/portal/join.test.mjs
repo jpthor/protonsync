@@ -183,7 +183,8 @@ test('auth retry codes render specific sanitized messages', () => {
 test('enrollment permissions are four full read-write service toggles', () => {
     const html = readFileSync(join(root, 'index.html'), 'utf8');
     const css = readFileSync(join(root, 'join.css'), 'utf8');
-    assert.match(html, /Each service grants full read-write access/);
+    assert.match(html, /Read and write selected services/);
+    for (const id of ["mail_admin", "calendar_admin"]) assert.ok(html.includes(`type="checkbox" id="${id}">`));
     for (const id of ['mail', 'drive', 'calendar', 'contacts']) {
         assert.match(html, new RegExp(`id="${id}"[^>]*checked`));
     }

@@ -28,9 +28,13 @@ fn drive_route_ok(method:str,path:str,body:str)->bool {
     if path=="/drive/blocks" {return post}
     let p=path.split("/")
     if p.len()<4 {return false}
+    if p[2]=="volumes" {
+        return read && p.len()==5 && valid_handle(p[3]) && drive_page(p[4],"trash?Page=","&PageSize=10")
+    }
     if p[2]=="v2" {
         if p.len()<6 || !valid_handle(p[4]) {return false}
         if p[3]=="volumes" {
+            if put {return p.len()==7 && p[5]=="trash" && p[6]=="restore_multiple" && drive_single_link(body)}
             return post && ((p.len()==6 && p[5]=="trash_multiple") ||
                 (p.len()==7 && p[5]=="trash" && p[6]=="delete_multiple")) && drive_single_link(body)
         }
@@ -54,7 +58,13 @@ fn drive_route_ok(method:str,path:str,body:str)->bool {
     if p[4]!="files" || p.len()!=8 || p[6]!="revisions" {return false}
     if put {return valid_handle(p[7])}
     let parts=p[7].split("?")
-    read && parts.len()==2 && valid_handle(parts[0]) && drive_page(parts[1],"FromBlockIndex=","&PageSize=50")
+    if !read || parts.len()!=2 || !valid_handle(parts[0]) {return false}
+    let prefix="FromBlockIndex="
+    let suffix="&PageSize=50"
+    let query=parts[1]
+    if !query.starts_with(prefix) || !query.ends_with(suffix) || query.len()<=prefix.len()+suffix.len() {return false}
+    let offset=query[prefix.len()..query.len()-suffix.len()]
+    !offset.starts_with("0") && offset.len()<=6 && http_decimal(offset,999999)
 }
 
 fn drive_json_request(uid:str,token:str,method:str,path:str,body:str)->str needs {ProtonCurl} {

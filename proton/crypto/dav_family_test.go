@@ -149,8 +149,18 @@ func TestDAVFamily(t *testing.T) {
 	if !strings.Contains(listed, expected+"|") {
 		t.Fatal("ticket index missing registered slot", listed)
 	}
+	routes := exec.Command(bin, "--family-routes")
+	routes.Env = []string{"PROTONSYNC_DAV_FAMILY_DIR=" + dir}
+	routed := strings.TrimSpace(string(fixture[[]byte](t)(routes.Output())))
+	if routed != fmt.Sprintf("[%q]", expected+"|"+recipient) {
+		t.Fatal("unexpected DAV route index", routed)
+	}
 	afterList, err := os.Lstat(filepath.Join(dir, ".tickets"))
 	if err != nil || !afterList.ModTime().Equal(replayed.ModTime()) {
 		t.Fatal("listing tickets rewrote the trigger", err)
+	}
+	afterRoutes, err := os.Lstat(filepath.Join(dir, ".tickets"))
+	if err != nil || !afterRoutes.ModTime().Equal(replayed.ModTime()) {
+		t.Fatal("listing routes rewrote the trigger", err)
 	}
 }

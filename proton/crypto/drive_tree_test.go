@@ -187,6 +187,12 @@ func TestDriveTree(t *testing.T) {
 	ackLink := func(route, id string, code int) {
 		write(key(route), record{"Code": 1001, "Responses": []record{{"LinkID": id, "Response": record{"Code": code}}}})
 	}
+	ackLink(trash, "D", 1000)
+	if got := call("trash_file", record{"path": "sample.txt", "file_id": volumeTags["sample.txt"]}); got["trashed"] != true {
+		t.Fatal("provider trash failed")
+	}
+	capture(trash)
+	noMailMutation(t, dir, key(purge), key(remove))
 	for _, id := range []string{"other", ""} {
 		ackLink(trash, id, 1000)
 		if got := call("delete_directory", dirArgs); got["write_error"] != "drive-trash" {
@@ -301,6 +307,12 @@ func TestDriveTree(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, key(root)+".after"), []byte(strings.TrimPrefix(key(move), "drive-")), 0600); err != nil {
 		t.Fatal(err)
 	}
+	write(key("POST "+base+"/files"), record{"Code": 2501, "Error": "rejected"})
+	if failure := call("upload_file", record{"path": "sample.txt", "content": "replacement", "etag": tag}); failure["write_error"] != "drive-replacement" {
+		t.Fatal("lost the partial replacement warning")
+	}
+	capture(move)
+	capture("POST " + base + "/files")
 	write(key("POST "+base+"/files"), record{"Code": 1000, "File": record{"ID": "N", "RevisionID": "W"}})
 	write(key("GET "+base+"/links/N/revisions/W/verification"), record{"Code": 1000, "VerificationCode": []byte("check")})
 	const dest = "https://cdn.proton.me/test"

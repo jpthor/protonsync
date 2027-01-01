@@ -12,7 +12,7 @@ After verifying the archive digest, a regular user with jq can run
 `./offline.sh` from the extracted package. This checks the manifest,
 launches only the packaged worker with a synthetic policy and redirects
 both adapters to absent sockets in a private temporary directory. It
-checks initialization, 94 tool schemas, 23 grants and unavailable service
+checks initialization, 106 tool schemas, 23 grants and unavailable service
 reporting. This cannot validate the installed relay or real account.
 
 ## Before installation

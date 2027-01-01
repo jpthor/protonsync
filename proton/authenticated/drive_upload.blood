@@ -58,7 +58,7 @@ fn drive_span(length:u64,offset:u64)->u64 {
     std.num.min(length-offset,4194304u64)
 }
 
-fn drive_seal_blocks(encoded:str,challenge:str,node:str,signer:str,packet:str)->Option<DriveBlocks> needs {Vault} {
+fn drive_seal_blocks(encoded:str,challenge:str,node:str,signer:str,packet:str,prior:u64)->Option<DriveBlocks> needs {Vault} {
     let code=std.enc.base64_decode_vec(challenge,.Standard) ?? return .None
     if code.is_empty() || code.len()>1024 || packet=="" || node=="" {return .None}
     let bytes=std.enc.base64_decode_vec(encoded,.Standard) ?? return .None
@@ -85,7 +85,7 @@ fn drive_seal_blocks(encoded:str,challenge:str,node:str,signer:str,packet:str)->
         let token=drive_verifier(code.view_of(),block.view_of())
         if token=="" {return .None}
         blocks.push(move cipher)
-        info.push("{\"Index\":${blocks.len()},\"Size\":${block.len()},\"EncSignature\":${quoted(signature)},\"Hash\":\"$hash\",\"Verifier\":{\"Token\":\"$token\"}}")
+        info.push("{\"Index\":${prior+blocks.len()},\"Size\":${block.len()},\"EncSignature\":${quoted(signature)},\"Hash\":\"$hash\",\"Verifier\":{\"Token\":\"$token\"}}")
         offset+=size
     }
     let manifest=std.enc.base64_str(hashes.view_of(),.Standard)

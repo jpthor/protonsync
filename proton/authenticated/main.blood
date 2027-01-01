@@ -3,8 +3,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.L
     provide { CryptoBridge, SnapshotIO.Local, SessionIO.Local, ProtonIO, HttpSession, PrivateOwner, InviteDB, InviteIO.Local } {
         let args=std.os.args()
         if args.len()==1 && args[0]=="--family-join" { return family_receiver() ?? 3 }
-        if args.len()==1 && (args[0]=="--family-agents" || args[0]=="--family-tickets") {
-            let result=InviteIO.family(if args[0]=="--family-tickets" {r#"{"Action":"tickets"}"#} else {r#"{"Action":"agents"}"#})
+        if args.len()==1 && (args[0]=="--family-agents" || args[0]=="--family-tickets" || args[0]=="--family-routes") {
+            let action=if args[0]=="--family-tickets" {r#"{"Action":"tickets"}"#} else if args[0]=="--family-routes" {r#"{"Action":"routes"}"#} else {r#"{"Action":"agents"}"#}
+            let result=InviteIO.family(action)
             if result=="" {return 2}
             std.sys.Stdio.write_out("$result\n") ?? return 2
             return 0
@@ -28,7 +29,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.L
         defer directory.close_quiet()
         // A read-only review may run while the agent owns the session lock.
         // Every mutation revalidates the exact snapshot under both locks.
-        if family && args.len()==3 && args[1]=="preview" {
+        if family && args.len()>=3 && (args[1]=="preview" || args[1]=="preview-admin") {
             return family_access(home,session_policy(directory),args) ?? 3
         }
         let lock=session_lock(directory) ?? return 2
@@ -183,7 +184,7 @@ fn selected_request(mut a: Account,op:str,args:std.json.DocNode,worker:bool) -> 
         }
         if op=="rsvp_event" {return respond_event(mut a,args)}
         if caladmin_op(op) && a.worker_calendar_admin && a.worker_calendar && a.worker_event_edit {return caladmin(mut a,op,args)}
-        if op=="get_event" || op=="read_event" || op=="search_events" || op=="check_availability" ||
+        if op=="get_event" || op=="prepare_event_copy" || op=="read_event" || op=="search_events" || op=="check_availability" ||
             op=="create_event" || op=="save_event" || op=="update_event" || op=="delete_event" || (op=="delete_resource" && provider_string(args,"service")=="calendar") {
             return event_ops(mut a,op,args)
         }
@@ -194,6 +195,7 @@ fn selected_request(mut a: Account,op:str,args:std.json.DocNode,worker:bool) -> 
             if a.drive_root == "" { return "null" }
             return drive_request(mut a,op,args)
         }
+        if a.mail && op=="list_attachments" && a.grants.contains("attachments") {return mail_action(mut a,op,args)}
         if a.mail && op=="save_folder" && a.custom_folders {return save_mail_folder(mut a,args)}
         if a.mail && a.content && (op=="search_mail_headers" || op=="read_mail_thread") {
             return header_workflow(mut a,args,op=="read_mail_thread")
@@ -210,6 +212,6 @@ fn selected_request(mut a: Account,op:str,args:std.json.DocNode,worker:bool) -> 
     }
     if !args.is_object() || !can_request(policy,op) { return "null" }
     if op == "mail" && a.mail { return metadata(mut a, args) }
-    if op == "list_folders" || op == "read_email" || policy.organize && mail_mutation(op) { return mail_action(mut a, op, args) }
+    if op == "list_folders" || op == "read_email_headers" || op == "read_email" || policy.organize && mail_mutation(op) { return mail_action(mut a, op, args) }
     return dav_request(mut a, op, args)
 }

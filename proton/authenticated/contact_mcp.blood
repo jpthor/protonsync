@@ -5,7 +5,7 @@ fn contact_mcp_op(op:str,args:std.json.DocNode,worker:bool) -> bool {
         "contacts" => (worker || args.get("export").is_some()) && provider_bool(args,"records"),
         "check_contact_account" | "read_contact" => worker,
         "delete_resource" => provider_string(args,"service")=="contacts" || provider_string(args,"service")=="contact_group",
-        "get_contact" | "create_contact" | "create_contacts" | "update_contact" |
+        "search_contact_records" | "delete_contact_group" | "get_contact" | "create_contact" | "create_contacts" | "update_contact" |
         "save_contact" | "delete_contact" | "find_duplicate_contacts" |
         "list_contact_groups" | "save_contact_group" | "merge_contacts" |
         "merge_contact_batch" | "list_contact_snapshots" | "undo_contact_batch" => true,
@@ -18,7 +18,8 @@ fn contact_allowed(grants:Vec<str>,op:str,creating:bool) -> bool {
     let edit=grants.contains("contact_edit")
     let create=grants.contains("contact_create")
     match op {
-        "check_contact_account" | "contacts" | "get_contact" | "read_contact" | "find_duplicate_contacts" => detail,
+        "delete_contact_group" => edit && grants.contains("groups"),
+        "search_contact_records" | "check_contact_account" | "contacts" | "get_contact" | "read_contact" | "find_duplicate_contacts" => detail,
         "create_contact" => create,
         "save_contact" => edit && (!creating || create),
         "update_contact" | "delete_resource" | "delete_contact" | "merge_contacts" => edit,
@@ -52,7 +53,7 @@ fn contact_mcp(mut a:Account,op:str,args:std.json.DocNode) -> str needs { Vault,
     a.fetch_error=""
     let result=contact_dispatch(mut a,op,args)
     if result!="null" {return result}
-    if op=="contacts" || op=="read_contact" || op=="check_contact_account" {
+    if op=="search_contact_records" || op=="contacts" || op=="read_contact" || op=="check_contact_account" {
         if a.fetch_error!="" {return a.fetch_error.clone()}
         return r#"{"contact_error":"ProtonError"}"#
     }
@@ -66,6 +67,11 @@ fn contact_mcp(mut a:Account,op:str,args:std.json.DocNode) -> str needs { Vault,
 fn contact_dispatch(mut a:Account,op:str,args:std.json.DocNode) -> str needs { Vault, ProtonCurl, std.sys.Random } {
     let path=provider_string(args,"path")
     if !a.worker_contacts || !a.contact_access || !contact_allowed(a.contact_grants,op,path=="") {return "null"}
+    if op=="search_contact_records" {return lookup_contacts(mut a,args)}
+    if op=="delete_contact_group" {
+        if !owner_fields(args,["path","etag"]) {return "null"}
+        return delete_empty_group(mut a,path,provider_string(args,"etag"))
+    }
     // The generic delete tool has its own authorization, independent of
     // delete_contact. Require both that grant and the contact edit above.
     if op=="delete_resource" && (!drive_permitted(a.drive_grants,op) ||
@@ -106,9 +112,14 @@ fn contact_dispatch(mut a:Account,op:str,args:std.json.DocNode) -> str needs { V
     if op=="create_contact" {
         let name=provider_string(args,"name")
         let email=provider_string(args,"email")
-        if !contact_value(name,400) || !address_allowed(email) {return "null"}
+        let phone=provider_string(args,"phone")
+        if !contact_value(name,400) || (email=="" && phone=="") ||
+            (email!="" && !address_allowed(email)) || (phone!="" && !contact_value(phone,400)) {return "null"}
         let uid=creation_uuid() ?? return "null"
-        let body="BEGIN:VCARD\r\nVERSION:4.0\r\nUID:protonlite-$uid\r\nFN:${contact_escape(name)}\r\nitem1.EMAIL;PREF=1:$email\r\nEND:VCARD\r\n"
+        let body="BEGIN:VCARD\r\nVERSION:4.0\r\nUID:protonlite-$uid\r\nFN:${contact_escape(name)}\r\n"
+        if email!="" {body.push("item1.EMAIL;PREF=1:$email\r\n")}
+        if phone!="" {body.push("TEL:${contact_escape(phone)}\r\n")}
+        body.push("END:VCARD\r\n")
         let created=obj(contact_create_cards(mut a,[move body],false))
         if !created.is_empty() && created.root().get("contact_error").is_some() {return created.root().encode()}
         if created.is_empty() || provider_string(created.root(),"path")=="" {return "null"}

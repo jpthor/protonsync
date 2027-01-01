@@ -20,18 +20,53 @@ fn delivery_fresh(d: Delivery) -> bool needs { std.sys.Clock } {
 
 priv fn reply_addresses(row: std.json.DocNode, sender: str) -> str {
     if sender=="" { return "" }
-    let fallback="[${quoted(sender)}]"
-    let .Some(headers)=row.get("ParsedHeaders") else { return fallback }
-    if !headers.is_object() { return "" }
     let result=""
-    let it=headers.fields()
-    while it.next(headers) is .Some(header) {
-        if std.text.ascii_lower_str(header.key_str())!="reply-to" { continue }
-        if result!="" || !header.value.is_str() { return "" }
-        result=reply_list(header.value.as_str() ?? return "")
-        if result=="" { return "" }
+    if row.get("ParsedHeaders") is .Some(headers) {
+        if !headers.is_object() {return ""}
+        let it=headers.fields()
+        while it.next(headers) is .Some(header) {
+            if std.text.ascii_lower_str(header.key_str())!="reply-to" {continue}
+            if result!="" {return ""}
+            let field=header.value
+            if field.is_array() {
+                if field.len()!=1 {return ""}
+                field=field.at(0) ?? return ""
+            }
+            result=reply_list(field.as_str() ?? return "")
+            if result=="" {return ""}
+        }
     }
-    if result=="" { fallback } else { move result }
+    // Preserve the ordering of every explicit source. Ambiguity is a
+    // failed review, never permission to silently fall back to Sender.
+    let raw=provider_string(row,"Header")
+    if raw.len()>65536 {return ""}
+    let block=std.text.splitn(raw.replace("\r\n","\n"),"\n\n",2)[0]
+    let found=false
+    for line in block.replace("\n "," ").replace("\n\t"," ").split("\n") {
+        let pair=std.text.splitn(line,":",2)
+        if pair.len()!=2 || std.text.ascii_lower_str(pair[0].trim())!="reply-to" {continue}
+        if found {return ""}
+        found=true
+        let addresses=reply_list(pair[1])
+        if addresses=="" || (result!="" && result!=addresses) {return ""}
+        result=move addresses
+    }
+    if row.get("ReplyTos") is .Some(items) && !items.is_null() {
+        let addresses=forwarded_addresses(row,"ReplyTos")
+        if addresses=="" {return ""}
+        if addresses!="[]" {
+            if result!="" && result!=addresses {return ""}
+            result=move addresses
+        }
+    }
+    if row.get("ReplyTo") is .Some(addr) && !addr.is_null() {
+        let email=provider_string(addr,"Address")
+        if !address_allowed(email) {return ""}
+        let addresses="[${quoted(email)}]"
+        if result!="" && result!=addresses {return ""}
+        result=move addresses
+    }
+    if result=="" {"[${quoted(sender)}]"} else {move result}
 }
 
 fn reviewed_send(mut a: Account, op: str, args: std.json.DocNode) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Process, Vault, ProtonCurl, std.sys.Random } {
@@ -41,12 +76,17 @@ fn reviewed_send(mut a: Account, op: str, args: std.json.DocNode) -> str needs {
     a.mail_review=RuleReview {}
     let reply=op=="reply_all"
     let fields: Vec<str> = if reply {
-        ["sender","body","message_id","folder","send_at","timezone","confirmation"]
-    } else { ["sender","body","recipients","subject","send_at","timezone","confirmation"] }
+        ["sender","body","message_id","folder","send_at","timezone","confirmation","mime_type","attachment_names","files"]
+    } else { ["sender","body","recipients","subject","send_at","timezone","confirmation","mime_type","attachment_names","files"] }
+    if !reply {fields.push("cc");fields.push("bcc")}
     if !owner_fields(args,fields) || !outgoing_allowed(a.grants,a.drive_grants,op) { return "null" }
     for field in fields {
+        if field=="files" || field=="attachment_names" || field=="cc" || field=="bcc" {continue}
         if field!="recipients" && args.get(field) is .Some(value) && !value.is_str() { return "null" }
     }
+    let mime=mail_mime(args) ?? return "null"
+    let plan=mail_file_plan(a,args) ?? return "null"
+    let blind=copy_recipients(args,"bcc") ?? return "null"
     let token=provider_string(args,"confirmation")
     if token!="" && (std.perf.now_ns()>=prior.until || !std.crypto.ct_eq(token,prior.token)) { return "null" }
     let sender=provider_string(args,"sender")
@@ -90,6 +130,16 @@ fn reviewed_send(mut a: Account, op: str, args: std.json.DocNode) -> str needs {
         let .Some(list)=args.get("recipients") else { return "null" }
         if !list.is_array() || list.len()>25 { return "null" }
         recipients=list.encode()
+        let copies=copy_recipients(args,"cc") ?? return "null"
+        cc=std.json.encode(copies)
+        let seen=Set.new<str>()
+        let primary=copy_recipients(args,"recipients") ?? return "null"
+        if primary.len()+copies.len()+blind.len()>25 {return "null"}
+        for addr in primary {if !seen.insert(filter_fold(addr)) {return "null"}}
+        for addr in copies {if !seen.insert(filter_fold(addr)) {return "null"}}
+        for addr in blind {
+            if !address_allowed(addr) || !seen.insert(filter_fold(addr)) {return "null"}
+        }
     }
     let input="{\"grants\":${std.json.encode(a.grants)},\"senders\":${std.json.encode(a.senders)},\"own\":${std.json.encode(own)},\"sender\":${quoted(sender)},\"subject\":${quoted(subject)},\"body\":${quoted(body)},"
     input.push("\"folder\":${quoted(folder)},\"message_id\":${quoted(handle)},\"recipients\":$recipients,\"reply\":$overrides,\"to\":$to,\"cc\":$cc,")
@@ -98,12 +148,14 @@ fn reviewed_send(mut a: Account, op: str, args: std.json.DocNode) -> str needs {
     if request.is_empty() { return "null" }
     let details=workflows_call("workflow.send_preview",request.root())
     if details=="" { return "null" }
+    let extra="\"mime_type\":${quoted(mime)},\"bcc\":${std.json.encode(blind)},$plan"
+    details="{$extra,${details[1..details.len()]}"
     let binding: Vec<str> = [a.expected.clone(),op.clone(),parent.clone(),details.clone()]
     let snapshot=fixture_digest(std.json.encode(binding))
     if token=="" {
         let nonce=owner_nonce() ?? { return "null" }
         a.mail_review=RuleReview { token:nonce.clone(),snapshot:move snapshot,until:std.perf.now_ns()+300000000000 }
-        let limit=if delayed {r#""cancellation_available_in_mcp":false,"#} else {""}
+        let limit=if delayed {r#""cancellation_available_in_mcp":true,"#} else {""}
         return "{$limit\"requires_confirmation\":true,\"confirmation\":\"$nonce\",\"expires_in\":300,${details[1..details.len()]}"
     }
     if !review_valid(prior,std.perf.now_ns(),token,snapshot) { return "null" }
@@ -115,7 +167,7 @@ fn reviewed_send(mut a: Account, op: str, args: std.json.DocNode) -> str needs {
     let .Some(copies)=verified.get("cc") else { return "null" }
     let copy_to=std.json.decode<Vec<str>>(copies.encode()) ?? { return "null" }
     let delivery=Delivery { parent:move parent,cc:move copy_to,stamp:stamp,until:prior.until }
-    let mail=obj("{\"sender\":${quoted(sender)},\"subject\":${quoted(provider_string(verified,"subject"))},\"body\":${quoted(body)},\"recipients\":${targets.encode()}}")
+    let mail=obj("{$extra,\"sender\":${quoted(sender)},\"subject\":${quoted(provider_string(verified,"subject"))},\"body\":${quoted(body)},\"recipients\":${targets.encode()}}")
     deliver_mail(mut a,mail.root(),true,delivery)
 }
 

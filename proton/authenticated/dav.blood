@@ -69,9 +69,17 @@ test "handle eviction preserves the recent entry and retires all associated stat
 fn dav_request(mut a: Account, op: str, args: std.json.DocNode) -> str needs { Vault, ProtonCurl, std.sys.Random } {
     let account = binding(a,false)
     if op == "contact_snapshot" && a.contact_access {
-        if !owner_fields(args,["address","account_identity","report_lease","offset"]) ||
+        if !owner_fields(args,["address","account_identity","report_lease","offset","delivery"]) ||
            !std.crypto.ct_eq(provider_string(args,"account_identity"),account) ||
            filter_fold(provider_string(args,"address")) != filter_fold(a.address) { return "{}" }
+        // A continuation of an already decrypted export must never trigger
+        // a fresh provider read or finish a different generation.
+        if args.get("delivery").is_some() {
+            if !a.contact_cache.ready_complete || a.contact_cache.delivery=="" ||
+               !std.crypto.ct_eq(provider_string(args,"delivery"),a.contact_cache.delivery) ||
+               std.perf.now_ns()>=a.contact_cache.ready_until || unsigned_arg(args,"offset",0)==0 ||
+               args.get("report_lease").is_some() {return "{}"}
+        }
         if args.get("report_lease").is_some() {
             let lease=provider_string(args,"report_lease")
             if lease.len()!=64 {return "{}"}
@@ -81,7 +89,7 @@ fn dav_request(mut a: Account, op: str, args: std.json.DocNode) -> str needs { V
         }
         let offset=unsigned_arg(args,"offset",0)
         if args.get("offset").is_some() && offset>16384 {return "{\"contact_error\":\"parse_error\"}"}
-        return contact_snapshot(mut a, account, offset, args.get("offset").is_some())
+        return contact_snapshot(mut a, account, offset, args.get("offset").is_some(),args.get("delivery").is_some())
     }
     if op == "check_contact_account" && a.contact_access && owner_fields(args,["address"]) {
         if filter_fold(provider_string(args,"address")) != filter_fold(a.address) { return "{\"matches\":false}" }
@@ -116,6 +124,7 @@ fn dav_request(mut a: Account, op: str, args: std.json.DocNode) -> str needs { V
        !std.crypto.ct_eq(provider_string(args,"identity"),pin) { return "null" }
     let .Some(fields) = args.get("fields") else { return "null" }
     let action = provider_string(args,"action")
+    if action=="phone_export" && fields.is_object() && fields.len()==0 {return phone_export(mut a)}
     if action == "read_event" { return read_phone_event(mut a,fields) }
     if action != "calendar" || !owner_fields(fields,["calendar","start","end","limit","offset"]) ||
        provider_string(fields,"calendar") != a.calendar_alias { return "null" }
@@ -227,6 +236,7 @@ fn opened_resource(mut a: Account, raw: str, id: str, event: bool) -> str needs 
 // revision can identify an unchanged record. Other entries use the wire digest.
 // Account re-binding clears the map, including on a token refresh.
 struct ContactCache {
+    inaccessible:u64=0,
     report_lease:str="",
     bodies_until:u64=0,
     until: u64 = 0,
@@ -246,12 +256,13 @@ struct ContactCache {
     scan_ready_ids:Vec<str>=[],
     scan_ready_bodies:Vec<str>=[],
     deliver_at:u64=0,
+    delivery:str="",
     ready_complete:bool=false,
     ready_until:u64=0,
 }
 
 // A conditional DAV query may reuse the latest successful snapshot only.
-// The five-second lease is independent of the revision cache.
+// The five-minute multiget lease is independent of the revision cache.
 // A fresh scan, local mutation, account rebind or scan failure retires it.
 fn current_report(cache:ContactCache,lease:str,now:u64) -> bool {
     now<cache.until && cache.report_lease!="" && std.crypto.ct_eq(cache.report_lease,lease)
@@ -310,7 +321,7 @@ priv fn snapshot_uids(bodies:Vec<str>) -> Vec<str> {
     uids
 }
 
-priv fn contact_snapshot(mut a: Account, account: str, offset: u64, sliced: bool) -> str needs { Vault, ProtonCurl, std.sys.Random } {
+priv fn contact_snapshot(mut a: Account, account: str, offset: u64, sliced: bool, continuation:bool) -> str needs { Vault, ProtonCurl, std.sys.Random } {
     let now=std.perf.now_ns()
     let cards=CardInventory {}
     let delivering=(sliced && offset>0) || (!sliced && a.contact_cache.deliver_at>0)
@@ -319,6 +330,7 @@ priv fn contact_snapshot(mut a: Account, account: str, offset: u64, sliced: bool
         cards.bodies=a.contact_cache.scan_ready_bodies.clone()
         cards.complete=true
     } else {
+        if continuation {return "{}"}
         let deadline = now + contact_scan_budget(a)
         let .Some(found)=inventory_cards(mut a,deadline,false) else {
             if a.fetch_error!="" {return a.fetch_error.clone()}
@@ -328,6 +340,7 @@ priv fn contact_snapshot(mut a: Account, account: str, offset: u64, sliced: bool
         if cards.complete {
             a.contact_cache.scan_ready_ids=cards.ids.clone()
             a.contact_cache.scan_ready_bodies=cards.bodies.clone()
+            a.contact_cache.delivery=owner_nonce() ?? ""
             a.contact_cache.ready_complete=true
             a.contact_cache.ready_until=std.perf.now_ns()+600000000000
         }
@@ -345,7 +358,12 @@ priv fn contact_snapshot(mut a: Account, account: str, offset: u64, sliced: bool
     if result.len()>=SNAPSHOT_FRAME {return "{\"contact_error\":\"payload_limit\"}"}
     if !sliced {a.contact_cache.deliver_at=if done {0u64} else {next}}
     if !done {
-        return "${result[0..result.len()-1]},\"complete\":false,\"page\":${cards.page},\"pages\":${cards.pages},\"offset\":$start,\"next\":$next}"
+        // Advertise a bounded in-memory continuation only. Incomplete
+        // provider scans keep the normal paced background schedule.
+        let extra=if cards.complete && sliced && a.contact_cache.delivery!="" {
+            ",\"delivery\":\"${a.contact_cache.delivery}\""
+        } else {""}
+        return "${result[0..result.len()-1]}$extra,\"complete\":false,\"page\":${cards.page},\"pages\":${cards.pages},\"offset\":$start,\"next\":$next}"
     }
     let uids=snapshot_uids(ready_bodies)
     let finished="${result[0..result.len()-1]},\"complete\":true,\"uids\":${std.json.encode(uids)},\"offset\":$start,\"next\":$next}"
