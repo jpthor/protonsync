@@ -72,6 +72,10 @@ printf '%s\n' 'outdated notice' >/opt/protonsync-remote/licenses/ProtonSync-NOTI
 # Simulate an older installation whose managed DAV snippet was only a comment.
 echo '# Fallback stays in the parent DAV site' > /etc/protonsync-remote/dav/initial.caddy
 "$suite/remote.sh" upgrade
+[[ $(stat -c '%a:%U' /var/backups/protonsync) == 700:root ]]
+[[ -f /var/backups/protonsync/remote-rollback && $(stat -c '%a:%U' /var/backups/protonsync/remote-rollback) == 600:root ]]
+rollback_snapshot=$(tr -d '\n' < /var/backups/protonsync/remote-rollback)
+[[ $rollback_snapshot == /var/backups/protonsync/remote-* && -d $rollback_snapshot/bin && -d $rollback_snapshot/auth ]]
 cmp "$suite/NOTICE" /opt/protonsync-remote/licenses/ProtonSync-NOTICE
 systemctl is-active --quiet psr-sync.path
 systemctl stop psr-sync.timer psr-sync.service
@@ -217,6 +221,7 @@ systemctl start "psdav-$label.socket"
 systemctl stop "psdav-$label.socket" "psdav-$label.service"
 status_out=$(/opt/protonsync-remote/remote.sh status || true)
 grep -Fxq 'profile_sign=off' <<<"$status_out"
+grep -Eq '^root_disk used=[0-9]+% free_bytes=[0-9]+ backups=[0-9]+$' <<<"$status_out"
 ! getent group protonsync-sign >/dev/null
 # First-time signing must grant existing join users on a single apply, then
 # pick up a later renewed pair without exposing key material.
