@@ -743,6 +743,30 @@ reconcile() {
         rm "$etc/reload"
     fi
 }
+# The DAV site imports this managed file. Installing compression here
+# reaches existing sites without rewriting the administrator's Caddyfile.
+# A distinct matcher keeps the previously documented manual block compatible.
+write_dav_initial() {
+    local target="$etc/dav/initial.caddy" staged
+    [[ -d $etc/dav && ! -L $etc/dav && ! -L $target && ( ! -e $target || -f $target ) ]] ||
+        die "Unexpected DAV proxy layout"
+    staged=$(mktemp "$etc/dav/.initial.XXXXXXXX")
+    cat > "$staged" <<'CADDY'
+# Fallback stays in the parent DAV site
+@protonsyncDAVReads method PROPFIND REPORT
+encode @protonsyncDAVReads zstd gzip {
+    match {
+        header Content-Type application/xml*
+    }
+}
+CADDY
+    if [[ -f $target ]] && cmp -s "$staged" "$target"; then
+        rm -f "$staged"
+        return
+    fi
+    chmod 644 "$staged"
+    mv -fT "$staged" "$target"
+}
 # Upgrade only the remote extension. Local MCP, the phone gateway and all
 # account state are separate. Never run an installed script as a package.
 upgrade() {
@@ -770,6 +794,8 @@ upgrade() {
         recover_members
         migrate_member_units
         recover_members
+        install -d -m755 "$etc/dav"
+        write_dav_initial
         caddy validate --config /etc/caddy/Caddyfile >/dev/null
         systemctl reload caddy
         status
@@ -777,9 +803,13 @@ upgrade() {
     fi
     caddy validate --config /etc/caddy/Caddyfile >/dev/null
     backup=$(mktemp -d /opt/.protonsync-remote-previous.XXXXXXXX)
+    chmod 700 "$backup"
     printf 'Remote executable and proxy snapshot: %s\n' "$backup"
     cp -a "$bin" "$backup/bin"
     cp -a "$etc/auth" "$backup/auth"
+    if [[ -f $etc/dav/initial.caddy && ! -L $etc/dav/initial.caddy ]]; then
+        cp -a "$etc/dav/initial.caddy" "$backup/dav-initial.caddy"
+    fi
     if [[ -f $units/psr-sync.path ]]; then
         systemctl stop psr-sync.path
     fi
@@ -788,7 +818,7 @@ upgrade() {
         systemctl disable --now psr-welcome.socket
     fi
     install -d -m755 "$etc/dav" "$bin/portal"
-    echo '# Fallback stays in the parent DAV site' > "$etc/dav/initial.caddy"
+    write_dav_initial
     for name in protonsync-blood protonsync-auth protonsync-dav-blood remote.sh; do
         source=libexec/$name
         if [[ $name == remote.sh ]]; then source=$name; fi
@@ -867,7 +897,7 @@ ExecStart=$bin/remote.sh startup
 WantedBy=multi-user.target
 UNIT
     echo '# No paired users yet' > "$etc/mcp/initial.caddy"
-    echo '# No enrolled devices yet' > "$etc/dav/initial.caddy"
+    write_dav_initial
     write_units
     systemctl daemon-reload
     systemctl enable --now psr-config.service psr-family.service psr-sync.timer psr-sync.path
@@ -1029,6 +1059,7 @@ apply() {
         systemctl restart "psr-${record##*/}.socket"
     done
     recover_members
+    if [[ -d $etc/dav ]]; then write_dav_initial; fi
     caddy validate --config /etc/caddy/Caddyfile >/dev/null
     systemctl reload caddy
 }
