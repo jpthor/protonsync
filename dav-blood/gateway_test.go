@@ -1010,12 +1010,81 @@ func TestStandaloneDAV(t *testing.T) {
 	}
 	probe("first", "other.example.invalid", 404)
 	probe("", host, 401)
+	statusOut, err := command("status", "first").Output()
+	must(err)
+	if strings.TrimSpace(string(statusOut)) != "{\"running\":true,\"devices\":1}" {
+		t.Fatalf("unexpected account status: %s", statusOut)
+	}
+	healthPath := filepath.Join(dir, "first", "health.json")
+	marker, err := os.ReadFile(filepath.Join(dir, "first", "instance.json"))
+	must(err)
+	healthDoc := func(instance string) []byte {
+		return []byte(fmt.Sprintf("{\"instance\":%s,\"collections\":{\"contacts\":{\"phase\":\"retrying\",\"error\":\"private fixture detail\",\"records\":7,\"scan\":1,\"report\":0,\"write\":0,\"retry\":30,\"blocked\":0,\"groups\":0,\"failed\":1,\"step\":2,\"pages\":3}}}", instance))
+	}
+	must(os.WriteFile(healthPath, healthDoc(string(marker)), 0600))
+	healthOut, err := command("health", "first").Output()
+	must(err)
+	var health struct {
+		Collections map[string]struct {
+			Phase   string
+			Error   string
+			Records int
+			Retry   int
+		}
+	}
+	must(json.Unmarshal(healthOut, &health))
+	contacts := health.Collections["contacts"]
+	if len(health.Collections) != 1 || contacts.Phase != "retrying" || contacts.Error != "inventory" || contacts.Records != 7 || contacts.Retry != 30 {
+		t.Fatalf("unexpected account health: %s", healthOut)
+	}
+	// Wait for the other account's unavailable provider to publish its report.
+	var otherHealth []byte
+	healthDeadline := time.Now().Add(10 * time.Second)
+	for {
+		otherHealth, err = command("health", "second").Output()
+		if err == nil || time.Now().After(healthDeadline) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	must(err)
+	if bytes.Contains(otherHealth, []byte("\"records\":7")) {
+		t.Fatal("health crossed accounts", string(otherHealth))
+	}
+	for _, secret := range []string{"first@example.invalid", "second@example.invalid", "private fixture detail", string(bytes.Trim(marker, "\"")), header["first"]} {
+		if secret != "" && bytes.Contains(healthOut, []byte(secret)) {
+			t.Fatal("health exposed private data")
+		}
+	}
+	for _, args := range [][]string{{"health"}, {"status"}, {"health", "unknown"}, {"health", "../first"}, {"health", "first", "second"}, {"status", "first", "second"}} {
+		bad, err := command(args...).CombinedOutput()
+		if err == nil || len(bad) != 0 {
+			t.Fatalf("accepted invalid diagnostic command %v: %s", args, bad)
+		}
+	}
+	stale := strconv.Quote(digest("previous instance"))
+	must(os.WriteFile(healthPath, healthDoc(stale), 0600))
+	if out, err := command("health", "first").Output(); err == nil || len(out) != 0 {
+		t.Fatal("reported stale health", string(out))
+	}
+	must(os.WriteFile(healthPath, healthDoc(string(marker)), 0600))
+
 	configs["first"]["devices"] = configs["second"]["devices"]
 	save("first")
 	probe("second", host, 403)
 	must(command("revoke", "first", "phone").Run())
 	probe("first", host, 401)
 	probe("second", host, 207)
+	must(cmd.Process.Kill())
+	_ = cmd.Wait()
+	if out, err := command("health", "first").Output(); err == nil || len(out) != 0 {
+		t.Fatal("reported health after server stopped", string(out))
+	}
+	stopped, err := command("status", "first").Output()
+	must(err)
+	if !bytes.Contains(stopped, []byte("\"running\":false")) {
+		t.Fatal("status did not report stopped server", string(stopped))
+	}
 }
 
 func TestContactScanTimeoutHealth(t *testing.T) {
