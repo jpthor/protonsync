@@ -145,10 +145,15 @@ pending_email="Basic $(printf '%s:pending' test@example.invalid | base64 -w0)"
 grep -F "$label owner=pso-$label" status | grep -F 'enrollment=pending' | grep -F 'dav_socket=active'
 grep -Fq "Basic $(printf '%s:' "$label" | base64 -w0)*" /etc/protonsync-remote/dav/$label.caddy
 grep -Fq "Basic $(printf '%s:' test@example.invalid | base64 -w0)*" /etc/protonsync-remote/dav/$label.caddy
+# Depth 0 PROPFIND is what phones send. Do not retry: a 502 must fail the test.
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
-    code=$(http dav .well-known/carddav -H "Authorization: $pending_auth" -D headers -o /dev/null -w '%{http_code}')
+    code=$(curl -sS --retry 0 --max-time 10 -H "Host: dav.example.invalid" \
+        -H "Authorization: $pending_auth" -H "Depth: 0" -X PROPFIND \
+        -D headers -o /dev/null -w '%{http_code}' \
+        "http://127.0.0.1:18083/protonsync/contacts/")
     [[ $code == 401 ]]
     grep -Fiq 'WWW-Authenticate: Basic realm="ProtonSync"' headers
+    [[ -S /run/psdav-$label.sock ]]
     code=$(http dav .well-known/carddav -H "Authorization: $pending_email" -D headers -o /dev/null -w '%{http_code}')
     [[ $code == 401 ]]
     grep -Fiq 'WWW-Authenticate: Basic realm="ProtonSync"' headers
@@ -157,6 +162,8 @@ done
 [[ $(http dav .well-known/carddav -H "Authorization: Basic $(printf '%s:pending' other@example.invalid | base64 -w0)" -o /dev/null -w '%{http_code}') == 401 ]]
 systemctl is-active --quiet "psdav-$label.socket"
 ! systemctl is-failed --quiet "psdav-$label.socket"
+! systemctl is-failed --quiet "psdav-$label.service"
+[[ -S /run/psdav-$label.sock ]]
 # Only this disposable host gets a synthetic phone. Exercise the same Caddy
 # Basic routing, Unix listener and multi-calendar discovery used on iOS.
 home="/home/$owner/.local/share/protonsync-auth"

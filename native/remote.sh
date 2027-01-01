@@ -766,6 +766,11 @@ RemoveOnStop=yes
 [Install]
 WantedBy=sockets.target
 UNIT
+        if [[ $role == dav ]]; then
+            # Phone poll bursts must not fail the listener and drop the path
+            # while enrollment is still pending.
+            sed -i '/^Backlog=8$/a TriggerLimitIntervalSec=0' "$units/$name.socket"
+        fi
         cat > "$units/$name.service" <<UNIT
 [Unit]
 Requires=psr-config.service
