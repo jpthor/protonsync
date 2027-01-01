@@ -48,6 +48,9 @@ priv fn transport_allowed(args: std.json.DocNode) -> bool {
             && parts[3] != "check" && parts[3] != "order" && parts[3] != "apply"
     }
     if method == "POST" {
+        if transport_route(parts,"mail/v4/messages/:id/cancel_send") {
+            return grants.contains("schedule") && grants.contains("send")
+        }
         if transport_route(parts, "mail/v4/messages/:id") {
             let .Some(flag) = args.get("scheduled") else { return false }
             let .Some(scheduled) = flag.as_bool() else { return false }
@@ -73,7 +76,10 @@ priv fn transport_allowed(args: std.json.DocNode) -> bool {
         "mail/v4/messages/read" | "mail/v4/messages/unread" | "mail/v4/messages/label" | "mail/v4/messages/unlabel" => grants.contains("organize"),
         "contacts/v4/contacts/emails/label" | "contacts/v4/contacts/emails/unlabel" => grants.contains("groups"),
         "calendar/v1/user-settings" => admin,
-        _ => (admin && (transport_route(parts, "calendar/v1/:id/members/:id/permission")
+        _ => (grants.contains("draft") && grants.contains("content") &&
+                transport_route(parts,"mail/v4/messages/:id") && parts[3]!="batch" && parts[3]!="count" &&
+                parts[3]!="send" && parts[3]!="drafts") ||
+            (admin && (transport_route(parts, "calendar/v1/:id/members/:id/permission")
                 || transport_route(parts, "calendar/v1/:id/invitations/:id/accept")
                 || transport_route(parts, "calendar/v1/:id/invitations/:id/reject")))
             || (grants.contains("rsvp") && transport_route(parts, "calendar/v1/:id/events/:id/attendees/:id"))

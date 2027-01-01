@@ -10,7 +10,9 @@ watch=native/portal/human-verify.js
 [[ -s $html && -s $css && -s $js && -s $flow && -s $watch ]]
 grep -Fq 'Join ProtonSync' "$html"
 grep -Fq 'id="address"' "$html"
-grep -Fq 'Each service grants full read-write access.' "$html"
+grep -Fq 'id="mail_admin"' "$html"
+grep -Fq 'id="calendar_admin"' "$html"
+grep -Fq 'Read and write selected services.' "$html"
 grep -Fq 'id="mail"' "$html"
 grep -Fq 'id="drive"' "$html"
 grep -Fq 'id="calendar"' "$html"

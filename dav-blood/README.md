@@ -95,6 +95,32 @@ Add `calendar_identities` to a calendar-enabled device to specify its
 nonempty list of allowed pins. Include the default pin explicitly to
 keep access to it. A device without this field retains only its original
 default calendar access. Contacts-only devices cannot select calendars.
+
+#### Optional calendar URL slugs
+
+After enrollment, the owner can create `calendar-slugs.json` beside the
+member's DAV `config.json`. Use the same owner, mode 0600, and an atomic
+rename. Replace the keys below with the verified calendar identities
+from that member's mounts. Leave aliases, account settings and grants intact.
+
+```json
+{
+  "FIRST_CALENDAR_IDENTITY": "personal-calendar",
+  "SECOND_CALENDAR_IDENTITY": "work-calendar"
+}
+```
+
+Use up to 32 unique lowercase ASCII slugs of 1–64 letters or digits with
+optional single hyphens between words. The names `contacts`, `default` and
+the prefix `calendar-` are reserved. Never reuse a slug for another calendar
+while a client could still have that URL saved.
+
+On the next authenticated depth-1 PROPFIND at `/protonsync/`, check that
+each granted collection appears once with its new path and original title.
+Existing paths continue to work. A phone may need to refresh its calendar
+list to see the new URLs. An absent or invalid file restores the internal
+URLs for discovery. Clients using a removed slug will need to rediscover.
+
 The gateway filters principal discovery, checks visibility before socket
 access, sends the selected identity for each operation and checks the
 alias-to-identity mapping before and after inventory. Multiget and sync
@@ -122,7 +148,8 @@ up to 16,384 contacts and 64 MiB of card bodies. Snapshot replies hand off
 up to 1,000 cards or 1 MiB of card bodies at a time. Large records and
 in-progress scans can produce smaller batches. Phones choose how many
 resources to request.
-Each calendar is limited to 128 events and 1 MiB of bodies.
+Explicitly date-bounded calendars are limited to 128 events and 1 MiB of bodies.
+The family mode below uses a separate inventory covering all dates.
 A complete contact index defines membership. Bulk exports provide the cards,
 and individual reads recover omitted records such as phone-only contacts.
 A duplicate UID is read-only until resolved. The gateway prefers the
@@ -131,16 +158,20 @@ fail with 503. Failed scans never serve old data. Device-visible names
 default to UID hashes.
 
 For repeated CardDAV `addressbook-query` reports, the gateway keeps one
-successful response of at most 4 MiB in memory per account. Reuse requires
+successful response of at most 16 MiB in memory per account. Reuse requires
 the same device, permissions, configuration, depth, query bytes and sync
 checkpoint. The gateway checks the owner over the private socket on every
-request. The owner can confirm the previous inventory for at most five
-seconds from the start of the scan. Hits never extend that deadline.
-For a burst of CardDAV multigets the same owner confirmation can authorize
-reuse of a complete in-memory collection with an unchanged configuration
-and checkpoint. Each request still authenticates independently, checks
-its grant and renders its own requested properties and hrefs.
-An external contact edit may take up to five seconds to appear in this window.
+request. Identical full query replies expire five seconds after scan start.
+
+For CardDAV multigets, the owner can confirm a complete inventory for
+five minutes from completion. Hits cannot renew that window. A phone
+downloading small batches may see a remote edit up to five minutes late.
+A normal sync-token REPORT requests a new scan. Each multiget checks
+its device, grant, current configuration, owner confirmation and exact
+checkpoint before rendering only the requested hrefs. The owner can
+deliver an already decrypted export in consecutive bounded slices tied
+to one delivery ID. These slices share a checkpoint reconciliation.
+Incomplete provider exports continue at the existing paced rate.
 Local contact mutations, a new scan, account changes and failed scans
 invalidate reuse. The gateway never writes response bodies to disk.
 An expired response can remain allocated while the gateway is idle.
@@ -223,7 +254,15 @@ protonsync-dav-blood --config /etc/protonsync-dav/config.toml check
 protonsync-dav-blood --config /etc/protonsync-dav/config.toml --state /var/lib/protonsync-dav enroll alex
 protonsync-dav-blood --config /etc/protonsync-dav/config.toml --state /var/lib/protonsync-dav pair alex phone --qr
 protonsync-dav-blood --config /etc/protonsync-dav/config.toml --state /var/lib/protonsync-dav serve
+protonsync-dav-blood --config /etc/protonsync-dav/config.toml --state /var/lib/protonsync-dav health alex
+protonsync-dav-blood --config /etc/protonsync-dav/config.toml --state /var/lib/protonsync-dav status alex
 ```
+
+Run `health` and `status` for one configured account as the service user, not
+as root. `health` returns only the sanitized collection summary from the current
+running instance. It fails if that server is stopped or the report is stale.
+`status` reports whether the account worker is running and its configured device
+count. Neither command contacts Proton or starts a sync.
 
 The parser accepts the documented top-level keys, `[users.LABEL]` tables,
 inline calendar arrays and the optional `[invitations]` table. Other TOML
@@ -336,7 +375,7 @@ repeating pairing. Only exercise this flow on a trusted test setup.
 On a full snapshot the native owner reads the contact index. It can
 reuse rendered vCards for up to 30 minutes when the indexed revision
 or complete source response matches. Hits do not extend that expiry.
-Only the separate five-second confirmation above can skip the index.
+Only the owner confirmations described above can skip the index.
 The next successful snapshot replaces the set. Rebinding the account clears it. Data can remain allocated
 during idle periods. Missing, invalid or changed records encountered
 during a scan cannot fall back to an old vCard.
@@ -530,7 +569,9 @@ and background progress reset its 15-minute idle timer after enrollment. Failed 
 without progress do not keep an unused service running indefinitely. The standalone server also enforces the lower
 limit when `max_parallel` is below three. Up to two calendar REPORT or Depth 1
 PROPFIND requests can wait for an active scan of the same account and
-calendar. They wait up to 15 seconds, then recheck access and validate
+calendar. Contact REPORT, Depth 1 PROPFIND, GET and HEAD readers can also
+join the active scan for their own address book, bounded by the four HTTP
+workers. They wait up to 15 seconds, then recheck access and validate
 the published inventory with the owner. The combined wait and owner
 budget is 25 seconds. If the scan fails, waiting reads respect its
 cooldown. Excess requests and other conflicting scans can return 503
@@ -628,3 +669,44 @@ Pass a simulator device type ID and runtime ID as arguments to override
 iPhone 17 and iOS 27.2. This creates and removes its own simulator. It uses
 only synthetic data and a pinned loopback certificate. It does not exercise
 Settings enrollment, the system sync daemon, production routing or Proton.
+
+
+### Family phone calendar coverage
+
+Use `PROTONSYNC_DAV_FAMILY=1` in the affected family's DAV service
+environment with a matching upgraded owner. This also works for a single
+family directory served over loopback. Install the owner binary first.
+Standalone site mode remains bounded. Keep `config.json`, including its
+original absolute dates, calendar pins and grants, unchanged. The family
+service reads the approved calendars across all dates. No credentials,
+aliases, permissions, existing sync tokens or contact journals need to
+change.
+
+The owner follows Proton's [calendar export sequence](https://github.com/ProtonMail/WebClients/blob/main/packages/calendar/export/export.ts)
+with a [total count](https://github.com/ProtonMail/WebClients/blob/main/packages/calendar-settings/exportModal/ExportingModalContent.tsx),
+ID pages of 100 and paced event reads. It yields the socket every four
+records. Duplicate IDs, incomplete pages, unmatched exceptions, unsupported
+event data or changed membership prevent publication. A series and its
+exceptions are one DAV resource. Above 16 records, an available
+[model cursor](https://github.com/ProtonMail/WebClients/blob/main/packages/calendar/calendarModelEventManager/index.ts)
+allows bounded reuse of encrypted records. Retry-After backoff is
+shared with contact traffic. The existing 60-second validated DAV cache
+still applies. Larger inventories can span several request deadlines.
+Partial batches never generate deletions.
+
+Check each calendar in `health.json` for `all_dates: true`, a fresh
+completed scan, expected record count and no new failures. A failed
+inventory returns 503 and preserves the last journal. `calendar_limit`
+means the calendar exceeds 512 provider records including exceptions.
+`calendar_size` marks the 8 MiB provider payload cap. The aggregate DAV
+body cap is 2 MiB. `calendar_ids` indicates a failed or inconsistent count
+or ID listing. `calendar_recheck` can indicate an unreadable event, an
+unmatched detached occurrence or membership changes. `calendar_parse`
+means a DAV event failed validation.
+
+Back up `calendar-full-*.json` together with `sync-*.json`. These markers
+prevent a missing family environment setting from silently shrinking
+the index. On `calendar_scope`, restore that setting. Never run an older
+gateway against expanded journals. Keep the phone disconnected during
+rollback and restore matching binaries, configuration and pre-upgrade
+journals together after accounting for intervening writes.

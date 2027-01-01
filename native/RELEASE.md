@@ -70,6 +70,8 @@ interoperability remain unverified.
 
 ## Service guides
 
+- [Capabilities and limits](native/FEATURES.md) and [tool inventory](native/FEATURES.csv)
+
 - [Mail and filters](proton/transport/README.md) and [delivery](proton/transport/OUTGOING.md)
 - [Calendar invitations](proton/transport/CALENDAR.md) and [DAV family invitations](proton/transport/FAMILY.md)
 - [Drive sharing and versions](proton/transport/DRIVE.md)

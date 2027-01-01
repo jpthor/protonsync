@@ -8,7 +8,8 @@ export PROTONSYNC_AUTH_MOCK_BIN="$PWD/proton/build/protonsync-auth-mock"
 export PROTONSYNC_BLOOD_BIN="${PROTONSYNC_BLOOD_BIN:-$PWD/blood/protonsync}"
 tests/check_enrollment.sh
 tests/check_native_mcp.sh
-(cd proton/crypto && GOWORK=off go test -tags vmfixture -count=1 -skip '^Test(CalendarOverride|DAVBootstrap)$' .)
-PROTONSYNC_DAV_BLOOD_BIN="$PWD/dav-blood/davpilot" go test -count=1 dav-blood/gateway_test.go
-PROTONSYNC_DAV_BLOOD_BIN="$PWD/dav-blood/davpilot" go -C proton/crypto test -tags vmfixture -mod=readonly -count=1 -run '^Test(CalendarOverride|DAVBootstrap)$' .
+export PROTONSYNC_DAV_BLOOD_BIN="${PROTONSYNC_DAV_BLOOD_BIN:-$PWD/dav-blood/davpilot}"
+[[ -x "$PROTONSYNC_DAV_BLOOD_BIN" ]]
+GOWORK=off go -C proton/crypto test -tags vmfixture -mod=readonly -count=1 .
+go test -count=1 dav-blood/gateway_test.go
 proton/transport/build.sh

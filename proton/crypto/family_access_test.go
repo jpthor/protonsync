@@ -88,6 +88,7 @@ func TestFamilyAccess(t *testing.T) {
 		write(home+"pending-worker", worker)
 		write(root+"/test/permit", hash("ticket")+"|1")
 		const flag = "--family-access"
+		run(false, flag, "preview-admin", enrollmentUser)
 		var preview struct{ Pairing, Review string }
 		output := run(true, flag, "preview", enrollmentUser)
 		if json.Unmarshal([]byte(output), &preview) != nil || preview.Pairing != "unclaimed" || strings.Contains(output, nonce) {
@@ -239,6 +240,41 @@ func TestFamilyAccess(t *testing.T) {
 		if !strings.Contains(read(home+"policy.json"), term) {
 			t.Fatal("policy missing", term)
 		}
+	}
+	adminPreview := func(paths ...string) string {
+		result := run(true, append([]string{flag, "preview-admin", enrollmentUser}, paths...)...)
+		var view struct {
+			Review string
+			Add    map[string]any
+		}
+		if json.Unmarshal([]byte(result), &view) != nil || len(view.Review) != 64 || view.Add["worker_calendar_admin"] != true {
+			t.Fatal("admin preview", result)
+		}
+		return view.Review
+	}
+	run(false, flag, "preview-admin", enrollmentUser, "/", "team", "Shared")
+	run(false, flag, "preview-admin", enrollmentUser, "Private", "team", "Private/Nested")
+	withShare := adminPreview("Private", "team", "Shared")
+	run(false, flag, "apply-admin", enrollmentUser, withShare, "Private", "team", "Different")
+	run(true, flag, "apply-admin", enrollmentUser, withShare, "Private", "team", "Shared")
+	if !strings.Contains(read(home+"worker.json"), `"acl"`) || !strings.Contains(read(home+"policy.json"), `"drive_root":"Private"`) {
+		t.Fatal("share handoff")
+	}
+	run(true, flag, "rollback", enrollmentUser, withShare)
+	if read(home+"worker.json") != next {
+		t.Fatal("admin rollback")
+	}
+	adminKey := adminPreview()
+	run(false, flag, "apply", enrollmentUser, adminKey)
+	run(true, flag, "apply-admin", enrollmentUser, adminKey)
+	run(true, flag, "commit", enrollmentUser, adminKey)
+	for _, grantName := range []string{"filters", "schedule", "calendar_admin"} {
+		if !strings.Contains(read(access+"worker.json"), `"`+grantName+`"`) {
+			t.Fatal("missing admin", grantName)
+		}
+	}
+	if !strings.Contains(read(home+"policy.json"), `"drive_root":"/"`) || !strings.Contains(run(true, flag, "preview-admin", enrollmentUser), `"state":"unchanged"`) {
+		t.Fatal("unstable admin policy")
 	}
 	if read(home+"config.json") != "untouched" || read(home+"sync-contacts.json") != "checkpoint" {
 		t.Fatal("DAV changed")

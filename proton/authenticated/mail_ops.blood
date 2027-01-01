@@ -33,7 +33,7 @@ fn mail_text(a: Account, row: std.json.DocNode) -> Option<str> needs { Vault } {
     .None
 }
 
-fn mail_view(a: Account, row: std.json.DocNode, label: str) -> str needs { Vault } {
+fn mail_view(a: Account, row: std.json.DocNode, label: str, offset:u64) -> str needs { Vault } {
     let from = mail_allowed_sender(a,row,label)
     let subject = clean_text(provider_string(row,"Subject"),400)
     let .Some(text) = mail_text(a,row) else { return "null" }
@@ -52,11 +52,22 @@ fn mail_view(a: Account, row: std.json.DocNode, label: str) -> str needs { Vault
     let n = 0u64
     let truncated = false
     for c in text.chars() {
-        if n == 12000 { truncated = true; break }
+        if n<offset {n+=1;continue}
+        if n-offset == 12000 { truncated = true; break }
         std.text.push_scalar(mut rendered,c)
         n += 1
     }
-    "{\"From\":${quoted(from)},\"Subject\":${quoted(subject)},\"body\":${quoted(rendered)},\"truncated\":$truncated,\"attachments\":[${std.text.join(attachments,",")}]}"
+    if n<offset {return "null"}
+    let extra=if truncated {",\"next_offset\":$n"} else {""}
+    let media=quoted(mail_upload_mime(provider_string(row,"MIMEType")))
+    if label=="8" {
+        let stamp=draft_stamp(a,row)
+        if stamp!="" {extra.push(",\"draft_etag\":${quoted(stamp)}")}
+    }
+    let to=forwarded_addresses(row,"ToList")
+    let cc=forwarded_addresses(row,"CCList")
+    if to!="" && cc!="" {extra.push(",\"to\":$to,\"cc\":$cc")}
+    "{\"From\":${quoted(from)},\"Subject\":${quoted(subject)},\"body\":${quoted(rendered)},\"mime_type\":$media,\"truncated\":$truncated,\"attachments\":[${std.text.join(attachments,",")}]$extra}"
 }
 
 fn mail_counts(mut a: Account) -> str needs { Vault, ProtonCurl, std.sys.Random } {
@@ -78,7 +89,9 @@ fn mail_counts(mut a: Account) -> str needs { Vault, ProtonCurl, std.sys.Random 
             if counts != "{}" || total == std.u64.MAX || unread > total { return "null" }
             counts = "{\"MESSAGES\":\"$total\",\"UNSEEN\":\"$unread\"}"
         }
-        folders.push("{\"folder\":${quoted(folder)},\"counts\":$counts}")
+        let color=a.folder_colors.get(label) ?? ""
+        let extra=if color=="" {""} else {",\"color\":${quoted(color)}"}
+        folders.push("{\"folder\":${quoted(folder)},\"counts\":$counts$extra}")
     }
     "{\"folders\":[${std.text.join(folders,",")}]}"
 }
@@ -112,6 +125,8 @@ fn mail_action(mut a: Account, op: str, args: std.json.DocNode) -> str needs { V
     }
     if op == "organize_email" {
         if !owner_fields(args,["folder","message_id","action","destination"]) { return "null" }
+    } else if op=="read_email" {
+        if !owner_fields(args,["folder","message_id","offset"]) {return "null"}
     } else if !owner_fields(args,["folder","message_id"]) { return "null" }
     let folder = provider_string(args,"folder")
     let dest = provider_string(args,"destination")
@@ -119,10 +134,13 @@ fn mail_action(mut a: Account, op: str, args: std.json.DocNode) -> str needs { V
     let token = provider_string(args,"message_id")
     let id = mail_id(a,folder,token,false)
     if id == "" { return "null" }
-    if op == "read_email" && a.content {
+    if ((op=="read_email" || op=="read_email_headers") && a.content) ||
+       (op=="list_attachments" && a.grants.contains("attachments")) {
         let doc = obj(mail_fetch(mut a,folder,id))
         if doc.is_empty() { return "null" }
-        return mail_view(a,doc.root(),selected_label(a,folder))
+        if op=="read_email_headers" {return message_headers(doc.root())}
+        if op=="list_attachments" {return attachment_index(doc.root())}
+        return mail_view(a,doc.root(),selected_label(a,folder),unsigned_arg(args,"offset",0))
     }
     if !mail_mutation(op) || !a.organize { return "null" }
     let action = if op == "organize_email" { provider_string(args,"action") } else { "move" }
@@ -139,14 +157,20 @@ fn mail_action(mut a: Account, op: str, args: std.json.DocNode) -> str needs { V
         label = selected_label(a,target)
         if label == "" { return "null" }
         command = "label"
+    } else if action=="remove_label" {
+        if !target.starts_with("Labels/") || !a.custom_folders {return "null"}
+        label=selected_label(a,target)
+        if !custom_label_id(label) {return "null"}
+        command="unlabel"
     } else if target != "" { return "null" }
     else if action == "flag" || action == "unflag" {
         label = "10"
         command = if action == "flag" { "label" } else { "unlabel" }
     } else if action != "read" && action != "unread" { return "null" }
-    if mail_fetch(mut a,folder,id).is_empty() { return "null" }
+    let source=obj(mail_fetch(mut a,folder,id))
+    if source.is_empty() || (action=="remove_label" && !strings(source.root(),"LabelIDs").contains(label)) { return "null" }
     // No retries after the PUT. Invalidate a move's handle on ambiguous failure too.
-    if action == "move" { forget_handle(mut a,token) }
+    if action == "move" || (action=="remove_label" && folder==target) { forget_handle(mut a,token) }
     let reply = proton_organize(a.uid,a.access,id,command,label)
     if !mail_committed(reply,id) { return "null" }
     "{\"accepted\":true}"

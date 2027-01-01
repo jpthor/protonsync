@@ -51,7 +51,7 @@ priv fn clear_material(key: str) -> str {
     "{\"Key\":${quoted(key)},\"Algorithm\":\"aes256\"}"
 }
 
-fn send_packages(targets: Vec<SendTarget>, files: Vec<MailFile>, ids: Vec<str>, payload: str, key: str) -> str {
+fn send_packages(targets: Vec<SendTarget>, files: Vec<MailFile>, ids: Vec<str>, payload: str, key: str,mime:str) -> str {
     if files.len()!=ids.len() || targets.is_empty() || payload=="" || key=="" { return "" }
     let private_entries: Vec<str> = []
     let ordinary_entries: Vec<str> = []
@@ -73,23 +73,23 @@ fn send_packages(targets: Vec<SendTarget>, files: Vec<MailFile>, ids: Vec<str>, 
     }
     let packages: Vec<str> = []
     if !private_entries.is_empty() {
-        packages.push("{\"Addresses\":{${std.text.join(private_entries,",")}},\"Type\":1,\"MIMEType\":\"text/plain\",\"Body\":${quoted(payload)}}")
+        packages.push("{\"Addresses\":{${std.text.join(private_entries,",")}},\"Type\":1,\"MIMEType\":\"$mime\",\"Body\":${quoted(payload)}}")
     }
     if !ordinary_entries.is_empty() {
         let fields: Vec<str> = []
         for i in 0..ids.len() {
             fields.push("${quoted(ids[i])}:${clear_material(files[i].key)}")
         }
-        packages.push("{\"Addresses\":{${std.text.join(ordinary_entries,",")}},\"Type\":4,\"MIMEType\":\"text/plain\",\"Body\":${quoted(payload)},\"BodyKey\":${clear_material(key)},\"AttachmentKeys\":{${std.text.join(fields,",")}}}")
+        packages.push("{\"Addresses\":{${std.text.join(ordinary_entries,",")}},\"Type\":4,\"MIMEType\":\"$mime\",\"Body\":${quoted(payload)},\"BodyKey\":${clear_material(key)},\"AttachmentKeys\":{${std.text.join(fields,",")}}}")
     }
     "{\"Packages\":[${std.text.join(packages,",")}]}"
 }
 
 test "internal recipients receive only encrypted session key packets" {
     let target = SendTarget { address: "a@example.invalid", internal: true, packets: ["wrapped"] }
-    let private = send_packages([target.clone()],[],[],"ciphertext","raw-secret")
+    let private = send_packages([target.clone()],[],[],"ciphertext","raw-secret","text/plain")
     assert private.contains("wrapped") && !private.contains("raw-secret")
-    let mixed = send_packages([target, SendTarget {address:"b@example.invalid",internal:false}],[],[],"ciphertext","raw-secret")
+    let mixed = send_packages([target, SendTarget {address:"b@example.invalid",internal:false}],[],[],"ciphertext","raw-secret","text/plain")
     let doc = std.json.Doc.parse(mixed)?
     let .Some(packages) = doc.root().get("Packages") else { assert false; return }
     assert packages.len()==2

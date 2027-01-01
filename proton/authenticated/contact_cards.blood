@@ -90,6 +90,12 @@ fn contact_details(body:str,tag:str) -> str {
     let note=""
     let emails:Vec<str>=[]
     let phones:Vec<str>=[]
+    let birthday=""
+    let anniversary=""
+    let nickname=""
+    let photo=false
+    let addresses:Vec<str>=[]
+    let urls:Vec<str>=[]
     for line in body.replace("\r\n ","").replace("\r\n\t","").split("\r\n") {
         let .Some((key,value))=part_field(line) else {continue}
         match key {
@@ -99,31 +105,60 @@ fn contact_details(body:str,tag:str) -> str {
             "NOTE"=>{note=sdk_unescape(value)},
             "EMAIL"=>{emails.push(sdk_unescape(value))},
             "TEL"=>{phones.push(sdk_unescape(value))},
+            "BDAY"=>{birthday=value.clone()},
+            "ANNIVERSARY"=>{anniversary=value.clone()},
+            "NICKNAME"=>{nickname=sdk_unescape(value)},
+            "PHOTO"=>{photo=true},
+            "ADR"=>{addresses.push(value.clone())},
+            "URL"=>{urls.push(value.clone())},
             _=>{},
         }
     }
-    "{\"name\":${quoted(name)},\"emails\":${std.json.encode(emails)},\"phones\":${std.json.encode(phones)},\"org\":${quoted(org)},\"title\":${quoted(title)},\"note\":${quoted(note)},\"snapshot\":${quoted(tag)}}"
+    "{\"name\":${quoted(name)},\"emails\":${std.json.encode(emails)},\"phones\":${std.json.encode(phones)},\"org\":${quoted(org)},\"title\":${quoted(title)},\"note\":${quoted(note)},\"birthday\":${quoted(birthday)},\"anniversary\":${quoted(anniversary)},\"nickname\":${quoted(nickname)},\"has_photo\":$photo,\"addresses\":${std.json.encode(addresses)},\"urls\":${std.json.encode(urls)},\"snapshot\":${quoted(tag)}}"
 }
 
 fn contact_patch(body:str,args:std.json.DocNode) -> str {
     let fields=Map.new<str,str>()
     let added=""
-    for attr in ["name","org","title","note","emails","phones"] {
+    for attr in ["name","org","title","note","emails","phones","birthday","anniversary","nickname","addresses","urls","photo"] {
         let .Some(node)=args.get(attr) else {continue}
         if node.is_null() {continue}
-        let key=match attr {"name"=>"FN","emails"=>"EMAIL","phones"=>"TEL",_=>std.text.upper(attr)}
+        let key=match attr {"name"=>"FN","emails"=>"EMAIL","phones"=>"TEL","addresses"=>"ADR","urls"=>"URL","birthday"=>"BDAY",_=>std.text.upper(attr)}
         fields.insert(key.clone(),attr.clone())
-        if attr=="emails" || attr=="phones" {
+        if attr=="emails" || attr=="phones" || attr=="addresses" || attr=="urls" {
             let all=std.json.decode<Vec<str>>(node.encode()) ?? return ""
             if all.len()>50 {return ""}
             for entry in all {
                 if !contact_value(entry,400) || (attr=="emails" && !address_allowed(entry)) {return ""}
-                added.push("$key:${contact_escape(entry)}\r\n")
+                if attr=="addresses" {
+                    if entry.replace("\\\\","").replace("\\;","").split(";").len()!=7 {return ""}
+                    added.push("ADR:$entry\r\n")
+                } else if attr=="urls" {
+                    if (!entry.starts_with("https://") && !entry.starts_with("http://")) || entry.contains(" ") {return ""}
+                    added.push("URL:$entry\r\n")
+                } else {added.push("$key:${contact_escape(entry)}\r\n")}
             }
         } else {
             let text=node.as_str() ?? return ""
             if text=="" && attr!="name" {continue}
+            if attr=="photo" {
+                // Only accept an embedded thumbnail. Never fetch an external URI.
+                let media=if text.starts_with("data:image/jpeg;base64,/9j/") {"JPEG"}
+                    else if text.starts_with("data:image/png;base64,iVBORw0KGgo") {"PNG"} else {return ""}
+                if text.len()>49152 || !contact_value(text,49152) {return ""}
+                let encoded=text.split(",")
+                if encoded.len()!=2 {return ""}
+                let data=std.enc.base64_decode_vec(encoded[1],.Standard) ?? return ""
+                if data.len()<16 {return ""}
+                if body.contains("\r\nVERSION:3.0\r\n") {added.push("PHOTO;ENCODING=b;TYPE=$media:${encoded[1]}\r\n")}
+                else {added.push("PHOTO:$text\r\n")}
+                continue
+            }
             if !contact_value(text,4000) {return ""}
+            if attr=="birthday" || attr=="anniversary" {
+                if text.len()!=10 {return ""}
+                let _=std.time.parse_date(text) ?? return ""
+            }
             added.push("$key:${contact_escape(text)}\r\n")
         }
     }
@@ -220,4 +255,16 @@ test "contact vCard edits preserve typed telephone and private values verbatim" 
     assert privcard.contains("item1.TEL;TYPE=cell:+1 (555) 100-1000") && privcard.contains("NOTE:secret")
     assert contact_parts(body.replace("NOTE:", "UID:")).is_none()
     assert contact_parts(body.replace("NOTE:", "BEGIN:")).is_none()
+}
+
+test "typed fields stay encrypted and preserve phone punctuation and vendor data" {
+    let card="BEGIN:VCARD\r\nVERSION:4.0\r\nUID:test\r\nFN:Example\r\nitem1.TEL;TYPE=cell:04 123 456\r\nX-KEEP:1\r\nEND:VCARD\r\n"
+    let edits=obj(r#"{"birthday":"2000-02-29","nickname":"Lex","addresses":[";;2 Test Road;City;;;AU"],"urls":["https://example.invalid"],"anniversary":"2021-05-01"}"#)
+    let result=contact_patch(card,edits.root())
+    let .Some((visible,hidden))=contact_parts(result) else {assert false;return}
+    assert !visible.contains("BDAY") && hidden.contains("BDAY:2000-02-29") && hidden.contains("ADR:;;2 Test Road;City;;;AU")
+    assert hidden.contains("item1.TEL;TYPE=cell:04 123 456") && hidden.contains("X-KEEP:1") && hidden.contains("NICKNAME:Lex")
+    let bad=obj(r#"{"photo":"https://example.invalid"}"#)
+    let invalid=obj(r#"{"birthday":"2001-02-29"}"#)
+    assert contact_patch(card,bad.root())=="" && contact_patch(card,invalid.root())==""
 }

@@ -18,7 +18,7 @@ fn calendar_slot(a:Account,op:str,args:std.json.DocNode) -> Option<u64> {
     else if op=="write_event" {pin=provider_string(args,"calendar_identity")}
     else if op=="calendar" || op=="search_events" || op=="calendar_access" || op=="manage_calendar_share" ||
         op=="set_calendar_preference" || op=="create_event" || op=="save_event" || op=="calendar_invitation" ||
-        op=="get_event" || op=="read_event" || op=="rsvp_event" || op=="update_event" || op=="delete_event" ||
+        op=="get_event" || op=="prepare_event_copy" || op=="read_event" || op=="rsvp_event" || op=="update_event" || op=="delete_event" ||
         (op=="delete_resource" && provider_string(args,"service")=="calendar") {
         let fields=if op=="calendar_invitation" {args.get("fields") ?? return .None} else {args}
         alias=provider_string(fields,"calendar")
@@ -48,7 +48,7 @@ fn calendar_slot(a:Account,op:str,args:std.json.DocNode) -> Option<u64> {
 fn calendar_change_request(op:str,args:std.json.DocNode) -> bool {
     if op=="bound_calendar" {
         let action=provider_string(args,"action")
-        return action!="calendar" && action!="read_event"
+        return action!="phone_export" && action!="calendar" && action!="read_event"
     }
     op=="write_event" || op=="create_event" || op=="update_event" || op=="save_event" ||
         op=="delete_event" || op=="rsvp_event" || op=="calendar_invitation" || caladmin_op(op) ||
@@ -57,10 +57,19 @@ fn calendar_change_request(op:str,args:std.json.DocNode) -> bool {
 
 fn configured_calendars(a:Account,rows:std.json.DocNode,account:str) -> str {
     let found=Set.new<str>()
+    let details:Vec<str>=[]
+    let addresses=obj(a.addresses)
     let it=rows.elems()
     while it.next(rows) is .Some(row) {
         let id=provider_string(row,"ID")
-        if a.calendar_ids.contains(id) && !found.insert(id.clone()) {return "null"}
+        if !a.calendar_ids.contains(id) {continue}
+        if !found.insert(id.clone()) {return "null"}
+        if addresses.is_empty() || !addresses.root().is_array() {continue}
+        for i in 0..a.calendar_ids.len() {
+            if a.calendar_ids[i]!=id {continue}
+            let (name,colour)=calendar_display(row,addresses.root(),a.address,i+1)
+            details.push("{\"calendar\":${quoted(a.calendar_names[i])},\"name\":${quoted(name)},\"color\":${quoted(colour)}}")
+        }
     }
     if found.len()!=a.calendar_ids.len() || found.is_empty() {return "null"}
     let pairs:Vec<str>=[]
@@ -68,5 +77,5 @@ fn configured_calendars(a:Account,rows:std.json.DocNode,account:str) -> str {
         pairs.push("${quoted(a.calendar_names[i])}:\"${calendar_pin(a,a.calendar_ids[i])}\"")
     }
     let generation=fixture_digest("dav-calendar:${a.seed}:${a.calendar_version}")
-    "{\"dav_generation\":\"$generation\",\"calendars\":${std.json.encode(a.calendar_names)},\"selected_only\":true,\"connected\":true,\"account_identity\":\"$account\",\"identities\":{${std.text.join(pairs,",")}}}"
+    "{\"dav_generation\":\"$generation\",\"calendars\":${std.json.encode(a.calendar_names)},\"details\":[${std.text.join(details,",")}],\"selected_only\":true,\"connected\":true,\"account_identity\":\"$account\",\"identities\":{${std.text.join(pairs,",")}}}"
 }

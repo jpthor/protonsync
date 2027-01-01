@@ -1,29 +1,51 @@
 namespace proton
 
 fn save_mail_folder(mut a:Account,args:std.json.DocNode) -> str needs {Vault,ProtonCurl,std.sys.Random} {
-    if !owner_fields(args,["name","previous_name"]) {return "null"}
+    if !owner_fields(args,["name","previous_name","color"]) {return "null"}
     let name=provider_string(args,"name")
     let previous=provider_string(args,"previous_name")
+    let requested=provider_string(args,"color")
+    let color=caladmin_colour(requested)
+    if requested!="" && color=="" {return "null"}
     let parts=name.split("/")
-    if parts.len()!=2 || (parts[0]!="Folders" && parts[0]!="Labels") || !safe_path(parts[1]) ||
-       parts[1].trim()!=parts[1] || !refresh_labels(mut a) {return "null"}
-    for known in a.names {if filter_fold(known)==filter_fold(name) {return "null"}}
+    if parts.len()<2 || parts.len()>33 || (parts[0]!="Folders" && parts[0]!="Labels") ||
+       (parts[0]=="Labels" && parts.len()!=2) || !safe_path(name) {return "null"}
+    for part in parts {if part.trim()!=part {return "null"}}
+    if previous==name && color=="" {return "null"}
+    if previous!="" && filter_fold(name).starts_with("${filter_fold(previous)}/") {return "null"}
+    if !refresh_labels(mut a) {return "null"}
+    for known in a.names {
+        if filter_fold(known)==filter_fold(name) && (known!=previous || known!=name) {return "null"}
+    }
     let kind=if parts[0]=="Folders" {3u64} else {1u64}
-    let leaf=quoted(parts[1])
+    let title=parts[parts.len()-1]
+    let leaf=quoted(title)
+    let parent=""
+    if parts.len()>2 {
+        parent=selected_label(a,name[0..name.len()-title.len()-1])
+        if !custom_label_id(parent) {return "null"}
+    }
     let route="/core/v4/labels"
-    let body="{\"Name\":$leaf,\"Color\":\"#8080FF\",\"Type\":$kind}"
     let id=""
+    let body="{\"Name\":$leaf"
     if previous!="" {
         if !previous.starts_with("${parts[0]}/") {return "null"}
         id=selected_label(a,previous)
-        if !custom_label_id(id) {return "null"}
+        if !custom_label_id(id) || id=="order" || id=="by-ids" {return "null"}
         route.push("/$id")
-        body="{\"Name\":$leaf}"
+    } else {
+        body.push(",\"Type\":$kind")
+        if color=="" {color="#8080FF"}
     }
+    if color!="" {body.push(",\"Color\":${quoted(color)}")}
+    if parent!="" {body.push(",\"ParentID\":${quoted(parent)}")}
+    else if previous!="" && previous.split("/").len()>2 {body.push(",\"ParentID\":null")}
+    body.push("}")
     let method=if previous=="" {"POST"} else {"PUT"}
     if !successful(http_write(a.uid,a.access,method,route,body)) || !refresh_labels(mut a) {return "null"}
     let current=selected_label(a,name)
-    if current=="" || (previous!="" && (current!=id || selected_label(a,previous)!="")) {return "null"}
+    if current=="" || (previous!="" && (current!=id || (previous!=name && selected_label(a,previous)!=""))) {return "null"}
+    if requested!="" && (a.folder_colors.get(current) ?? "")!=color {return "null"}
     "{\"folder\":${quoted(name)}}"
 }
 

@@ -163,7 +163,7 @@ priv fn abort_scan(mut a:Account,generation:str,ids:Vec<str>,revisions:Map<str,s
 
 // Space inventory reads per account, including page boundaries and fallback
 // lookups. No parallel requests. A slow fetch already consumes its interval.
-priv fn scan_fetch(mut a:Account,route:str) -> str needs {Vault,ProtonCurl,std.sys.Random} {
+fn scan_fetch(mut a:Account,route:str) -> str needs {Vault,ProtonCurl,std.sys.Random} {
     let now=std.perf.now_ns()
     if a.scan_next>now && now>=a.sync_resume {ProtonCurl.wait_ms((a.scan_next-now+999999)/1000000)}
     a.scan_next=std.perf.now_ns()+a.scan_gap
@@ -276,7 +276,7 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
     // A fresh index is mandatory. Repeated reads cannot extend the lifetime
     // of an unchanged card, or turn a revision match into a REPORT lease.
     let expires=if a.contact_cache.bodies_until>now {a.contact_cache.bodies_until} else {now+1800000000000}
-    let next=ContactCache {until:now+5000000000,bodies_until:expires}
+    let next=ContactCache {bodies_until:expires}
     let size=0u64
     let reused=false
     let fetched=0u64
@@ -332,6 +332,11 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
         // Export order can differ from the authoritative index order.
         kept_ids=move ready_ids
         kept_bodies=move ready_bodies
+        if kept_ids.len()>total {return fail_scan(mut a,"parse_error")}
+        next.inaccessible=total-kept_ids.len()
+        // Only the completed inventory can issue a lease. Hits never renew
+        // this window, even when a phone continuously downloads batches.
+        next.until=finished+300000000000
         a.contact_cache=move next
     }
     cards.ids=move kept_ids
