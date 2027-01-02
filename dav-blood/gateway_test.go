@@ -935,6 +935,7 @@ func TestAddDevice(t *testing.T) {
 		if !tty {
 			cmd := exec.Command(bin, args...)
 			cmd.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir}
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 			out, err := cmd.CombinedOutput()
 			return string(out), err
 		}

@@ -1,5 +1,6 @@
 // Behavioral checks for enrollment begin payloads, invite restore, and errors.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -245,6 +246,19 @@ test('Android enrollment renders a local DAVx5 QR beside the copy fields', () =>
     assert.equal(svg.includes(password), false);
     assert.equal(decodeLoginQr(svg), uri);
     assert.ok(qrMatrix(uri).length > 0);
+    const matrixHash = value => createHash('sha256').update(qrMatrix(value).map(bit => bit === 1 ? '1' : '0').join('')).digest('hex');
+    assert.equal(matrixHash(uri), 'ef91112571011c7911d7f0c9dae1fe7a8598fca77c03455847faa20fc59e1a92');
+    const prefix = 'davx5://setup?config=https://host.invalid/pair/';
+    const hashes = [
+        'a6a79b57836239cb8826438b9bbcd83816e011f5698e9465003aaa486fd4deb3',
+        '065945f8b608a665d6ff76b0f73520a4413c7bd4af0f262e1309c19a89553394',
+        'e235ae1ca35b1ca7483c77864a6f9324eb4ba5c7cec1f6d75f1cc73ae79cc10f',
+        '6e61eaa61cf1ee2dd29ff68520a6d67be2504a17926c0a92d8e91ec50085f23c'
+    ];
+    for (const [i, length] of [106, 192, 271, 512].entries()) {
+        const ticket = prefix + '0'.repeat(length - prefix.length - 5) + '.json';
+        assert.equal(matrixHash(ticket), hashes[i]);
+    }
     assert.equal(davx5LoginUri('http://dav.example.invalid', username, password), '');
     assert.equal(loginQrSvg('https://dav.example.invalid'), '');
     assert.equal(QR_TTL_MS, 900000);
@@ -258,6 +272,8 @@ test('Android enrollment renders a local DAVx5 QR beside the copy fields', () =>
     assert.match(js, /data-android-qr/);
     assert.match(js, /forgetQr\(\)/);
     assert.match(js, /QR_TTL_MS/);
+    assert.match(js, /hidden after 15 minutes/);
+    assert.match(js, /Saved copies remain sensitive/);
     assert.match(js, /case 'cancelled':\s*close\(\);/);
     assert.equal(js.includes('sessionStorage') && persistPayload({label: LABEL, ticket: TICKET, nonce: NONCE, address: ADDRESS, step: 'finish'}).android, undefined);
     assert.equal(qr.includes('fetch('), false);

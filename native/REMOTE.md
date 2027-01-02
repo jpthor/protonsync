@@ -280,9 +280,10 @@ address bar. It is sent only inside same-origin POST requests.
 5. Save each phone password before closing the page. For [iPhone](#iphone-discovery),
    use the attachment or **Install on iPhone**. On Android scan the local
    DAVx⁵ QR code, or copy the displayed URL, member email username and
-   Android password. The QR code is generated in the browser, expires after
-   15 minutes, and is cleared when setup is closed or cancelled. Existing
-   phones that still use a `family-<hash>` username keep working.
+   Android password. The QR code is generated in the browser, hidden after
+   15 minutes, and cleared when setup is closed or cancelled. Saved copies
+   of the QR or password remain sensitive. Existing phones that still use a
+   `family-<hash>` username keep working.
 
 To add another phone after enrollment, the administrator runs
 `sudo /opt/protonsync-remote/remote.sh pair-device LABEL DEVICE --android`

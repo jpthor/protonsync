@@ -441,13 +441,13 @@ async function advance(r) {
                     const parsed=new DOMParser().parseFromString(svg, 'image/svg+xml');
                     wrap.append(document.importNode(parsed.documentElement, true));
                     const hint=document.createElement('p');
-                    hint.textContent='Scan with DAVx⁵ or a QR scanner. This code expires in 15 minutes.';
+                    hint.textContent='Scan with DAVx⁵ or a QR scanner. This code is hidden after 15 minutes. Saved copies remain sensitive.';
                     wrap.append(hint);
                     el('details').append(wrap);
                     const expires=Date.now()+QR_TTL_MS;
                     qrTimer=setTimeout(() => {
                         forgetQr();
-                        notice('The Android QR code expired. Copy the URL, username and password below.');
+                        notice('The Android QR code is hidden. Copy the URL, username and password below. Saved copies remain sensitive.');
                     }, Math.max(0, expires-Date.now()));
                 }
                 detail('DAVx⁵ URL',r.dav);
