@@ -19,6 +19,15 @@ dist/
 
 /native/tools/.blood/
 
-# Private deployment settings
+# Private deployment settings and runtime state
 remote.yaml
 remote.yml
+worker.json
+policy.json
+candidate.json
+health.json
+browser.json
+dav-invitations.json
+*.mobileconfig
+connection.json
+*.gpg

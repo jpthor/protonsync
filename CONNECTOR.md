@@ -1,7 +1,10 @@
 # Native connector
 
 Use the [Linux systemd installation guide](native/README.md) and have the
-human owner complete [private enrollment](proton/ENROLLMENT.md). A legacy
+human owner complete [private enrollment](proton/ENROLLMENT.md). If you
+are setting ProtonSync up for the first time, start with the
+[agent setup guide](docs/agent-setup.md) and confirm whether the user
+wants a local install or a VPS deployment. A legacy
 ProtonLite installation needs the migration procedure first. The bot must
 have its own unprivileged Linux account. Do not give it access to the
 owner profile, GPG keys, worker configuration, or the owner socket token.

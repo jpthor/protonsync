@@ -6,6 +6,17 @@ below cover Ubuntu or Debian systemd hosts on ARM64 or x86-64. This
 installer deploys the programs and units. Enrollment, private policy and
 activation are separate. Use the migration option for an existing systemd connector.
 
+## Install from a GitHub Release
+
+Download the suite archive and `SHA256SUMS` from
+[GitHub Releases](https://github.com/jpthor/protonsync/releases). Current
+full-suite archives are published for Linux x86-64. Verify the download
+against `SHA256SUMS` before extracting. On ARM64, build from source unless
+the chosen release includes a matching suite archive. An AI agent setting
+this up should follow the repository
+[agent setup guide](https://github.com/jpthor/protonsync/blob/main/docs/agent-setup.md)
+and ask the user whether they want a local install or a VPS deployment.
+
 ## Build from a trusted checkout
 
 The browser bundle also requires Node.js 20+ and npm during build. No Node runtime is required on the deployed server.
