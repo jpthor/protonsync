@@ -5,7 +5,7 @@ import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
     JOIN_MESSAGES, STORE_KEY, createJoinSession, liveNonce, loadJoinState,
-    noticeForApprove, noticeForBegin, noticeForRetry, persistPayload, requestBody
+    noticeForApprove, noticeForBegin, noticeForRetry, parseInvite, persistPayload, requestBody
 } from './join-flow.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)));
@@ -81,6 +81,27 @@ test('recover, expired, retry, close, and restored null nonce omit begin nonce',
     const stored = persistPayload({label: LABEL, ticket: TICKET, nonce: null, address: ADDRESS, step: 'welcome'});
     assert.equal(Object.prototype.hasOwnProperty.call(stored, 'nonce'), false);
     assert.equal(JSON.stringify(stored).includes('"nonce":null'), false);
+});
+
+test('reissue hashes are distinct from invitation tickets', () => {
+    const invite = parseInvite(`#${LABEL}.${TICKET}.${ADDRESS}`);
+    assert.equal(invite.reissue, false);
+    const recovery = parseInvite(`#${LABEL}.reissue.${TICKET}`);
+    assert.equal(recovery.label, LABEL);
+    assert.equal(recovery.ticket, TICKET);
+    assert.equal(recovery.reissue, true);
+    assert.equal(parseInvite(`#${LABEL}.${TICKET}.reissue`), null);
+    const loaded = loadJoinState(`#${LABEL}.reissue.${TICKET}`, memoryStorage());
+    assert.equal(loaded.reissue, true);
+    const stored = persistPayload({label: LABEL, ticket: TICKET, nonce: NONCE, address: ADDRESS, step: 'reissue', reissue: true});
+    assert.equal(stored.reissue, true);
+    assert.match(JOIN_MESSAGES.used, /already been connected/);
+    assert.match(JOIN_MESSAGES.recover, /private reissue link/);
+    assert.match(js, /send\('reissue',\{confirm:true\}\)/);
+    assert.match(js, /JOIN_MESSAGES\.used/);
+    const html = readFileSync(join(root, 'index.html'), 'utf8');
+    assert.match(html, /id="reissueConfirm"/);
+    assert.match(html, /An old invitation cannot recover credentials/);
 });
 
 test('opening a fresh invite hash clears stale sessionStorage', () => {

@@ -7,6 +7,7 @@
 <header><span class="mark" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5l9 15 9-15M3 5l9 7 9-7"/></svg></span> ProtonSync <span id="progress">Account setup</span></header>
 <section id="welcome"><h1>Join ProtonSync</h1>
 <p id="intro">Open your private invitation link.</p>
+<p id="recoverHelp" class="note" hidden>If this account is already connected, ask the server operator for a private reissue link. Open that link, sign in, and confirm before a phone password is replaced. An old invitation cannot recover credentials.</p>
 <noscript>This browser needs JavaScript and Web Crypto to sign in.</noscript>
 <form id="begin" hidden><label>Invited email<input type="email" id="address" autocomplete="username" autocapitalize="none" required maxlength="254"></label>
 <p class="note">Confirm the invited address, then continue. Only proceed if you trust this server. It can access your Proton account using a session and mailbox key.</p>
@@ -47,7 +48,11 @@
 <button id="renew" class="quiet" type="button" hidden>Create a new link</button>
 <button id="back" class="back" type="button">Review permissions</button>
 </section>
+<section id="reissue" hidden><h1>Replace a phone password</h1>
+<p id="reissueIntro">This signed-in recovery replaces one phone password. The previous password for that phone will stop working. Other devices, pairing and sync history stay unchanged.</p>
+<form id="reissueForm"><label class="note"><input type="checkbox" id="reissueConfirm" required> I understand the current password for this phone will stop working.</label>
+<button>Replace phone password</button></form></section>
 <section id="finish" hidden><h1 id="result">You’re connected</h1><p id="save">Save the phone passwords before closing this page. Never paste them in chat.</p><div id="details"></div><button class="quiet" id="erase">Clear setup details</button></section>
-<section id="closed" hidden><h1>Setup closed</h1><p>Close this tab. Use your agent’s private connection settings to check access.</p></section>
+<section id="closed" hidden><h1>Setup closed</h1><p>Close this tab. Use your agent’s private connection settings to check access.</p><p id="recoverHelpClosed" hidden>Ask the server operator for a private reissue link. Open that link, sign in, and confirm before a phone password is replaced. An old invitation cannot recover credentials.</p></section>
 <p id="message" role="status" aria-live="polite"></p><button id="cancel" class="quiet" hidden>Cancel setup</button>
 <footer>ProtonSync · Independent client for Proton</footer></main></body></html>

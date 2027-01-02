@@ -14,6 +14,7 @@ struct JoinState {
     key:str="",mode:u64=0,second:bool=false,
     info:str="",url:str="",proof:str="",salt:str="",key_id:str="",view:str="",
     http_status:u64=0,proton_code:u64=0,fail_reason:str="",
+    reissue:bool=false,device:str="",
 }
 
 // Only the signed-in member can create or inspect an offer. The bot receives
@@ -182,6 +183,7 @@ priv fn join_client(move client:std.os.Fd,site:JoinSite,mut s:JoinState) -> bool
 
 fn web_join() -> u8 needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Stdio,std.sys.Process,Vault,PrivateOwner,ProtonCurl} fails {std.os.Errno} {
     let site=join_site() ?? return 2
+    join_reissue_recover(site.home)
     let listener=std.os.from_raw(3)
     defer std.os.close(move listener)?
     let s=JoinState {}
@@ -215,7 +217,7 @@ priv fn join_begin_retry(s:JoinState,failed:str) -> str {
 }
 
 priv fn join_dispatch(site:JoinSite,mut s:JoinState,body:str) -> str
-    needs {std.os.Libc,std.sys.Clock,std.sys.Random,std.sys.Fs,std.sys.Stdio,std.sys.Env,PrivateOwner,Vault,ProtonCurl} {
+    needs {std.os.Libc,std.sys.Clock,std.sys.Random,std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Process,PrivateOwner,Vault,ProtonCurl} {
     let doc=obj(body)
     if doc.is_empty() {return ""}
     let req=doc.root()
@@ -232,13 +234,20 @@ priv fn join_dispatch(site:JoinSite,mut s:JoinState,body:str) -> str
     let live=now!=0 && now<site.until && site.until-now<=86400
     let ticket_ok=false
     if join_hex(ticket) {ticket_ok=std.crypto.ct_eq(fixture_digest(ticket),site.pin)}
+    join_reissue_recover(site.home)
+    let enrolled=std.os.exists("${site.home}/policy.json") ?? true
+    // A consumed invitation never reveals or replaces credentials. Recovery
+    // uses a separate administrator-issued capability with its own lifetime.
+    if enrolled && join_reissue_ticket(site,ticket,now) {
+        return join_reissue_dispatch(site,mut s,req,action,now)
+    }
     // Begin failures stay generic about account state, but the browser needs
     // a distinct step for an expired or replaced invitation ticket.
     if action=="begin" && (!live || !ticket_ok) {return r#"{"step":"invalid_link"}"#}
     if !live {return ""}
     if action=="pair" {return join_pair(mut s,req,now)}
     if !ticket_ok {return ""}
-    if (std.os.exists("${site.home}/policy.json") ?? true) {return r#"{"step":"used"}"#}
+    if enrolled {return r#"{"step":"used"}"#}
     if action=="begin" {
         if !owner_fields(req,["ticket","action","address"]) {return ""}
         if s.attempts>=4 {return r#"{"step":"attempts"}"#}

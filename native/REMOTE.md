@@ -290,8 +290,9 @@ address bar. It is sent only inside same-origin POST requests.
    Keep the page open until you have saved them. The sign-in link cannot
    reveal them again.
    This release covers initial setup. If an existing account needs
-   recovery or renewal, contact the server operator. Never reset a
-   running account merely to issue another invitation. For emergency
+   recovery or renewal, the operator issues a private reissue link.
+   Never reset a running account merely to issue another invitation.
+   An old invitation cannot reveal or replace credentials. For emergency
    disablement stop its psr-, psjoin- and psdav- sockets and services
    and the pso- path and service. Revoke the Proton session in the
    account's security settings when disconnecting the server.
@@ -310,7 +311,28 @@ The attachment configures CardDAV and optionally CalDAV. It contains no
 password, bearer or invitation link. The attachment does not expire.
 The same file is available on the final page via **Install on iPhone**
 for 15 minutes using a secure HttpOnly cookie.
-A used invitation cannot show the password again. For manual setup, add
+A used invitation cannot show the password again. To recover a lost
+phone password or install a newly signed profile, ask the operator for a
+private reissue link. Open that link, sign in with Proton, and confirm
+that the selected phone password will be replaced. The previous password
+for that phone stops working. Other devices, pairing, permissions and
+sync history stay unchanged. Save the new password before closing the
+page. For iPhone, install the newly signed profile and enter the new
+password when asked.
+
+The administrator creates one short-lived reissue capability with:
+
+```bash
+sudo /opt/protonsync-remote/remote.sh reissue alex@example.invalid iphone
+```
+
+Use `android` instead of `iphone` to replace the Android password. The
+command prints a one-use URL that expires in 15 minutes. Deliver it
+privately. Only a hash of the capability is stored. The member must sign
+in and confirm before the device credential is rotated. Issuing a new
+link replaces any unused previous reissue for that account.
+
+For manual setup, add
 CardDAV and, if enabled, CalDAV separately. Use the DAV hostname, the
 member email address as the username and the password for that iPhone. Leave SSL
 enabled on port 443. The account URL is `https://dav.example.invalid:443/protonsync/`
@@ -447,6 +469,9 @@ For changes, back up the YAML, drain requests and validate the edited file
 with `sudo /opt/protonsync-remote/remote.sh check /etc/protonsync-remote/remote.yaml`.
 Use `sudo /opt/protonsync-remote/remote.sh apply` in a maintenance window to
 refresh generated units, socket concurrency, timer and proxy settings.
+To recover one enrolled phone, run
+`sudo /opt/protonsync-remote/remote.sh reissue ADDRESS iphone` or
+`android` and deliver the printed URL privately.
 A single apply also creates the signing group when profile signing is first
 configured and adds existing join users before those workers are restarted.
 Review any changes to the separate issuer, browser and Caddy site blocks

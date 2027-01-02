@@ -13,9 +13,9 @@ const loaded = loadJoinState(location.hash, sessionStorage);
 if (loaded.fromHash) history.replaceState(null, '', location.pathname);
 let label = loaded.label, ticket = loaded.ticket, nonce = liveNonce(loaded.nonce), expected, password, info, salt;
 let busy = false, canSend = false, setupLink = false, setupMail = false, step = loaded.step || 'welcome';
-let verifyOpened = loaded.verifyOpened === true;
+let verifyOpened = loaded.verifyOpened === true, reissue = loaded.reissue === true;
 if (loaded.address) el('address').value = loaded.address;
-const persist = () => writeStore(sessionStorage, persistPayload({label, ticket, nonce, address: el('address').value.trim(), step, verifyOpened}));
+const persist = () => writeStore(sessionStorage, persistPayload({label, ticket, nonce, address: el('address').value.trim(), step, verifyOpened, reissue}));
 const notice = text => { el('message').textContent = text; };
 const showSignError = text => {
     const banner = el('signError');
@@ -54,6 +54,7 @@ const close = () => {
     nonce = undefined;
     dropStore(sessionStorage);
     notice('');
+    el('recoverHelpClosed').hidden=true;
     show('closed', 'Finished');
 };
 const friendly = {
@@ -68,6 +69,7 @@ const friendly = {
     invalid_link: JOIN_MESSAGES.invalid_link,
     address: JOIN_MESSAGES.address,
     attempts: JOIN_MESSAGES.attempts,
+    reissue: JOIN_MESSAGES.reissue_confirm,
     network: 'The connection dropped. Stay on this page and try again.',
     busy: 'Still working. Wait a moment, then try again.'
 };
@@ -224,6 +226,15 @@ async function advance(r) {
     if (!r || !r.step) throw Error('begin');
     const beginNotice = noticeForBegin(r);
     if (beginNotice) {
+        if (reissue && r.step==='invalid_link') {
+            nonce = undefined;
+            persist();
+            el('intro').hidden = true;
+            el('begin').hidden = false;
+            show('welcome', 'Try again');
+            notice(JOIN_MESSAGES.reissue_expired);
+            return;
+        }
         nonce = undefined;
         persist();
         el('intro').hidden = true;
@@ -237,7 +248,7 @@ async function advance(r) {
         persist();
         el('begin').hidden = false;
         show('welcome', 'Try again');
-        notice(friendly.expired);
+        notice(reissue ? JOIN_MESSAGES.reissue_expired : friendly.expired);
         return;
     }
     if (r.step==='begin' && r.retry) {
@@ -430,9 +441,16 @@ async function advance(r) {
                 detail('Android password',r.android);
             }
             break;
+        case 'reissue':
+            el('reissueIntro').textContent='This signed-in recovery replaces the '+(r.device==='android'?'Android':'iPhone')+' password. The previous password for that phone will stop working. Other devices, pairing and sync history stay unchanged.';
+            el('reissueConfirm').checked=false;
+            show('reissue','Confirm replacement');
+            if (r.retry) notice(JOIN_MESSAGES.reissue_confirm);
+            break;
         case 'used':
             close();
-            notice('This account has already been connected. This link cannot reveal or replace its credentials.');
+            el('recoverHelpClosed').hidden=false;
+            notice(JOIN_MESSAGES.used+' '+JOIN_MESSAGES.recover);
             break;
         case 'cancelled':
             close();
@@ -513,6 +531,13 @@ function watch(id) {
         await advance({step:'expired', link:true});
     },2500);
 }
+run('reissueForm',()=>{
+    if (!el('reissueConfirm').checked) {
+        notice(JOIN_MESSAGES.reissue_confirm);
+        return;
+    }
+    return send('reissue',{confirm:true});
+});
 run('approve',()=>grok() && !setupLink?send('offer'):approve());
 run('renew',()=>send('offer'));
 run('pairform',()=>approve(receipt));
@@ -544,6 +569,10 @@ el('approve').addEventListener('submit',event=>{
 },true);
 run('cancel',async()=>{ try {await send('cancel');} finally {close();} });
 el('erase').onclick=close;
+if (reissue) {
+    el('intro').textContent='Open this private reissue link, confirm the invited address, then sign in. Recovery replaces one phone password after you confirm.';
+    document.title='Recover ProtonSync phone access';
+}
 if (label && ticket && isSecureContext && crypto.subtle) {
     Api.init({});
     CryptoProxy.setEndpoint(new Api());

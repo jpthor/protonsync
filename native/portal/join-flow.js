@@ -13,7 +13,11 @@ export const JOIN_MESSAGES = {
     proof: 'Sign-in did not finish. Check the password and try again.',
     verify: 'Sign-in could not continue. Confirm the invited address to start again.',
     password: 'Incorrect Proton password — double-check you\'re using your Proton account login password and try again.',
-    publish: 'Could not finish connecting this account. Try Approve again. If it keeps failing, contact the server operator.'
+    publish: 'Could not finish connecting this account. Try Approve again. If it keeps failing, contact the server operator.',
+    used: 'This account has already been connected. This link cannot reveal or replace its credentials.',
+    recover: 'Ask the server operator for a private reissue link. Open that link, sign in, and confirm before a phone password is replaced. Other devices stay connected.',
+    reissue_expired: 'This reissue link has expired or was already used. Ask the server operator for a new private reissue link.',
+    reissue_confirm: 'Confirm that the current phone password will stop working. Other devices, pairing and sync history stay unchanged.'
 };
 
 export function noticeForApprove(response) {
@@ -49,13 +53,15 @@ export function noticeForRetry(response) {
 }
 
 export function parseInvite(hash) {
+    const reissue = /^#(family-[a-f0-9]{16})\.reissue\.([a-f0-9]{64})$/.exec(hash || '');
+    if (reissue) return {label: reissue[1], ticket: reissue[2], address: '', reissue: true};
     const match = /^#(family-[a-f0-9]{16})\.([a-f0-9]{64})(?:\.([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+))?$/.exec(hash || '');
     if (!match) return null;
     let address = '';
     if (match[3]) {
         try { address = decodeURIComponent(match[3]); } catch { address = match[3]; }
     }
-    return {label: match[1], ticket: match[2], address};
+    return {label: match[1], ticket: match[2], address, reissue: false};
 }
 
 export function liveNonce(value) {
@@ -72,8 +78,8 @@ export function requestBody(action, ticket, nonce, fields = {}) {
     return body;
 }
 
-export function persistPayload({label, ticket, nonce, address, step, verifyOpened}) {
-    const data = {label, ticket, address, step, verifyOpened: verifyOpened === true};
+export function persistPayload({label, ticket, nonce, address, step, verifyOpened, reissue}) {
+    const data = {label, ticket, address, step, verifyOpened: verifyOpened === true, reissue: reissue === true};
     const live = liveNonce(nonce);
     if (live) data.nonce = live;
     return data;
@@ -102,7 +108,8 @@ export function loadJoinState(hash, storage) {
             address: fromHash.address || '',
             nonce: undefined,
             step: 'welcome',
-            verifyOpened: false
+            verifyOpened: false,
+            reissue: fromHash.reissue === true
         };
     }
     const saved = readStore(storage) || {};
@@ -113,7 +120,8 @@ export function loadJoinState(hash, storage) {
         address: saved.address || '',
         nonce: liveNonce(saved.nonce),
         step: saved.step || 'welcome',
-        verifyOpened: saved.verifyOpened === true
+        verifyOpened: saved.verifyOpened === true,
+        reissue: saved.reissue === true
     };
 }
 

@@ -11,6 +11,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.L
             return 0
         }
         if args.len()==1 && args[0]=="--web-join" {return web_join() ?? 3}
+        if args.len()==3 && args[0]=="--family-reissue" {return family_reissue(args)}
         let login=args.len()==1 && (args[0]=="--login" || args[0]=="--renew-login")
         let inspect=owner_inspection(args)
         let family=!args.is_empty() && args[0]=="--family-access"

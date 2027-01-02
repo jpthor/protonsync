@@ -1,0 +1,351 @@
+namespace proton
+
+// Administrator-issued, short-lived, single-use recovery for one enrolled
+// phone. Only a hash of the capability is stored. Rotation replaces that
+// device hash and never writes the new password.
+
+struct ReissueGrant {
+    pin:str, until:u64, device:str,
+}
+
+fn reissue_device(label:str) -> bool {
+    label=="iphone" || label=="android"
+}
+
+priv fn reissue_write(path:str,data:str) -> bool needs {std.os.Libc} fails {std.os.Errno} {
+    let tmp="$path.join"
+    std.os.unlink_quiet(tmp)
+    let fd=std.os.open(tmp,std.os.O_CREAT|std.os.O_EXCL|std.os.O_CLOEXEC|std.os.O_WRONLY,0o600)?
+    defer std.os.unlink_quiet(tmp)
+    defer std.os.close(move fd)?
+    std.os.write_all(fd,std.bytes.of_str(data))?
+    std.os.sync(fd)?
+    std.os.rename(tmp,path)?
+    true
+}
+
+priv fn reissue_digest(path:str) -> str needs {PrivateOwner,std.os.Libc} {
+    let raw=private_profile(path)
+    if raw=="" {""} else {fixture_digest(raw)}
+}
+
+priv fn reissue_lock(home:str) -> Option<std.os.Fd> needs {std.os.Libc} {
+    let fd=std.os.open(home,std.os.O_RDONLY|std.os.o_directory()|std.os.o_nofollow()|std.os.O_CLOEXEC,0) ?? return .None
+    let locked=try {std.os.flock(fd,.ExclusiveNonBlocking)?;true} catch {_=>false}
+    if !locked {std.os.close_quiet(move fd);return .None}
+    .Some(move fd)
+}
+
+fn join_reissue_recover(home:str) needs {std.os.Libc,PrivateOwner} {
+    let journal="$home/reissue.journal"
+    if !(std.os.exists(journal) ?? false) {
+        std.os.unlink_quiet("$home/config.json.next")
+        std.os.unlink_quiet("$home/iphone-profile.next")
+        return
+    }
+    let fields=private_profile(journal).split("|")
+    if fields.len()!=4 || fields[0]!="v1" || !reissue_device(fields[1]) || !join_hex(fields[2]) || !join_hex(fields[3]) {
+        return
+    }
+    let current=reissue_digest("$home/config.json")
+    if current==fields[3] {
+        if std.os.exists("$home/iphone-profile.next") ?? false {
+            let _=try {std.os.rename("$home/iphone-profile.next","$home/iphone-profile")?;true} catch {_=>false}
+        }
+        std.os.unlink_quiet("$home/reissue")
+        std.os.unlink_quiet("$home/config.json.next")
+        std.os.unlink_quiet(journal)
+        let _=try {std.os.sync_dir(home)?;true} catch {_=>false}
+        return
+    }
+    if current==fields[2] {
+        std.os.unlink_quiet("$home/config.json.next")
+        std.os.unlink_quiet("$home/iphone-profile.next")
+        std.os.unlink_quiet(journal)
+        let _=try {std.os.sync_dir(home)?;true} catch {_=>false}
+    }
+}
+
+priv fn reissue_parse(home:str) -> Option<ReissueGrant> needs {PrivateOwner,std.os.Libc} {
+    let fields=private_profile("$home/reissue").split("|")
+    if fields.len()!=4 || fields[0]!="v1" || !join_hex(fields[1]) || !reissue_device(fields[3]) {return .None}
+    let until=std.num.parse_u64(fields[2]) ?? return .None
+    .Some(ReissueGrant {pin:fields[1].clone(),until:until,device:fields[3].clone()})
+}
+
+fn join_reissue_ticket(site:JoinSite,ticket:str,now:u64) -> bool needs {PrivateOwner,std.os.Libc} {
+    if !join_hex(ticket) || now==0 {return false}
+    let .Some(grant)=reissue_parse(site.home) else {return false}
+    if now>=grant.until || grant.until-now>900 {return false}
+    std.crypto.ct_eq(grant.pin,fixture_digest(ticket))
+}
+
+priv fn reissue_device_hash(raw:str,label:str) -> str {
+    let doc=obj(raw)
+    if doc.is_empty() {return ""}
+    let .Some(rows)=doc.root().get("devices") else {return ""}
+    if !rows.is_array() {return ""}
+    let it=rows.elems()
+    while it.next(rows) is .Some(row) {
+        if provider_string(row,"label")==label {return provider_string(row,"authorization_sha256")}
+    }
+    ""
+}
+
+fn join_replace_device(raw:str,label:str,hash:str) -> str {
+    if !reissue_device(label) || !join_hex(hash) || raw=="" || raw.len()>65536 {return ""}
+    let doc=obj(raw)
+    if doc.is_empty() {return ""}
+    let root=doc.root()
+    let fields:Vec<str>=[]
+    let it=root.fields()
+    while it.next(root) is .Some(entry) {
+        if entry.key_str()!="devices" {fields.push("${quoted(entry.key_str())}:${entry.value.encode()}")}
+    }
+    let .Some(rows)=root.get("devices") else {return ""}
+    if !rows.is_array() || rows.len()==0 || rows.len()>128 {return ""}
+    let entries:Vec<str>=[]
+    let scan=rows.elems()
+    let found=false
+    while scan.next(rows) is .Some(row) {
+        if provider_string(row,"label")!=label {
+            entries.push(row.encode())
+            continue
+        }
+        if found || provider_string(row,"authorization_sha256")=="" {return ""}
+        found=true
+        let parts:Vec<str>=[]
+        let keys=row.fields()
+        while keys.next(row) is .Some(item) {
+            if item.key_str()=="authorization_sha256" {parts.push("\"authorization_sha256\":${quoted(hash)}")}
+            else {parts.push("${quoted(item.key_str())}:${item.value.encode()}")}
+        }
+        entries.push("{${std.text.join(parts,",")}}")
+    }
+    if !found {return ""}
+    fields.push("\"devices\":[${std.text.join(entries,",")}]")
+    let result="{${std.text.join(fields,",")}}"
+    if result.len()>65536 {return ""}
+    move result
+}
+
+priv fn reissue_policy_ok(site:JoinSite,s:JoinState) -> bool needs {PrivateOwner,std.os.Libc} {
+    let .Some(account)=account_config(private_profile("${site.home}/policy.json")) else {return false}
+    account.address==s.a.address && account.expected==s.a.expected && family_agent_address(account.address) &&
+        site.label=="family-${fixture_digest(account.address)[0..16]}"
+}
+
+fn join_reissue_ready(site:JoinSite,mut s:JoinState) -> str needs {PrivateOwner,std.os.Libc} {
+    if !s.reissue || !reissue_policy_ok(site,s) {return ""}
+    let .Some(grant)=reissue_parse(site.home) else {return ""}
+    if grant.device!=s.device {return ""}
+    s.step="reissue"
+    s.view="{\"step\":\"reissue\",\"device\":${quoted(s.device)},\"address\":${quoted(s.a.address)}}"
+    s.view.clone()
+}
+
+priv fn reissue_calendars(raw:str,label:str) -> bool {
+    let doc=obj(raw)
+    if doc.is_empty() {return false}
+    let .Some(rows)=doc.root().get("devices") else {return false}
+    let it=rows.elems()
+    while it.next(rows) is .Some(row) {
+        if provider_string(row,"label")==label {
+            return row.get("calendar_identities").is_some() || provider_string(row,"scope")=="sync"
+        }
+    }
+    false
+}
+
+fn join_reissue_confirm(site:JoinSite,mut s:JoinState,req:std.json.DocNode,now:u64) -> str
+    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Env,std.sys.Stdio,std.sys.Process,PrivateOwner} {
+    if !owner_fields(req,["action","nonce","ticket","confirm"]) || !provider_bool(req,"confirm") {return ""}
+    if !s.reissue || s.step!="reissue" || !reissue_policy_ok(site,s) {return ""}
+    let lock=reissue_lock(site.home) ?? return r#"{"step":"reissue","retry":true}"#
+    defer std.os.close_quiet(move lock)
+    join_reissue_recover(site.home)
+    if !join_reissue_ticket(site,provider_string(req,"ticket"),now) {return ""}
+    let raw=private_profile("${site.home}/config.json")
+    let address=provider_string(obj(raw).root(),"address")
+    if raw=="" || address!=s.a.address || reissue_device_hash(raw,s.device)=="" {return ""}
+    let secret=owner_nonce() ?? return ""
+    let user=std.text.ascii_lower_str(address)
+    if !family_agent_address(user) {return ""}
+    let header="Basic ${std.enc.base64_str(std.bytes.of_str("$user:$secret"),.Standard)}"
+    let next=join_replace_device(raw,s.device,fixture_digest(header))
+    if next=="" || join_replace_device(next,s.device,fixture_digest(header))=="" {return ""}
+    let old_digest=fixture_digest(raw)
+    let next_digest=fixture_digest(next)
+    if old_digest==next_digest {return ""}
+    let profile=""
+    if s.device=="iphone" {
+        s.profile=owner_nonce() ?? return ""
+        let xml=iphone_xml(site,reissue_calendars(raw,s.device),user)
+        if xml=="" {return ""}
+        profile="${fixture_digest(s.profile)}|${now+900}|$xml"
+        if !(reissue_write("${site.home}/iphone-profile.next",profile) ?? false) {return ""}
+    }
+    if !(reissue_write("${site.home}/config.json.next",next) ?? false) {
+        std.os.unlink_quiet("${site.home}/iphone-profile.next")
+        return ""
+    }
+    let journal="v1|${s.device}|$old_digest|$next_digest"
+    if !(reissue_write("${site.home}/reissue.journal",journal) ?? false) {
+        std.os.unlink_quiet("${site.home}/config.json.next")
+        std.os.unlink_quiet("${site.home}/iphone-profile.next")
+        return ""
+    }
+    if !(try {std.os.rename("${site.home}/config.json.next","${site.home}/config.json")?;true} catch {_=>false}) {
+        join_reissue_recover(site.home)
+        return r#"{"step":"reissue","retry":true}"#
+    }
+    if profile!="" && !(try {std.os.rename("${site.home}/iphone-profile.next","${site.home}/iphone-profile")?;true} catch {_=>false}) {
+        join_reissue_recover(site.home)
+        return r#"{"step":"reissue","retry":true}"#
+    }
+    std.os.unlink_quiet("${site.home}/reissue")
+    std.os.unlink_quiet("${site.home}/reissue.journal")
+    let _=try {std.os.sync_dir(site.home)?;true} catch {_=>false}
+    if reissue_digest("${site.home}/config.json")!=next_digest {
+        return ""
+    }
+    let out="{\"step\":\"done\",\"username\":${quoted(user)},\"dav\":\"https://${site.dav}\",\"mcp\":\"https://${site.mcp}/mcp/${site.label}\",${quoted(s.device)}:${quoted(secret)}"
+    if s.device=="iphone" {
+        out.push(",\"iphone_profile\":true")
+        if iphone_signing_ready() {out.push(",\"signed\":true")}
+    }
+    out.push("}")
+    s.step="done"
+    s.email_setup=false
+    s.bot_link=""
+    std.text.zeroize(mut secret)
+    move out
+}
+
+fn join_reissue_begin(site:JoinSite,mut s:JoinState,req:std.json.DocNode,now:u64) -> str
+    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.sys.Env,PrivateOwner,Vault,ProtonCurl} {
+    if !owner_fields(req,["ticket","action","address"]) {return ""}
+    if s.attempts>=4 {return r#"{"step":"attempts"}"#}
+    let address=filter_fold(provider_string(req,"address"))
+    let hash=fixture_digest(address)
+    if !family_agent_address(address) || site.label!="family-${hash[0..16]}" {return r#"{"step":"address"}"#}
+    let .Some(grant)=reissue_parse(site.home) else {return r#"{"step":"invalid_link"}"#}
+    if !join_reissue_ticket(site,provider_string(req,"ticket"),now) {return r#"{"step":"expired"}"#}
+    let .Some(account)=account_config(private_profile("${site.home}/policy.json")) else {return ""}
+    if account.address!=address {return r#"{"step":"address"}"#}
+    if reissue_device_hash(private_profile("${site.home}/config.json"),grant.device)=="" {return ""}
+    join_reset(mut s)
+    s.attempts+=1
+    s.reissue=true
+    s.device=grant.device.clone()
+    s.nonce=owner_nonce() ?? return ""
+    s.started=now
+    s.a.address=address.clone()
+    s.a.username=address.clone()
+    let res=proton_login("info","","","{\"Username\":${quoted(address)}}")
+    if !successful(res) {
+        join_reset(mut s)
+        return r#"{"step":"begin","retry":true}"#
+    }
+    let info=obj(res.body)
+    let version=unsigned_arg(info.root(),"Version",0)
+    s.handle=provider_string(info.root(),"SRPSession")
+    if s.handle=="" || (version!=3 && version!=4) {
+        join_reset(mut s)
+        return r#"{"step":"begin","retry":true}"#
+    }
+    let parameters=""
+    for key in ["Modulus","Salt","ServerEphemeral"] {
+        let value=provider_string(info.root(),key)
+        if value=="" {
+            join_reset(mut s)
+            return r#"{"step":"begin","retry":true}"#
+        }
+        parameters.push(",${quoted(key)}:${quoted(value)}")
+    }
+    s.step="proof"
+    s.info="{\"Version\":$version$parameters}"
+    s.view="{\"step\":\"proof\",\"nonce\":${quoted(s.nonce)},\"info\":${s.info}}"
+    s.view.clone()
+}
+
+fn join_reissue_dispatch(site:JoinSite,mut s:JoinState,req:std.json.DocNode,action:str,now:u64) -> str
+    needs {std.os.Libc,std.sys.Clock,std.sys.Random,std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Process,PrivateOwner,Vault,ProtonCurl} {
+    if action=="begin" {return join_reissue_begin(site,mut s,req,now)}
+    if s.nonce=="" || !std.crypto.ct_eq(s.nonce,provider_string(req,"nonce")) {return ""}
+    if now<s.started || now-s.started>900 {
+        join_reset(mut s)
+        return r#"{"step":"expired"}"#
+    }
+    if action=="cancel" {join_reset(mut s);return r#"{"step":"cancelled"}"#}
+    if action=="resume" && owner_fields(req,["action","ticket","nonce"]) {
+        let snap=join_snapshot(s)
+        if snap=="" {return ""}
+        return move snap
+    }
+    if action=="reissue" && s.step=="reissue" {return join_reissue_confirm(site,mut s,req,now)}
+    if action!=s.step {return ""}
+    let result=join_step(site,mut s,req)
+    if result!="" {
+        if !result.contains("\"retry\":true") {s.view=result.clone()}
+        return move result
+    }
+    if s.step=="proof" || s.step=="verify" || s.step=="confirm" || s.step=="unlock" {
+        let failed=s.step.clone()
+        let retry=join_begin_retry(s,failed)
+        join_reset(mut s)
+        return move retry
+    }
+    ""
+}
+
+fn family_reissue(args:Vec<str>) -> u8
+    needs {std.os.Libc,std.sys.Env,std.sys.Random,std.sys.Clock,std.sys.Stdio,PrivateOwner} {
+    if args.len()!=3 || args[0]!="--family-reissue" || !owner_private_process() {return 2}
+    if std.sys.Env.var("PROTONSYNC_AUTH_ENROLL").is_some() {return 2}
+    let address=filter_fold(args[1])
+    let device=args[2]
+    if !family_agent_address(address) || !reissue_device(device) {return 2}
+    let home=std.sys.Env.var("PROTONSYNC_AUTH_DIR") ?? return 2
+    let auth=std.sys.Env.var("PROTONSYNC_AUTH_HOST") ?? return 2
+    if !member_origin("https://$auth") {return 2}
+    let label="family-${fixture_digest(address)[0..16]}"
+    let fixture=PrivateOwner.fixture()==1
+    if fixture {
+        if !home.starts_with("/tmp/") {return 2}
+    } else if home!="/home/pso-$label/.local/share/protonsync-auth" {return 2}
+    let lock=reissue_lock(home) ?? return 3
+    defer std.os.close_quiet(move lock)
+    join_reissue_recover(home)
+    let .Some(account)=account_config(private_profile("$home/policy.json")) else {return 2}
+    if account.address!=address {return 2}
+    let raw=private_profile("$home/config.json")
+    if raw=="" || provider_string(obj(raw).root(),"address")!=address {return 2}
+    if reissue_device_hash(raw,device)=="" {return 2}
+    let token=owner_nonce() ?? return 3
+    let now=(std.time.wall_ns()/1000000000).to_u64()
+    if now==0 {return 3}
+    let until=now+900
+    let record="v1|${fixture_digest(token)}|$until|$device"
+    if !(reissue_write("$home/reissue",record) ?? false) {return 3}
+    let _=try {std.os.sync_dir(home)?;true} catch {_=>false}
+    let url="https://$auth/agents#$label.reissue.$token"
+    std.sys.Stdio.write_out("device=$device\nexpires=$until\nurl=$url\n") ?? return 3
+    std.text.zeroize(mut token)
+    0
+}
+
+test "replacing one device hash keeps the other device and calendar pins" {
+    let first=std.text.repeat("a",64)
+    let second=std.text.repeat("b",64)
+    let next=std.text.repeat("c",64)
+    let pin=std.text.repeat("d",64)
+    let raw="{\"socket\":\"/tmp/fixture\",\"uid\":42,\"token\":\"${std.text.repeat("e",64)}\",\"address\":\"a@example.invalid\",\"account_identity\":\"${std.text.repeat("f",64)}\",\"calendar_identity\":\"$pin\",\"start\":\"20261224T000000Z\",\"end\":\"20261225T000000Z\",\"calendars\":[],\"devices\":[{\"label\":\"iphone\",\"authorization_sha256\":\"$first\",\"scope\":\"sync\",\"calendar_identities\":[\"$pin\"]},{\"label\":\"android\",\"authorization_sha256\":\"$second\",\"scope\":\"sync\",\"calendar_identities\":[\"$pin\"]}]}"
+    let updated=join_replace_device(raw,"iphone",next)
+    assert updated.contains("\"authorization_sha256\":\"$next\"")
+    assert updated.contains("\"authorization_sha256\":\"$second\"")
+    assert !updated.contains(first)
+    assert updated.contains("\"calendar_identities\":[\"$pin\"]")
+    assert join_replace_device(raw,"watch",next)==""
+    assert join_replace_device(raw,"iphone","short")==""
+}
