@@ -11,5 +11,5 @@ tests/check_native_mcp.sh
 export PROTONSYNC_DAV_BLOOD_BIN="${PROTONSYNC_DAV_BLOOD_BIN:-$PWD/dav-blood/davpilot}"
 [[ -x "$PROTONSYNC_DAV_BLOOD_BIN" ]]
 GOWORK=off go -C proton/crypto test -tags vmfixture -mod=readonly -count=1 .
-go test -count=1 dav-blood/gateway_test.go
+go test -count=1 dav-blood/gateway_test.go dav-blood/memory_test.go
 proton/transport/build.sh

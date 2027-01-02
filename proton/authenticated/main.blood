@@ -105,8 +105,11 @@ priv fn listen_account(mut a: Account, dir: str,remote:bool) -> u8 needs { std.o
     defer release_adapter(path,uid,a.expected,current)
     record_adapter(marker,current)?
     a.scan_listener=listener.borrow().raw_fd()
+    std.os.set_nonblocking(listener)?
     while !a.failed {
-        let client = std.os.unix_accept(listener)?
+        expire_owner_memory(mut a,std.perf.now_ns())
+        if std.os.term_poll(listener.borrow().raw_fd(),std.os.POLLIN,1000)<=0 {continue}
+        let client = std.os.unix_accept(listener) ?? continue
         defer std.os.close(move client)?
         let _ = account_client(client, uid, mut a) ?? false
     }

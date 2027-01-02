@@ -24,6 +24,49 @@ fn report_matches(cache:ReportCache,key:str,now:u64) -> bool {
     key!="" && cache.query==key && cache.lease!="" && now<cache.until
 }
 
+// Drop the rendered CardDAV body as soon as its five-second reuse window
+// ends. Keep the lease metadata until the independent multiget window ends.
+fn expire_report(mut cache:ReportCache,now:u64) {
+    if cache.until!=0 && now>=cache.until {
+        cache.reply=""
+        cache.query=""
+        cache.until=0
+    }
+    if cache.batch_until!=0 && now>=cache.batch_until {
+        cache.config=""
+        cache.lease=""
+        cache.checkpoint=""
+        cache.batch_until=0
+        cache.reply=""
+        cache.query=""
+        cache.until=0
+    }
+}
+
+fn report_bytes(cache:ReportCache) -> u64 {
+    cache.reply.len()
+}
+
+// Copy reuse metadata always. Clone the rendered reply only while it is live.
+fn report_for_scan(cache:ReportCache,now:u64) -> ReportCache {
+    let next=cache.clone()
+    expire_report(mut next,now)
+    next
+}
+
+fn expire_store(mut store:Store,now:u64) {
+    expire_report(mut store.report,now)
+}
+
+fn cache_bytes(store:Store,name:str) -> u64 {
+    let size=0u64
+    for cache in store.caches {
+        if cache.name!=name {continue}
+        for item in cache.items {size+=item.body.len()}
+    }
+    size
+}
+
 fn confirmed_report(doc:std.json.Doc,identity:str,lease:str) -> bool {
     if lease=="" || doc.is_empty() {return false}
     let root=doc.root()
@@ -33,11 +76,17 @@ fn confirmed_report(doc:std.json.Doc,identity:str,lease:str) -> bool {
     flag.as_bool() ?? false
 }
 
-fn publish_scan_cache(mut index:Store,work:ScanWork) {
+fn publish_scan_cache(mut index:Store,mut work:ScanWork) {
     if work.submitted {
         index.caches.retain(|cache| cache.name!=work.health.name)
-    } else if work.published is .Some(cache) {publish_cache(mut index,cache)}
-    else if work.health.phase=="retrying" {
+    } else if work.published is .Some(_) {
+        let .Some(cache)=move work.published else {
+            work.published=.None
+            return
+        }
+        work.published=.None
+        publish_cache(mut index,move cache)
+    } else if work.health.phase=="retrying" {
         // Keep history for reconciliation. A failed scan withdraws the
         // validators and any permission to reuse event data.
         for cache in mut index.caches {
@@ -48,24 +97,30 @@ fn publish_scan_cache(mut index:Store,work:ScanWork) {
 
 // Publication and releasing the collection reservation share the same mutex.
 // A new complete scan replaces the lease. Failed scans and writes retire it.
-fn complete_scan(mut index:Store,work:ScanWork) needs {std.os.Libc} {
-    if work.card {index.report=work.next.clone()}
-    publish_scan_cache(mut index,work)
+fn complete_scan(mut index:Store,mut work:ScanWork) needs {std.os.Libc} {
+    if work.card {
+        index.report=move work.next
+        work.next=ReportCache {}
+    }
+    expire_store(mut index,std.perf.now_ns())
+    publish_scan_cache(mut index,mut work)
+    work.health.cache_bytes=cache_bytes(index,work.health.name)
+    if work.health.name=="contacts" {work.health.report_bytes=report_bytes(index.report)}
     publish_health(mut index,work.health)
 }
 
 test "submitted writes retire the collection cache and rejected writes keep it" {
     let index=empty_store(1)
     let cache=CollectionCache {name:"contacts",complete:false,epoch:1}
-    publish_cache(mut index,cache)
+    publish_cache(mut index,cache.clone())
     let cfg=Config {socket:"/tmp/fixture.sock",uid:1,token:"k",account_identity:"a",calendar_identity:"c",address:"fixture",start:"s",end:"e",devices:[]}
     let work=ScanWork {cfg:cfg.clone(),req:Request {method:"PUT",path:"/protonsync/contacts/x.vcf"},snapshot:index.clone(),
         health:CollectionHealth {name:"contacts"},raw:"",dir:"",epoch:1,card:true,alias:"",writing:true,event_write:false,
         published:.Some(cache.clone())}
-    publish_scan_cache(mut index,work)
+    publish_scan_cache(mut index,mut work)
     assert cached_collection(index,"contacts") is .Some(_)
     work.submitted=true
-    publish_scan_cache(mut index,work)
+    publish_scan_cache(mut index,mut work)
     assert cached_collection(index,"contacts") is .None
 }
 
@@ -87,6 +142,29 @@ test "contact REPORT reuse is device, configuration, body, depth and time bound"
     assert !report_matches(cache,report_key(req,"cfg","query"),99)
     req.method="PUT"
     assert report_key(req,"cfg","query")==""
+}
+
+test "expired CardDAV replies are released without dropping a live multiget lease" {
+    let cache=ReportCache {config:"cfg",query:"q",lease:"lease",checkpoint:"cp",reply:"BODY",until:100,batch_until:200}
+    expire_report(mut cache,99)
+    assert cache.reply=="BODY" && cache.lease=="lease"
+    expire_report(mut cache,100)
+    assert cache.reply=="" && cache.query=="" && cache.lease=="lease" && cache.batch_until==200
+    assert report_bytes(cache)==0
+    let kept=report_for_scan(cache,100)
+    assert kept.reply=="" && kept.lease=="lease"
+    expire_report(mut cache,200)
+    assert cache.lease=="" && cache.checkpoint=="" && cache.config==""
+}
+
+test "scan reuse clones a live query reply and skips an expired body" {
+    let req=Request {method:"REPORT",path:"/protonsync/contacts/",authorization:"one",depth:"1"}
+    let key=report_key(req,"cfg","query")
+    let cache=ReportCache {query:key.clone(),lease:"lease",reply:"XML",until:50,batch_until:80,config:"c",checkpoint:"k"}
+    let live=report_for_scan(cache,49)
+    assert live.reply=="XML" && live.query==key
+    let stale=report_for_scan(cache,50)
+    assert stale.reply=="" && stale.lease=="lease" && stale.batch_until==80
 }
 
 test "conditional reports require an exact positive owner acknowledgment" {
