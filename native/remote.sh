@@ -1426,6 +1426,26 @@ status() {
     report_profile_sign_status
     report_root_disk_status
 }
+reissue_member() {
+    local address=$1 device=$2 label owner home auth out
+    load_config "$etc/remote.yaml"
+    require_key
+    dav_route_address "$address" || die "Invalid member address"
+    [[ $device == iphone || $device == android ]] || die "Device must be iphone or android"
+    label="family-$(printf %s "$address" | sha256sum | cut -c1-16)"
+    owner=pso-$label
+    home=/home/$owner/.local/share/protonsync-auth
+    [[ -f $etc/ready/$label && -d $home && ! -L $home ]] || die "Member is not enrolled"
+    [[ $(enrollment_state "$home") == ready ]] || die "Member enrollment is not ready"
+    auth=$(setting auth_host)
+    out=$(runuser -u "$owner" -- env -i PATH=/usr/bin:/bin HOME="/home/$owner" \
+        PROTONSYNC_AUTH_DIR="$home" PROTONSYNC_AUTH_HOST="$auth" \
+        "$bin/protonsync-auth" --family-reissue "$address" "$device") ||
+        die "Could not create a reissue link"
+    printf '%s\n' "$out"
+    printf '%s\n' "Deliver this URL privately to the member. It works once, expires in 15 minutes, and still requires Proton sign-in and confirmation before the $device password is replaced. An old invitation cannot recover credentials."
+}
+
 pair_device() {
     local label=$1 device=$2 kind=$3 owner home address dav
     [[ $label =~ ^family-[0-9a-f]{16}$ ]] || die "Invalid member label"
@@ -1460,8 +1480,9 @@ remote_main() {
         reconcile) load_config "$etc/remote.yaml"; require_key; reconcile ;;
         apply) apply ;;
         status) status ;;
+        reissue) reissue_member "${2:-}" "${3:-}" ;;
         pair-device) load_config "$etc/remote.yaml"; pair_device "${2:-}" "${3:-}" "${4:---android}" ;;
-        *) die "Usage: remote.sh install FILE.yaml | upgrade | rollback | check FILE.yaml | render TARGET FILE.yaml | apply | status | reconcile | pair-device LABEL DEVICE [--android|--iphone]" ;;
+        *) die "Usage: remote.sh install FILE.yaml | upgrade | rollback | check FILE.yaml | render TARGET FILE.yaml | apply | status | reconcile | reissue ADDRESS DEVICE | pair-device LABEL DEVICE [--android|--iphone]" ;;
     esac
 }
 if [[ ${BASH_SOURCE[0]-} == "$0" ]]; then

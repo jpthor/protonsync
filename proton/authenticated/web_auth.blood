@@ -19,6 +19,7 @@ priv fn join_snapshot(s:JoinState) -> str {
         return "{\"step\":\"unlock\",\"mode\":${s.mode},\"salt\":${quoted(s.salt)}}"
     }
     if s.step=="approve" && s.view!="" {return s.view.clone()}
+    if s.step=="reissue" && s.view!="" {return s.view.clone()}
     if s.view!="" {return s.view.clone()}
     ""
 }
@@ -214,6 +215,7 @@ fn join_step(site:JoinSite,mut s:JoinState,req:std.json.DocNode) -> str
         s.inventory=owner_metadata(s.a,true,true) ?? OwnerInventory {}
         let meta=owner_metadata(s.a,false,false) ?? OwnerInventory {}
         let send=meta.senders.contains(s.a.address)
+        if s.reissue {return join_reissue_ready(site,mut s)}
         s.step="approve"
         return "{\"step\":\"approve\",\"send\":$send,\"setup_link\":true,\"email_setup\":$send,\"address\":${quoted(s.a.address)},\"calendars\":[${std.text.join(s.inventory.rows,",")}]}"
     }

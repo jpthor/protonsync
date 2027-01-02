@@ -209,7 +209,9 @@ priv fn join_sweep_orphans(home:str) needs {std.os.Libc} {
 priv fn join_enrollment_name(name:str) -> bool {
     name=="policy.json" || name=="worker.json" || name=="config.json" ||
         name=="pending-agent" || name=="pending-worker" || name=="iphone-profile" ||
-        name=="calendar-labels.json" || name.starts_with("protonlite-session.")
+        name=="calendar-labels.json" || name.starts_with("protonlite-session.") ||
+        name=="reissue" || name=="reissue.journal" || name=="config.json.next" ||
+        name=="iphone-profile.next"
 }
 
 priv fn join_leftover_name(name:str) -> bool {
