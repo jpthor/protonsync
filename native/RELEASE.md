@@ -11,6 +11,10 @@ For an existing Python connector under tini, use the included Blood
 supervisor and [container migration procedure](native/CONTAINER.md).
 
 For an optional family server, see [remote MCP and agent invitations](native/REMOTE.md).
+To set ProtonSync up with an AI agent, use the repository
+[agent setup guide](https://github.com/jpthor/protonsync/blob/main/docs/agent-setup.md).
+Choose a local install for agent MCP access on one machine, or a VPS with
+a domain and HTTPS when phones or family members need always-on sync.
 
 ## First run
 

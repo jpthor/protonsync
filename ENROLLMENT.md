@@ -18,7 +18,7 @@ A successful result means the owner service has signed in, checked the selected 
 
 ## Owner preparation
 
-Install with an explicit owner, for example `sudo ./install-legacy.sh box --owner protonbridge`. The trusted owner and bot must be distinct. Review [the delegated privileges and upgrade outage](CONNECTOR.md#grok-bot-upgrade-with-a-separate-login-owner). Anyone with unrestricted sudo can access owner files. Remove unrestricted administrative access from the bot before relying on that boundary.
+Install with an explicit owner, for example `sudo ./install-legacy.sh bot-user --owner login-owner`. The trusted owner and bot must be distinct. Review [the delegated privileges and upgrade outage](CONNECTOR.md#grok-bot-upgrade-with-a-separate-login-owner). Anyone with unrestricted sudo can access owner files. Remove unrestricted administrative access from the bot before relying on that boundary.
 
 As the trusted owner, create `~/.config/protonsync` with mode 0700. Prepare two files there. The owner must own both regular files. Symlinks are refused.
 
@@ -26,7 +26,7 @@ As the trusted owner, create `~/.config/protonsync` with mode 0700. Prepare two 
 
 ```json
 {
-  "bot": "box",
+  "bot": "bot-user",
   "username": "owner@example.org",
   "access": "read-write",
   "senders": ["owner@example.org"],
@@ -77,7 +77,7 @@ The time limit applies to starting enrollment. **Activated access persists** unt
 
 Leave the original `protonsync-connect` process running. The bot reports that Proton verification is required. It receives no verification link. The owner must complete this step personally.
 
-1. In a separate private terminal on the same host, as the configured login owner (for example, `protonbridge`), run `/usr/local/bin/protonsync-setup --verify` without sudo.
+1. In a separate private terminal on the same host, as the configured login owner (for example, `login-owner`), run `/usr/local/bin/protonsync-setup --verify` without sudo.
 2. Open the displayed `https://verify.proton.me/` link privately on your own device. The URL contains a temporary verification token. Keep it out of chat, screenshots, logs and command arguments.
 3. After completing the CAPTCHA, answer `y` in the private terminal. The original enrollment resumes. Approve a fresh second-factor request only if prompted for this login.
 

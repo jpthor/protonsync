@@ -1,5 +1,11 @@
 # ProtonSync agent access
 
+If ProtonSync is not installed yet, or the user asked you to set it up,
+follow [the agent setup and user guide](docs/agent-setup.md) first. Ask
+whether they want a **local** install on this computer or a **VPS** with a
+domain and HTTPS, and explain that trade-off before installing anything.
+The rules below apply once a connector is available.
+
 ## Owner-approved sender setup
 
 When the owner explicitly authorizes an exact sending address and account, the agent may use Proton's address settings in the owner's signed-in browser to create or verify that address. Confirm the account and domain before saving. Preserve the default sender and existing addresses. Leave sign-in and any authentication challenges to the owner. Never extract cookies or credentials.
