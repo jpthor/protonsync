@@ -69,6 +69,11 @@ func startContactFixture(t *testing.T, scope record, prepare ...func(func(string
 	}
 	cmd := exec.Command(bin)
 	cmd.Env = []string{"VM_CONTACT_CAPTURE=1", "VM_LABEL_CAPTURE=1", "PROTONSYNC_AUTH_DIR=" + dir, "PROTONSYNC_MOCK_DIR=" + dir, "VM_EVENT_CAPTURE=1"}
+	for _, key := range []string{"VM_BULK", "VM_BULK_CAPTURE"} {
+		if os.Getenv(key) == "1" {
+			cmd.Env = append(cmd.Env, key+"=1")
+		}
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

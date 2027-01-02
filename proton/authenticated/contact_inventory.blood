@@ -10,16 +10,16 @@ priv const INDEX_PAGES: u64 = 17
 // may repeat contacts with multiple emails, and may omit phone-only contacts.
 struct CardInventory { ids:Vec<str>=[], bodies:Vec<str>=[], complete:bool=true, page:u64=0, pages:u64=0 }
 
-fn inventory_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInventory> needs {Vault,ProtonCurl,std.sys.Random} {
+fn inventory_cards(mut a:Account,deadline:u64,write_uid:str) -> Option<CardInventory> needs {Vault,ProtonCurl,std.sys.Random} {
+    let writing=write_uid!=""
     a.fetch_error=""
     if !writing && a.contact_cache.scan_until!=0 && !resumable_scan(a.contact_cache,std.perf.now_ns()) {
         clear_scan(mut a)
     }
-    let result=scan_cards(mut a,deadline,writing)
-    // A completed inventory replaces the cache. Writes always drop it.
-    // Incomplete scans keep completed export pages for the next chunk.
+    let result=scan_cards(mut a,deadline,write_uid)
+    // Only reads can resume an incomplete export.
     if writing {
-        a.contact_cache=ContactCache {}
+        if result.is_none() {a.contact_cache=ContactCache {}}
         return result
     }
     if result is .Some(cards) {
@@ -170,7 +170,8 @@ fn scan_fetch(mut a:Account,route:str) -> str needs {Vault,ProtonCurl,std.sys.Ra
     fetch(mut a,route)
 }
 
-priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInventory> needs {Vault,ProtonCurl,std.sys.Random} {
+priv fn scan_cards(mut a:Account,deadline:u64,write_uid:str) -> Option<CardInventory> needs {Vault,ProtonCurl,std.sys.Random} {
+    let writing=write_uid!=""
     let generation=fixture_digest(a.access)
     let seen=Set.new<str>()
     let cards=CardInventory {}
@@ -204,7 +205,7 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
             let stamp="${unsigned_arg(row,"ModifyTime",0)}:${unsigned_arg(row,"UpdateTime",0)}"
             freshness.insert(id.clone(),fixture_digest("$stamp:${row.encode()}"))
             let reusable=false
-            if total>=50 && !writing && (unsigned_arg(row,"ModifyTime",0)>0 || unsigned_arg(row,"UpdateTime",0)>0) {
+            if total>=50 && (unsigned_arg(row,"ModifyTime",0)>0 || unsigned_arg(row,"UpdateTime",0)>0) {
                 let key="rev:${fixture_digest(row.encode())}"
                 reusable=a.contact_cache.bodies_until>now && a.contact_cache.bodies.lookup(key).is_some()
                 revisions.insert(id.clone(),move key)
@@ -310,7 +311,11 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
         if body=="" {continue}
         size+=body.len()
         if size>CONTACT_BYTES {return fail_scan(mut a,"size_limit")}
-        if key!="" {next.bodies.insert(key.clone(),body.clone())}
+        // Never carry the target through a write, even if Proton reuses
+        // its timestamp. The next index must resolve it from the provider.
+        if key!="" && (!writing || (key.starts_with("rev:") && rendered_uid(body)!=write_uid)) {
+            next.bodies.insert(key.clone(),body.clone())
+        }
         remember_ready(mut positions,mut ready_ids,mut ready_bodies,id.clone(),body.clone())
         kept_ids.push(id.clone())
         kept_bodies.push(move body)
@@ -337,8 +342,10 @@ priv fn scan_cards(mut a:Account,deadline:u64,writing:bool) -> Option<CardInvent
         // Only the completed inventory can issue a lease. Hits never renew
         // this window, even when a phone continuously downloads batches.
         next.until=finished+300000000000
-        a.contact_cache=move next
     }
+    // Writes retire delivery cursors, partial scans and REPORT leases.
+    // Only versioned, unrelated bodies survive, with their original expiry.
+    a.contact_cache=move next
     cards.ids=move kept_ids
     cards.bodies=move kept_bodies
     cards.complete=true

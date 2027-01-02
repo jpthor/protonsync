@@ -31,7 +31,9 @@ Each merge needs confirmation that both contacts are the same person. It copies 
 
 ## Incremental contact refresh
 
-The gateway still inventories every contact ID to detect removals. If the server supplies a modification timestamp, an opaque revision hint allows the last complete in-memory scan to supply unchanged cards. A small number of changes triggers individual reads. Larger changes use batch exports. Absent timestamps, expired entries, provider restarts and failed writes trigger fresh reads. Cards are rechecked at least hourly during ongoing sync. Edits still require a fresh provider snapshot. No decrypted card cache is persisted on disk.
+The owner reads the complete contact index before every CardDAV write. In large address books it can reuse an unchanged card in memory for up to 30 minutes when the full index row matches and includes a modification or update timestamp. Cache hits do not extend that deadline. A few missing or changed revisions trigger individual reads. A cold start or many misses can still require a bulk export.
+
+Edits and deletes also check the target directly with Proton and recheck it immediately before submission. Write validation retires the previous delivery and REPORT lease and evicts the target, even when its timestamp stays the same. The next refresh checks membership again. Decrypted cards stay in memory only.
 
 ## Calendar identity
 

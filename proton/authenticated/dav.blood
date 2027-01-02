@@ -384,7 +384,7 @@ priv fn contact_snapshot(mut a: Account, account: str, offset: u64, sliced: bool
     } else {
         if continuation {return "{}"}
         let deadline = now + contact_scan_budget(a)
-        let .Some(found)=inventory_cards(mut a,deadline,false) else {
+        let .Some(found)=inventory_cards(mut a,deadline,"") else {
             if a.fetch_error!="" {return a.fetch_error.clone()}
             return "{\"contact_error\":\"parse_error\"}"
         }

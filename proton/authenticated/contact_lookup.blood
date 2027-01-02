@@ -36,7 +36,7 @@ fn lookup_contacts(mut a:Account,args:std.json.DocNode) -> str needs {Vault,Prot
     if !allowed.contains(field) || !contact_value(needle,160) || limit==0 || limit>50 || offset>16384 || (offset>0 && prior=="") {return "null"}
     let now=std.perf.now_ns()
     if !a.contact_cache.ready_complete || now>=a.contact_cache.ready_until {
-        let cards=inventory_cards(mut a,now+contact_scan_budget(a),false) ?? return "null"
+        let cards=inventory_cards(mut a,now+contact_scan_budget(a),"") ?? return "null"
         if !cards.complete {return "{\"pending\":true,\"page\":${cards.page},\"pages\":${cards.pages},\"retry_after\":10}"}
         a.contact_cache.scan_ready_ids=move cards.ids
         a.contact_cache.scan_ready_bodies=move cards.bodies
