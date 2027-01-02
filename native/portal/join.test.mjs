@@ -7,10 +7,12 @@ import {
     JOIN_MESSAGES, STORE_KEY, createJoinSession, liveNonce, loadJoinState,
     noticeForApprove, noticeForBegin, noticeForRetry, persistPayload, requestBody
 } from './join-flow.js';
+import { QR_TTL_MS, davx5LoginUri, decodeLoginQr, loginQrSvg, qrMatrix } from './davx5-qr.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)));
 const js = readFileSync(join(root, 'join.js'), 'utf8');
 const flow = readFileSync(join(root, 'join-flow.js'), 'utf8');
+const qr = readFileSync(join(root, 'davx5-qr.js'), 'utf8');
 
 const LABEL = 'family-0123456789abcdef';
 const TICKET = 'a'.repeat(64);
@@ -230,6 +232,50 @@ test('approve publish failures stay visible instead of resetting silently', () =
     const shown = session.advance({step: 'approve', retry: true, reason: 'publish'});
     assert.equal(shown.notice, JOIN_MESSAGES.publish);
     assert.equal(shown.screen, 'choices');
+});
+
+test('Android enrollment renders a local DAVx5 QR beside the copy fields', () => {
+    const dav = 'https://dav.example.invalid';
+    const username = 'member+phone@example.invalid';
+    const password = 'a'.repeat(64);
+    const uri = davx5LoginUri(dav, username, password);
+    assert.equal(uri, 'davx5://member%2Bphone%40example.invalid:' + password + '@dav.example.invalid/');
+    const svg = loginQrSvg(uri);
+    assert.match(svg, /^<svg /);
+    assert.equal(svg.includes(password), false);
+    assert.equal(decodeLoginQr(svg), uri);
+    assert.ok(qrMatrix(uri).length > 0);
+    assert.equal(davx5LoginUri('http://dav.example.invalid', username, password), '');
+    assert.equal(loginQrSvg('https://dav.example.invalid'), '');
+    assert.equal(QR_TTL_MS, 900000);
+    assert.match(js, /if \(r\.android\)/);
+    assert.match(js, /davx5LoginUri\(r\.dav, r\.username, r\.android\)/);
+    assert.match(js, /loginQrSvg\(uri\)/);
+    assert.match(js, /detail\('DAVx⁵ URL',r\.dav\)/);
+    assert.match(js, /detail\('Phone username',r\.username\)/);
+    assert.match(js, /detail\('Android password',r\.android\)/);
+    assert.match(js, /if \(r\.iphone\)/);
+    assert.match(js, /data-android-qr/);
+    assert.match(js, /forgetQr\(\)/);
+    assert.match(js, /QR_TTL_MS/);
+    assert.match(js, /case 'cancelled':\s*close\(\);/);
+    assert.equal(js.includes('sessionStorage') && persistPayload({label: LABEL, ticket: TICKET, nonce: NONCE, address: ADDRESS, step: 'finish'}).android, undefined);
+    assert.equal(qr.includes('fetch('), false);
+    assert.equal(qr.includes('googleapis'), false);
+    const html = readFileSync(join(root, 'index.html'), 'utf8');
+    assert.match(html, /Android \(DAVx⁵\)/);
+    const css = readFileSync(join(root, 'join.css'), 'utf8');
+    assert.match(css, /\.qr svg/);
+});
+
+test('iPhone-only enrollment markup still omits an Android QR', () => {
+    assert.match(js, /if \(r\.iphone\) \{/);
+    assert.match(js, /Install on iPhone/);
+    const androidBlock = js.slice(js.indexOf('if (r.android)'), js.indexOf("case 'used':"));
+    assert.match(androidBlock, /data-android-qr|dataset\.androidQr/);
+    const iphoneBlock = js.slice(js.indexOf('if (r.iphone)'), js.indexOf('if (r.android)'));
+    assert.equal(iphoneBlock.includes('data-android-qr'), false);
+    assert.equal(iphoneBlock.includes('loginQrSvg'), false);
 });
 
 console.log(passed + ' enrollment join checks passed.');

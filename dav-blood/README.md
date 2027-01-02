@@ -215,6 +215,15 @@ The following commands use the native JSON configuration above.
   read-only contacts access and prints its credentials once to the owner's
   controlling terminal. Use `--qr` for a five-minute DAVx⁵ setup URI.
   Keep both the URI and password private.
+- `add-device pixel --url https://dav.example.invalid --account member@example.invalid --android`
+  adds one extra labelled device after enrollment. It copies the existing
+  phone scope and calendar pins, keeps every current credential and journal,
+  and prints a one-time DAVx⁵ login QR plus the URL, username and password
+  to the controlling terminal. Use `--iphone` to print credentials for
+  manual iPhone setup. The `--account` value must match the enrolled
+  address. Repeated labels, a missing enrollment, a redirected terminal
+  or another account are refused. Revoke and add the device again if
+  credential display fails.
 - `--scope` accepts one of the documented scopes. `--contacts-only` selects
   contacts. Repeat `--calendar ALIAS` to choose exact mounted calendars.
   Selecting aliases without a scope enables read-only contacts and those

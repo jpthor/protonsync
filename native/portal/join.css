@@ -67,3 +67,6 @@ a.install{display:block;text-align:center;text-decoration:none;background:var(--
 a.install:hover{background:var(--proton-hover)}
 #details summary{cursor:pointer;color:var(--proton-hover);font-weight:650}
 #details details{margin:1rem 0}
+.qr{margin:1rem 0;padding:1rem;border:1px solid var(--proton-line);border-radius:12px;background:#fff;text-align:center}
+.qr svg{display:block;width:min(100%,16rem);height:auto;margin:0 auto 0.75rem;background:#fff}
+.qr p{margin:0;font-size:.9rem}
