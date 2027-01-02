@@ -101,6 +101,8 @@ test('reissue hashes are distinct from invitation tickets', () => {
     assert.match(JOIN_MESSAGES.used, /already been connected/);
     assert.match(JOIN_MESSAGES.recover, /private reissue link/);
     assert.match(js, /send\('reissue',\{confirm:true\}\)/);
+    assert.match(js, /credentials:\(action==='approve'\|\|action==='reissue'\)\?'same-origin':'omit'/);
+    assert.match(js, /r\.phone_calendar===true \|\| enabled\('phone_calendar'\)/);
     assert.match(js, /JOIN_MESSAGES\.used/);
     const html = readFileSync(join(root, 'index.html'), 'utf8');
     assert.match(html, /id="reissueConfirm"/);

@@ -202,7 +202,7 @@ func TestWebJoinReissue(t *testing.T) {
 	}
 	call("reissue", record{}, 403)
 	replaced := call("reissue", record{"confirm": true}, 200)
-	if replaced["step"] != "done" || replaced["iphone"] == nil || replaced["android"] != nil || replaced["iphone_profile"] != true || replaced["signed"] != true {
+	if replaced["step"] != "done" || replaced["iphone"] == nil || replaced["android"] != nil || replaced["iphone_profile"] != true || replaced["signed"] != true || replaced["phone_calendar"] != true {
 		t.Fatal("reissue did not return a signed iPhone handoff", replaced)
 	}
 	newIPhone := replaced["iphone"].(string)
@@ -352,6 +352,12 @@ func TestWebJoinReissue(t *testing.T) {
 	}
 	if string(fixture[[]byte](t)(os.ReadFile(home+"/config.json"))) != before {
 		t.Fatal("interrupted write replaced the live credential")
+	}
+	if _, err := os.Stat(home + "/reissue.journal"); !os.IsNotExist(err) {
+		t.Fatal("rollback left a journal")
+	}
+	if _, err := os.Stat(home + "/config.json.next"); !os.IsNotExist(err) {
+		t.Fatal("rollback left a staged configuration")
 	}
 	next := strings.Replace(before, iphoneHash, digest("interrupted-next"), 1)
 	if next == before {

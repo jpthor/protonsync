@@ -158,13 +158,15 @@ priv fn reissue_calendars(raw:str,label:str) -> bool {
 }
 
 fn join_reissue_confirm(site:JoinSite,mut s:JoinState,req:std.json.DocNode,now:u64) -> str
-    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Env,std.sys.Stdio,std.sys.Process,PrivateOwner} {
+    needs {std.os.Libc,std.sys.Random,std.sys.Clock,std.sys.Env,std.sys.Stdio,std.sys.Process,PrivateOwner,ProtonCurl} {
     if !owner_fields(req,["action","nonce","ticket","confirm"]) || !provider_bool(req,"confirm") {return ""}
     if !s.reissue || s.step!="reissue" || !reissue_policy_ok(site,s) {return ""}
     let lock=reissue_lock(site.home) ?? return r#"{"step":"reissue","retry":true}"#
     defer std.os.close_quiet(move lock)
     join_reissue_recover(site.home)
     if !join_reissue_ticket(site,provider_string(req,"ticket"),now) {return ""}
+    let .Some(grant)=reissue_parse(site.home) else {return ""}
+    if grant.device!=s.device {return ""}
     let raw=private_profile("${site.home}/config.json")
     let address=provider_string(obj(raw).root(),"address")
     if raw=="" || address!=s.a.address || reissue_device_hash(raw,s.device)=="" {return ""}
@@ -199,9 +201,13 @@ fn join_reissue_confirm(site:JoinSite,mut s:JoinState,req:std.json.DocNode,now:u
         join_reissue_recover(site.home)
         return r#"{"step":"reissue","retry":true}"#
     }
-    if profile!="" && !(try {std.os.rename("${site.home}/iphone-profile.next","${site.home}/iphone-profile")?;true} catch {_=>false}) {
-        join_reissue_recover(site.home)
-        return r#"{"step":"reissue","retry":true}"#
+    let profile_ready=profile==""
+    if profile!="" {
+        profile_ready=try {std.os.rename("${site.home}/iphone-profile.next","${site.home}/iphone-profile")?;true} catch {_=>false}
+        if !profile_ready {
+            join_reissue_recover(site.home)
+            profile_ready=std.os.exists("${site.home}/iphone-profile") ?? false
+        }
     }
     std.os.unlink_quiet("${site.home}/reissue")
     std.os.unlink_quiet("${site.home}/reissue.journal")
@@ -209,12 +215,18 @@ fn join_reissue_confirm(site:JoinSite,mut s:JoinState,req:std.json.DocNode,now:u
     if reissue_digest("${site.home}/config.json")!=next_digest {
         return ""
     }
-    let out="{\"step\":\"done\",\"username\":${quoted(user)},\"dav\":\"https://${site.dav}\",\"mcp\":\"https://${site.mcp}/mcp/${site.label}\",${quoted(s.device)}:${quoted(secret)}"
-    if s.device=="iphone" {
+    let calendars=reissue_calendars(private_profile("${site.home}/config.json"),s.device)
+    let out="{\"step\":\"done\",\"username\":${quoted(user)},\"dav\":\"https://${site.dav}\",\"mcp\":\"https://${site.mcp}/mcp/${site.label}\",${quoted(s.device)}:${quoted(secret)},\"phone_calendar\":$calendars"
+    if s.device=="iphone" && profile_ready {
         out.push(",\"iphone_profile\":true")
         if iphone_signing_ready() {out.push(",\"signed\":true")}
+    } else {
+        s.profile=""
     }
     out.push("}")
+    if s.a.uid!="" && s.a.access!="" {revoke_partial(s.a.uid,s.a.access)}
+    s.a.uid=""
+    s.a.access=""
     s.step="done"
     s.email_setup=false
     s.bot_link=""

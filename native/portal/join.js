@@ -114,7 +114,7 @@ const run = (id, fn) => {
 };
 async function send(action, fields = {}) {
     const request = () => fetch('/join/' + label, {
-        method:'POST', credentials:action==='approve'?'same-origin':'omit', redirect:'error', cache:'no-store',
+        method:'POST', credentials:(action==='approve'||action==='reissue')?'same-origin':'omit', redirect:'error', cache:'no-store',
         headers:{'Content-Type':'application/json'},
         body:JSON.stringify(requestBody(action, ticket, nonce, fields))
     });
@@ -432,7 +432,7 @@ async function advance(r) {
                     el('details').append(install,how);
                 } else manual.open=true;
                 const note=document.createElement('p');
-                note.textContent='Add '+(enabled('phone_calendar')?'CardDAV and CalDAV':'CardDAV')+' with SSL on port '+port+'.';
+                note.textContent='Add '+((r.phone_calendar===true || enabled('phone_calendar'))?'CardDAV and CalDAV':'CardDAV')+' with SSL on port '+port+'.';
                 manual.append(note);
                 detail('iPhone server',dav.hostname,manual);
                 detail('Account URL','https://'+dav.hostname+':'+port+'/protonsync/',manual);
