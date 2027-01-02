@@ -1426,6 +1426,24 @@ status() {
     report_profile_sign_status
     report_root_disk_status
 }
+pair_device() {
+    local label=$1 device=$2 kind=$3 owner home address dav
+    [[ $label =~ ^family-[0-9a-f]{16}$ ]] || die "Invalid member label"
+    [[ $device =~ ^[a-z][a-z0-9_-]{0,47}$ ]] || die "Invalid device label"
+    [[ $kind == --android || $kind == --iphone ]] || die "Choose --android or --iphone"
+    owner=pso-$label
+    home=/home/$owner/.local/share/protonsync-auth
+    [[ $(enrollment_state "$home") == ready ]] || die "Member is not enrolled"
+    address=$(dav_member_address "$label") || die "Member address is unavailable"
+    dav=https://$(setting dav_host)
+    [[ -x $bin/protonsync-dav-blood ]] || die "Missing DAV gateway"
+    # Secrets are written only to the administrator terminal. Do not capture
+    # this command, log its output or pass the password on the command line.
+    runuser -u "$owner" -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="/home/$owner" \
+        PROTONSYNC_DAV_CONFIG_DIR="$home" \
+        "$bin/protonsync-dav-blood" add-device "$device" --url "$dav" --account "$address" "$kind" ||
+        die "Device pairing failed"
+}
 remote_main() {
     case ${1:-} in
         check) load_config "${2:-}"; require_key; exit 0 ;;
@@ -1442,7 +1460,8 @@ remote_main() {
         reconcile) load_config "$etc/remote.yaml"; require_key; reconcile ;;
         apply) apply ;;
         status) status ;;
-        *) die "Usage: remote.sh install FILE.yaml | upgrade | rollback | check FILE.yaml | render TARGET FILE.yaml | apply | status | reconcile" ;;
+        pair-device) load_config "$etc/remote.yaml"; pair_device "${2:-}" "${3:-}" "${4:---android}" ;;
+        *) die "Usage: remote.sh install FILE.yaml | upgrade | rollback | check FILE.yaml | render TARGET FILE.yaml | apply | status | reconcile | pair-device LABEL DEVICE [--android|--iphone]" ;;
     esac
 }
 if [[ ${BASH_SOURCE[0]-} == "$0" ]]; then

@@ -11,8 +11,9 @@ install -m644 protonsync-grok.mjs "$target/"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 node --check join-flow.js
+node --check davx5-qr.js
 node join.test.mjs
-cp package*.json join.js join-flow.js human-verify.js "$tmp/"
+cp package*.json join.js join-flow.js davx5-qr.js human-verify.js "$tmp/"
 cd "$tmp"
 npm ci --no-audit --no-fund --ignore-scripts
 ./node_modules/.bin/esbuild join.js --bundle --platform=browser --target=es2022 --format=esm --minify --legal-comments=inline --outfile="$target/join.js"

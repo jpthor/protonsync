@@ -226,8 +226,8 @@ fn qr_matrix(text:str) -> Vec<u64> {
     best
 }
 
-fn setup_qr(uri:str,svg:bool) -> str {
-    if !uri.starts_with("davx5://setup?config=https://") || !uri.ends_with(".json") || uri.len()>512 {return ""}
+priv fn render_qr(uri:str,svg:bool) -> str {
+    if uri.len()>512 {return ""}
     let n=17+qr_spec(uri.len()).v*4
     let cells=qr_matrix(uri)
     if cells.len()!=n*n {return ""}
@@ -257,6 +257,17 @@ fn setup_qr(uri:str,svg:bool) -> str {
     out
 }
 
+fn setup_qr(uri:str,svg:bool) -> str {
+    if !uri.starts_with("davx5://setup?config=https://") || !uri.ends_with(".json") || uri.len()>512 {return ""}
+    render_qr(uri,svg)
+}
+
+fn login_qr(uri:str,svg:bool) -> str {
+    if !uri.starts_with("davx5://") || uri.starts_with("davx5://setup?") || uri.len()>512 {return ""}
+    if !uri.contains("@") || !uri.ends_with("/") {return ""}
+    render_qr(uri,svg)
+}
+
 // Regression vectors independently decoded with ZBar. Pin every module
 // inside the four-module border, including format and version metadata.
 test "DAVx5 pairing matrices at each capacity boundary" {
@@ -280,6 +291,11 @@ test "DAVx5 pairing matrices at each capacity boundary" {
     assert setup_qr(ticket,false).starts_with("████")
     assert setup_qr("https://host.invalid",true)==""
     assert setup_qr("$prefix${std.text.repeat("x",512)}.json",false)==""
+    let login="davx5://member%40example.invalid:${std.text.repeat("a",64)}@dav.example.invalid/"
+    assert login_qr(login,false).starts_with("████")
+    assert login_qr(login,true).starts_with("data:image/svg+xml;base64,")
+    assert login_qr(ticket,true)==""
+    assert setup_qr(login,false)==""
 }
 
 test "QR payload capacity and block split always fit the selected version" (seed:u64) {

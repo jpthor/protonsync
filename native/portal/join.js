@@ -7,6 +7,7 @@ import { createHumanVerify } from './human-verify.js';
 import {
     JOIN_MESSAGES, dropStore, liveNonce, loadJoinState, noticeForApprove, noticeForBegin, noticeForRetry, persistPayload, requestBody, writeStore
 } from './join-flow.js';
+import { QR_TTL_MS, davx5LoginUri, loginQrSvg } from './davx5-qr.js';
 
 const el = id => document.getElementById(id);
 const loaded = loadJoinState(location.hash, sessionStorage);
@@ -33,15 +34,21 @@ const show = (id, progress) => {
     persist();
     window.scrollTo(0, 0);
 };
-let round=0, timer, receipt;
+let round=0, timer, receipt, qrTimer;
 function forgetPair() {
     round++;
     clearTimeout(timer);
     receipt=undefined;
     el('ask').textContent='';
 }
+function forgetQr() {
+    clearTimeout(qrTimer);
+    qrTimer=undefined;
+    document.querySelectorAll('[data-android-qr]').forEach(node => node.remove());
+}
 const clearSecrets = () => {
     forgetPair();
+    forgetQr();
     password = expected = info = salt = null;
     for (const id of ['otp', 'password', 'mailpass']) el(id).value = '';
     el('check').removeAttribute('href');
@@ -423,8 +430,26 @@ async function advance(r) {
             }
             if (r.android) {
                 const text=document.createElement('p');
-                text.textContent='Android · Choose URL and username in DAVx⁵.';
+                text.textContent='Android · Scan the DAVx⁵ QR code, or copy the URL, username and password.';
                 el('details').append(text);
+                const uri=davx5LoginUri(r.dav, r.username, r.android);
+                const svg=uri ? loginQrSvg(uri) : '';
+                if (svg) {
+                    const wrap=document.createElement('div');
+                    wrap.className='qr';
+                    wrap.setAttribute('data-android-qr','1');
+                    const parsed=new DOMParser().parseFromString(svg, 'image/svg+xml');
+                    wrap.append(document.importNode(parsed.documentElement, true));
+                    const hint=document.createElement('p');
+                    hint.textContent='Scan with DAVx⁵ or a QR scanner. This code is hidden after 15 minutes. Saved copies remain sensitive.';
+                    wrap.append(hint);
+                    el('details').append(wrap);
+                    const expires=Date.now()+QR_TTL_MS;
+                    qrTimer=setTimeout(() => {
+                        forgetQr();
+                        notice('The Android QR code is hidden. Copy the URL, username and password below. Saved copies remain sensitive.');
+                    }, Math.max(0, expires-Date.now()));
+                }
                 detail('DAVx⁵ URL',r.dav);
                 detail('Phone username',r.username);
                 detail('Android password',r.android);
