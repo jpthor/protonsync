@@ -90,6 +90,79 @@ priv fn plan_device(cfg:Config,args:Vec<str>,secret:str,expires:i64) -> Option<D
     .Some(DeviceGrant {entry:move entry,output:move output})
 }
 
+priv fn pct_byte(b:u8) -> str {
+    let hex="0123456789ABCDEF"
+    let hi=(b>>4).to_u64()
+    let lo=(b&15).to_u64()
+    "%${hex[hi..hi+1]}${hex[lo..lo+1]}"
+}
+
+priv fn pct_encode(value:str) -> str {
+    let out=""
+    for b in std.bytes.of_str(value) {
+        if std.text.is_ascii_alnum(b) || b=='.' || b=='-' || b=='_' || b=='~' {
+            let one=std.bytes.Bytes.new()
+            one.push_byte(b)
+            out.push(one.to_str() ?? "")
+        } else {out.push(pct_byte(b))}
+    }
+    out
+}
+
+fn dav_login_uri(origin:str,username:str,password:str) -> str {
+    let p=Pairing {username:"protonsync",origin:origin.clone(),ticket_sha256:digest("login"),expires:1}
+    if !valid_pairing(p) || username=="" || password=="" || username.len()>254 || password.len()>128 {return ""}
+    let host=origin[8..origin.len()]
+    let uri="davx5://${pct_encode(username)}:${pct_encode(password)}@$host/"
+    if uri.len()>512 {return ""}
+    uri
+}
+
+priv fn inherited_phone(cfg:Config) -> Option<Device> {
+    if cfg.devices.is_empty() {return .None}
+    for want in ["iphone","android"] {
+        for device in cfg.devices {if device.label==want {return .Some(device.clone())}}
+    }
+    .Some(cfg.devices[0].clone())
+}
+
+fn plan_added_device(cfg:Config,label:str,origin:str,account:str,secret:str) -> Option<DeviceGrant> {
+    if !device_label(label) || secret.len()!=64 || cfg.devices.is_empty() {return .None}
+    if std.text.ascii_lower_str(account)!=std.text.ascii_lower_str(cfg.address) {return .None}
+    for device in cfg.devices {if device.label==label {return .None}}
+    let .Some(phone)=inherited_phone(cfg) else {return .None}
+    let user=std.text.ascii_lower_str(cfg.address)
+    let uri=dav_login_uri(origin,user,secret)
+    if uri=="" {return .None}
+    let plain=std.bytes.of_str("$user:$secret")
+    let hash=digest("Basic ${std.enc.base64_str(plain.view_of(),.Standard)}")
+    let pins=if phone.calendar_identities.is_empty() {""} else {",\"calendar_identities\":${std.json.encode(phone.calendar_identities)}"}
+    let entry="{\"label\":\"$label\",\"scope\":${std.json.encode(phone.scope)}$pins,\"authorization_sha256\":\"$hash\"}"
+    let output="Server $origin/\nUsername $user\nPassword $secret\n"
+    .Some(DeviceGrant {entry:move entry,output:move output})
+}
+
+priv fn issue_added_device(dir:str,raw:str,cfg:Config,args:Vec<str>) -> u8 needs {std.os.Libc,std.sys.Random} fails {std.os.Errno} {
+    if args.len()<6 || args[2]!="--url" || args[4]!="--account" {return 2}
+    let android=args.len()==6 || (args.len()==7 && args[6]=="--android")
+    let iphone=args.len()==7 && args[6]=="--iphone"
+    if !android && !iphone {return 2}
+    let tty=std.os.open("/dev/tty",std.os.O_WRONLY | std.os.O_CLOEXEC,0)?
+    defer std.os.close(move tty)?
+    let secret=std.enc.hex_str(std.sys.Random.bytes(32)?)
+    let .Some(plan)=plan_added_device(cfg,args[1],args[3],args[5],secret) else {return 2}
+    let updated=edit_devices(raw,args[1],plan.entry)
+    if updated=="" || private_config(dir)?!=raw || !replace_record(dir,"config",updated)? {return 3}
+    if android {
+        let uri=dav_login_uri(args[3],std.text.ascii_lower_str(cfg.address),secret)
+        let qr=login_qr(uri,false)
+        if qr!="" {std.os.write_all(tty,std.bytes.of_str(qr))?}
+        std.os.write_all(tty,std.bytes.of_str("$uri\n"))?
+    }
+    std.os.write_all(tty,std.bytes.of_str(plan.output))?
+    0
+}
+
 priv fn issue_device(dir:str,raw:str,cfg:Config,args:Vec<str>) -> u8 needs {std.os.Libc,std.sys.Random,std.sys.Clock} fails {std.os.Errno} {
     // A detached invocation or redirected stdout must never receive a password.
     let tty=std.os.open("/dev/tty",std.os.O_WRONLY | std.os.O_CLOEXEC,0)?
@@ -153,6 +226,7 @@ fn manage_devices(dir:str,args:Vec<str>) -> u8 needs {std.os.Libc,std.sys.Stdio,
         return 0
     }
     if op=="pair" && args.len()>=3 {return issue_device(dir,raw,cfg,args)?}
+    if op=="add-device" {return issue_added_device(dir,raw,cfg,args)?}
     if op=="--pair" {
         let commands=device_alias(args,cfg,dir)
         if commands.is_empty() {return 2}
@@ -222,4 +296,32 @@ test "labelled device grants retain old credentials and revocation removes only 
 test "device names must be simple exact labels" {
     for bad in ["","../phone","Phone","foo/bar","hi!","a\nb","1user",std.text.repeat("x",49)] {assert !device_label(bad)}
     assert device_label("phone-1")
+}
+
+test "adding a device keeps existing grants, scopes and calendar pins" {
+    let token=digest("token")
+    let account=digest("account")
+    let pin1=digest("cal1")
+    let pin2=digest("cal2")
+    let raw="{\"uid\":42,\"socket\":\"/tmp/fixture\",\"token\":\"$token\",\"address\":\"member@example.invalid\",\"account_identity\":\"$account\",\"calendar_identity\":\"$pin1\",\"start\":\"20261224T000000Z\",\"end\":\"20261225T000000Z\",\"devices\":[{\"label\":\"iphone\",\"authorization_sha256\":\"$token\",\"scope\":\"sync\",\"calendar_identities\":[\"$pin1\",\"$pin2\"]}],\"calendars\":[{\"alias\":\"calendar-2\",\"identity\":\"$pin2\",\"title\":\"Team\",\"color\":\"a000f1\"}]}"
+    let .Some(cfg)=parse_config(raw) else {assert false;return}
+    let secret=std.text.repeat("b",64)
+    let origin="https://dav.example.invalid"
+    let .Some(plan)=plan_added_device(cfg,"pixel",origin,"member@example.invalid",secret) else {assert false;return}
+    assert plan.output.contains(secret) && !plan.entry.contains(secret)
+    assert plan.entry.contains("\"scope\":\"sync\"") && plan.entry.contains(pin1) && plan.entry.contains(pin2)
+    let changed=edit_devices(raw,"pixel",plan.entry)
+    let .Some(updated)=parse_config(changed) else {assert false;return}
+    assert updated.devices.len()==2 && updated.devices[0].authorization_sha256==token && updated.devices[0].scope=="sync"
+    assert updated.devices[1].label=="pixel" && updated.devices[1].scope=="sync"
+    assert updated.devices[1].calendar_identities.len()==2
+    assert binding(updated)==binding(cfg)
+    assert plan_added_device(cfg,"iphone",origin,"member@example.invalid",secret).is_none()
+    assert plan_added_device(cfg,"pixel",origin,"other@example.invalid",secret).is_none()
+    let empty="{\"uid\":42,\"socket\":\"/tmp/fixture\",\"token\":\"$token\",\"address\":\"member@example.invalid\",\"account_identity\":\"$account\",\"calendar_identity\":\"$pin1\",\"start\":\"20261224T000000Z\",\"end\":\"20261225T000000Z\",\"devices\":[]}"
+    let .Some(blank)=parse_config(empty) else {assert false;return}
+    assert plan_added_device(blank,"pixel",origin,"member@example.invalid",secret).is_none()
+    let uri=dav_login_uri(origin,"member@example.invalid",secret)
+    assert uri.starts_with("davx5://member%40example.invalid:") && uri.ends_with("@dav.example.invalid/")
+    assert uri.contains(secret)
 }

@@ -896,6 +896,161 @@ func TestBrowserApproval(t *testing.T) {
 	}
 }
 
+func TestAddDevice(t *testing.T) {
+	bin := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
+	if bin == "" {
+		t.Skip("set PROTONSYNC_DAV_BLOOD_BIN")
+	}
+	if !filepath.IsAbs(bin) || os.Geteuid() == 0 {
+		t.Fatal("isolated non-root DAV fixture required")
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := os.MkdirTemp("/tmp", "dav-add-")
+	must(err)
+	defer os.RemoveAll(dir)
+	digest := func(value string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(value))) }
+	iphoneAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("member@example.invalid:iphone-secret-value-32bytes!!"))
+	journal := []byte(`{"keep":"journal"}`)
+	must(os.WriteFile(filepath.Join(dir, "sync-contacts.json"), journal, 0600))
+	config := map[string]any{
+		"uid": os.Geteuid(), "socket": "/tmp/fixture", "token": digest("token"),
+		"address": "member@example.invalid", "account_identity": digest("account"),
+		"calendar_identity": digest("cal"), "start": "20261224T000000Z", "end": "20261225T000000Z",
+		"devices": []map[string]any{{
+			"label": "iphone", "authorization_sha256": digest(iphoneAuth), "scope": "contacts-delete",
+		}},
+	}
+	raw, err := json.Marshal(config)
+	must(err)
+	must(os.WriteFile(filepath.Join(dir, "config.json"), raw, 0600))
+	before := string(raw)
+
+	run := func(tty bool, args ...string) (string, error) {
+		t.Helper()
+		if !tty {
+			cmd := exec.Command(bin, args...)
+			cmd.Env = []string{"PROTONSYNC_DAV_CONFIG_DIR=" + dir}
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+		script := `
+import os, pty, sys, select
+pid, fd = pty.fork()
+if pid == 0:
+    os.execve(sys.argv[1], [sys.argv[1]] + sys.argv[3:], {"PROTONSYNC_DAV_CONFIG_DIR": sys.argv[2]})
+chunks = []
+while True:
+    ready, _, _ = select.select([fd], [], [], 5)
+    if not ready:
+        break
+    try:
+        data = os.read(fd, 4096)
+    except OSError:
+        break
+    if not data:
+        break
+    chunks.append(data)
+_, status = os.waitpid(pid, 0)
+sys.stdout.buffer.write(b"".join(chunks))
+sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1)
+`
+		cmd := exec.Command("python3", "-c", script, bin, dir)
+		cmd.Args = append(cmd.Args, args...)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	if out, err := run(false, "add-device", "pixel", "--url", "https://dav.example.invalid", "--account", "member@example.invalid", "--android"); err == nil {
+		t.Fatal("redirected add-device succeeded", out)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "config.json")); string(got) != before {
+		t.Fatal("failed add-device changed config")
+	}
+
+	if _, err := run(true, "add-device", "pixel", "--url", "https://dav.example.invalid", "--account", "other@example.invalid", "--android"); err == nil {
+		t.Fatal("cross-account add-device succeeded")
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "config.json")); string(got) != before {
+		t.Fatal("cross-account attempt changed config")
+	}
+
+	out, err := run(true, "add-device", "pixel", "--url", "https://dav.example.invalid", "--account", "member@example.invalid", "--android")
+	if err != nil {
+		t.Fatal("add-device", err, out)
+	}
+	if !strings.Contains(out, "davx5://member%40example.invalid:") || !strings.Contains(out, "@dav.example.invalid/") {
+		t.Fatal("missing DAVx5 login URI")
+	}
+	if !strings.Contains(out, "Username member@example.invalid") || !strings.Contains(out, "Password ") {
+		t.Fatal("missing copy fields")
+	}
+	password := ""
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "Password ") {
+			password = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "Password "))
+		}
+	}
+	if len(password) != 64 {
+		t.Fatal("unexpected device password length", len(password), out)
+	}
+	updated, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	must(err)
+	if strings.Contains(string(updated), password) || strings.Contains(string(updated), "iphone-secret") {
+		t.Fatal("secret persisted in config")
+	}
+	entries, err := os.ReadDir(dir)
+	must(err)
+	for _, entry := range entries {
+		body, readErr := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if readErr != nil {
+			continue
+		}
+		if strings.Contains(string(body), password) {
+			t.Fatal("secret persisted in", entry.Name())
+		}
+	}
+	if !strings.Contains(string(updated), digest(iphoneAuth)) || !strings.Contains(string(updated), `"label":"iphone"`) || !strings.Contains(string(updated), `"scope":"contacts-delete"`) {
+		t.Fatal("existing iPhone grant changed")
+	}
+	header := "Basic " + base64.StdEncoding.EncodeToString([]byte("member@example.invalid:"+password))
+	if !strings.Contains(string(updated), digest(header)) || !strings.Contains(string(updated), `"label":"pixel"`) {
+		t.Fatal("new device grant missing")
+	}
+	kept, err := os.ReadFile(filepath.Join(dir, "sync-contacts.json"))
+	must(err)
+	if string(kept) != string(journal) {
+		t.Fatal("sync journal changed")
+	}
+
+	if _, err := run(true, "add-device", "pixel", "--url", "https://dav.example.invalid", "--account", "member@example.invalid", "--android"); err == nil {
+		t.Fatal("repeated label accepted")
+	}
+	again, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	must(err)
+	if string(again) != string(updated) {
+		t.Fatal("repeated label changed config")
+	}
+
+	iphoneOut, err := run(true, "add-device", "tablet", "--url", "https://dav.example.invalid", "--account", "member@example.invalid", "--iphone")
+	if err != nil {
+		t.Fatal("iphone add-device", err, iphoneOut)
+	}
+	if strings.Contains(iphoneOut, "davx5://") {
+		t.Fatal("iPhone pairing printed an Android URI")
+	}
+	final, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	must(err)
+	if !strings.Contains(string(final), digest(iphoneAuth)) || !strings.Contains(string(final), digest(header)) {
+		t.Fatal("later device add dropped earlier credentials")
+	}
+}
+
 func TestStandaloneDAV(t *testing.T) {
 	bin := os.Getenv("PROTONSYNC_DAV_BLOOD_BIN")
 	if bin == "" {

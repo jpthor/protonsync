@@ -6,8 +6,9 @@ html=native/portal/index.html
 css=native/portal/join.css
 js=native/portal/join.js
 flow=native/portal/join-flow.js
+qr=native/portal/davx5-qr.js
 watch=native/portal/human-verify.js
-[[ -s $html && -s $css && -s $js && -s $flow && -s $watch ]]
+[[ -s $html && -s $css && -s $js && -s $flow && -s $qr && -s $watch ]]
 grep -Fq 'Join ProtonSync' "$html"
 grep -Fq 'id="address"' "$html"
 grep -Fq 'id="mail_admin"' "$html"
@@ -81,8 +82,16 @@ grep -Fq 'visibilitychange' "$watch"
 grep -Fq "addEventListener('focus'" "$watch"
 grep -Fq "addEventListener('blur'" "$watch"
 grep -Fq 'MIN_INTERVAL_MS' "$watch"
-if grep -Eq '\.style\.|style=' "$js" "$watch"; then
+if grep -Eq '\.style\.|style=' "$js" "$watch" "$qr"; then
     echo 'Portal script must not assign inline styles.' >&2
+    exit 1
+fi
+grep -Fq "from './davx5-qr.js'" "$js"
+grep -Fq 'data-android-qr' "$js"
+grep -Fq 'davx5LoginUri' "$js"
+grep -Fq 'forgetQr' "$js"
+if grep -Eiq 'https?://[^/]*qr|chart\.googleapis|qrserver|api\.qr' "$js" "$qr"; then
+    echo 'Android QR codes must be generated locally.' >&2
     exit 1
 fi
 if grep -Fq "addEventListener('pagehide',close)" "$js"; then
@@ -91,4 +100,5 @@ if grep -Fq "addEventListener('pagehide',close)" "$js"; then
 fi
 node tests/check_human_verify.mjs
 node native/portal/join.test.mjs
+node --check native/portal/davx5-qr.js
 echo 'Portal enrollment markup, prefill, recovery and CSP checks passed.'

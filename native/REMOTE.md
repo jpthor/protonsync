@@ -278,9 +278,20 @@ address bar. It is sent only inside same-origin POST requests.
    invitation or the phone password. The bot needs permission to install
    a local stdio MCP connector. Its access expires 90 days after pairing.
 5. Save each phone password before closing the page. For [iPhone](#iphone-discovery),
-   use the attachment or **Install on iPhone**. On Android use DAVx⁵ with the
-   displayed URL, member email username and Android password. Existing phones
-   that still use a `family-<hash>` username keep working.
+   use the attachment or **Install on iPhone**. On Android scan the local
+   DAVx⁵ QR code, or copy the displayed URL, member email username and
+   Android password. The QR code is generated in the browser, hidden after
+   15 minutes, and cleared when setup is closed or cancelled. Saved copies
+   of the QR or password remain sensitive. Existing phones that still use a
+   `family-<hash>` username keep working.
+
+To add another phone after enrollment, the administrator runs
+`sudo /opt/protonsync-remote/remote.sh pair-device LABEL DEVICE --android`
+or `--iphone` on a private terminal. Confirm the member label and device
+name first. The command adds one new per-device credential, keeps existing
+phones, scopes, calendar identities and sync journals, and prints a
+one-time QR code or the iPhone copy fields. It does not reset enrollment.
+Never paste the password or QR contents into chat or logs.
 
    When the verified Proton address supports sending, ProtonSync attempts
    one encrypted email from that address to itself after approval. The
