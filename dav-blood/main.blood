@@ -290,6 +290,27 @@ fn store_pending(store:Store,needed:Vec<str>) -> bool {
     false
 }
 
+fn collection_progressing(store:Store) -> bool {
+    for cache in store.caches {
+        if !cache.complete || cache.rebuilding {return true}
+    }
+    for h in store.health {
+        if h.phase=="loading" || h.phase=="syncing" {return true}
+    }
+    false
+}
+
+fn warmer_pause_ms(s:ServerState) -> u64 {
+    if s.family.gateways.is_empty() {
+        if collection_progressing(s.store) {return 1}
+        return 200
+    }
+    for store in s.family.gateways {
+        if collection_progressing(store) {return 1}
+    }
+    200
+}
+
 fn collections_pending(s:ServerState) -> bool {
     if s.family.gateways.is_empty() {return store_pending(s.store,s.needed)}
     for store in s.family.gateways {
@@ -542,10 +563,11 @@ fn warmer(gate:std.sync.Mutex<ServerState>) needs {std.sys.Random,std.sys.Clock,
     loop {
         if (gate.with {s=>s.stop}) {break}
         if !warm_tick(gate) {
-            // Progressive contact pages must resume immediately. Sleep only
-            // after collections settle or a retry is waiting.
-            let pending=gate.with {s=>collections_pending(s)}
-            std.time.sleep(std.time.millis(if pending {1} else {200}))
+            // Progressive pages resume immediately. Retrying or idle
+            // collections keep the normal warmer pause so health readers
+            // are not racing a tight republish loop.
+            let pause=gate.with {s=>warmer_pause_ms(s)}
+            std.time.sleep(std.time.millis(pause.to_i64()))
         }
     }
 }
