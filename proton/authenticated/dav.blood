@@ -67,6 +67,7 @@ test "handle eviction preserves the recent entry and retires all associated stat
 }
 
 fn dav_request(mut a: Account, op: str, args: std.json.DocNode) -> str needs { Vault, ProtonCurl, std.sys.Random } {
+    expire_owner_memory(mut a,std.perf.now_ns())
     let account = binding(a,false)
     if op == "contact_snapshot" && a.contact_access {
         if !owner_fields(args,["address","account_identity","report_lease","offset","delivery"]) ||
@@ -286,6 +287,56 @@ fn cached_card(cache: ContactCache, key: str, now: u64) -> str {
     cache.bodies.get(key) ?? ""
 }
 
+// Release decrypted cards once their reuse windows end. Journals, pins and
+// delivery IDs stay with the owner; bodies are never written to disk.
+fn expire_contact_memory(mut a:Account,now:u64) {
+    if a.contact_cache.bodies_until!=0 && now>=a.contact_cache.bodies_until {
+        a.contact_cache.bodies=Map.new<str,str>()
+        a.contact_cache.bodies_until=0
+    }
+    if a.contact_cache.ready_until!=0 && now>=a.contact_cache.ready_until {
+        a.contact_cache.scan_ready_ids=[]
+        a.contact_cache.scan_ready_bodies=[]
+        a.contact_cache.ready_complete=false
+        a.contact_cache.ready_until=0
+        a.contact_cache.delivery=""
+        a.contact_cache.deliver_at=0
+    }
+    if a.contact_cache.until!=0 && now>=a.contact_cache.until {
+        a.contact_cache.report_lease=""
+        a.contact_cache.until=0
+    }
+    if a.contact_cache.scan_until!=0 && now>=a.contact_cache.scan_until {
+        a.contact_cache.scan_generation=""
+        a.contact_cache.scan_ids=[]
+        a.contact_cache.scan_exported=Map.new<str,str>()
+        a.contact_cache.scan_revisions=Map.new<str,str>()
+        if !a.contact_cache.ready_complete {
+            a.contact_cache.scan_ready_ids=[]
+            a.contact_cache.scan_ready_bodies=[]
+        }
+        a.contact_cache.scan_page=0
+        a.contact_cache.scan_total=0
+        a.contact_cache.scan_bulk_size=0
+        a.contact_cache.scan_until=0
+    }
+}
+
+fn expire_phone_memory(mut a:Account,now:u64) {
+    let stale:Vec<str>=[]
+    for id in a.phone_scans.keys_view() {
+        if a.phone_scans.get_view(id) is .Some(scan) && scan.until!=0 && now>=scan.until {
+            stale.push(id.clone())
+        }
+    }
+    for id in stale {let _=a.phone_scans.remove(id)}
+}
+
+fn expire_owner_memory(mut a:Account,now:u64) {
+    expire_contact_memory(mut a,now)
+    expire_phone_memory(mut a,now)
+}
+
 fn contact_scan_budget(a:Account) -> u64 {
     // Yield quickly so calendar scans can run between contact export chunks.
     if a.scan_budget>0 && a.scan_budget<=30000000000 {return a.scan_budget}
@@ -323,12 +374,13 @@ priv fn snapshot_uids(bodies:Vec<str>) -> Vec<str> {
 
 priv fn contact_snapshot(mut a: Account, account: str, offset: u64, sliced: bool, continuation:bool) -> str needs { Vault, ProtonCurl, std.sys.Random } {
     let now=std.perf.now_ns()
+    expire_contact_memory(mut a,now)
     let cards=CardInventory {}
     let delivering=(sliced && offset>0) || (!sliced && a.contact_cache.deliver_at>0)
     if delivering && a.contact_cache.ready_complete && now<a.contact_cache.ready_until && a.contact_cache.scan_ready_bodies.len()>0 {
-        cards.ids=a.contact_cache.scan_ready_ids.clone()
-        cards.bodies=a.contact_cache.scan_ready_bodies.clone()
         cards.complete=true
+        cards.page=0
+        cards.pages=0
     } else {
         if continuation {return "{}"}
         let deadline = now + contact_scan_budget(a)
@@ -338,22 +390,24 @@ priv fn contact_snapshot(mut a: Account, account: str, offset: u64, sliced: bool
         }
         cards=found
         if cards.complete {
-            a.contact_cache.scan_ready_ids=cards.ids.clone()
-            a.contact_cache.scan_ready_bodies=cards.bodies.clone()
+            a.contact_cache.scan_ready_ids=move cards.ids
+            a.contact_cache.scan_ready_bodies=move cards.bodies
+            cards.bodies=[]
+            cards.ids=[]
             a.contact_cache.delivery=owner_nonce() ?? ""
             a.contact_cache.ready_complete=true
             a.contact_cache.ready_until=std.perf.now_ns()+600000000000
         }
     }
-    let ready_bodies=move cards.bodies
     let requested=if sliced {offset} else {a.contact_cache.deliver_at}
     // A refresh can rebuild the ready list more slowly than the caller
     // cursor. Keep the requested offset instead of rewinding to zero.
-    let start=if requested>ready_bodies.len() {ready_bodies.len()} else {requested}
-    let delivered=snapshot_slice(ready_bodies,start)
+    let ready_len=if cards.complete || delivering {a.contact_cache.scan_ready_bodies.len()} else {cards.bodies.len()}
+    let start=if requested>ready_len {ready_len} else {requested}
+    let delivered=if cards.complete || delivering {snapshot_slice(a.contact_cache.scan_ready_bodies,start)} else {snapshot_slice(cards.bodies,start)}
     let batch=delivered.0
     let next=delivered.1
-    let done=cards.complete && next>=ready_bodies.len()
+    let done=cards.complete && next>=ready_len
     let result="{\"account_identity\":\"$account\",\"cards\":${std.json.encode(batch)}}"
     if result.len()>=SNAPSHOT_FRAME {return "{\"contact_error\":\"payload_limit\"}"}
     if !sliced {a.contact_cache.deliver_at=if done {0u64} else {next}}
@@ -365,7 +419,7 @@ priv fn contact_snapshot(mut a: Account, account: str, offset: u64, sliced: bool
         } else {""}
         return "${result[0..result.len()-1]}$extra,\"complete\":false,\"page\":${cards.page},\"pages\":${cards.pages},\"offset\":$start,\"next\":$next}"
     }
-    let uids=snapshot_uids(ready_bodies)
+    let uids=snapshot_uids(a.contact_cache.scan_ready_bodies)
     let finished="${result[0..result.len()-1]},\"complete\":true,\"uids\":${std.json.encode(uids)},\"offset\":$start,\"next\":$next}"
     if finished.len()>=SNAPSHOT_FRAME {return "{\"contact_error\":\"payload_limit\"}"}
     // Leave near-limit and slow responses usable without a lease.
@@ -384,4 +438,22 @@ test "cached decryption requires identical source and unexpired generation" {
     assert cached_card(cache,"other",100) == ""
     assert cached_card(cache,"source",101) == ""
     assert cached_card(ContactCache {},"source",0) == ""
+}
+
+test "expired owner contact bodies are released without touching a live lease window" {
+    let a=Account {token:"",expected:"id",calendar:"",address:"",contact_access:true,mail:false,blocked:[]}
+    a.contact_cache.bodies.insert("rev","BEGIN:VCARD\r\nUID:one\r\nEND:VCARD\r\n")
+    a.contact_cache.bodies_until=50
+    a.contact_cache.scan_ready_ids=["one"]
+    a.contact_cache.scan_ready_bodies=["BEGIN:VCARD\r\nUID:one\r\nEND:VCARD\r\n"]
+    a.contact_cache.ready_complete=true
+    a.contact_cache.ready_until=40
+    a.contact_cache.until=30
+    a.contact_cache.report_lease="lease"
+    expire_contact_memory(mut a,35)
+    assert a.contact_cache.report_lease=="" && a.contact_cache.scan_ready_bodies.len()==1
+    expire_contact_memory(mut a,40)
+    assert a.contact_cache.scan_ready_bodies.len()==0 && a.contact_cache.bodies.lookup("rev").is_some()
+    expire_contact_memory(mut a,50)
+    assert a.contact_cache.bodies.lookup("rev").is_none()
 }
