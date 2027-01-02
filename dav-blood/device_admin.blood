@@ -75,6 +75,12 @@ fn local_health(raw:str) -> str {
             let n=value.as_u64() ?? return ""
             fields.push("\"$name\":$n")
         }
+        for name in ["cache_bytes","report_bytes"] {
+            if row.value.get(name) is .Some(value) {
+                let n=value.as_u64() ?? return ""
+                fields.push("\"$name\":$n")
+            }
+        }
         result.push("\"$key\":{${std.text.join(fields,",")}}")
     }
     "{\"collections\":{${std.text.join(result,",")}}}\n"

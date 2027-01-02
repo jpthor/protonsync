@@ -39,11 +39,11 @@ fn family_inventory(conn:Connection,cfg:Config,mut snapshot:Store,mut health:Col
             if size>2097152 {return false}
             health.error="calendar_parse"
             let meta=configured_event(body,true) ?? return false
-            let item=record_item(body,false,meta)
+            let item=record_item(move body,false,meta)
             item.owner_handle=move handle
             item.parent="/protonsync/${cfg.selected}/"
             item.href="${item.parent}${digest(item.uid)}.ics"
-            if !collect_item(mut snapshot,item) {return false}
+            if !collect_item(mut snapshot,move item) {return false}
         }
         health.pages=0
         return true

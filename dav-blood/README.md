@@ -11,7 +11,7 @@ With Blood 0.0.27 on PATH, from the repository root run
 
 ```sh
 (cd dav-blood && blood check && blood test --release && blood test --asan && blood test --seeds 2000 && blood build --release -o davpilot)
-PROTONSYNC_DAV_BLOOD_BIN="$PWD/dav-blood/davpilot" go test -count=1 dav-blood/gateway_test.go
+PROTONSYNC_DAV_BLOOD_BIN="$PWD/dav-blood/davpilot" go test -count=1 dav-blood/gateway_test.go dav-blood/memory_test.go
 PROTONSYNC_DAV_SYNTHETIC=1 dav-blood/davpilot
 ```
 
@@ -175,7 +175,9 @@ to one delivery ID. These slices share a checkpoint reconciliation.
 Incomplete provider exports continue at the existing paced rate.
 Local contact mutations, a new scan, account changes and failed scans
 invalidate reuse. The gateway never writes response bodies to disk.
-An expired response can remain allocated while the gateway is idle.
+When the five-second query window ends, the gateway releases the rendered
+reply even if the process is idle. Health reports sanitized `cache_bytes`
+and `report_bytes` counts without record bodies.
 
 The configuration directory must be writable. Only one gateway can hold
 `sync.lock`. Private, atomically replaced `sync-*.json` files (up to 16 MiB
@@ -377,9 +379,10 @@ On a full snapshot the native owner reads the contact index. It can
 reuse rendered vCards for up to 30 minutes when the indexed revision
 or complete source response matches. Hits do not extend that expiry.
 Only the owner confirmations described above can skip the index.
-The next successful snapshot replaces the set. Rebinding the account clears it. Data can remain allocated
-during idle periods. Missing, invalid or changed records encountered
-during a scan cannot fall back to an old vCard.
+The next successful snapshot replaces the set. Rebinding the account clears it.
+When the owner is idle it releases expired decrypted cards, completed
+delivery slices and calendar export records. Missing, invalid or changed
+records encountered during a scan cannot fall back to an old vCard.
 
 Inventory reads follow the [Proton web client defaults](https://github.com/ProtonMail/WebClients/blob/main/packages/shared/lib/api/contacts.ts)
 of 1,000 metadata rows and 50 contacts per bulk export page. The account
