@@ -290,6 +290,27 @@ fn store_pending(store:Store,needed:Vec<str>) -> bool {
     false
 }
 
+fn collection_progressing(store:Store) -> bool {
+    for cache in store.caches {
+        if !cache.complete || cache.rebuilding {return true}
+    }
+    for h in store.health {
+        if h.phase=="loading" || h.phase=="syncing" {return true}
+    }
+    false
+}
+
+fn warmer_pause_ms(s:ServerState) -> u64 {
+    if s.family.gateways.is_empty() {
+        if collection_progressing(s.store) {return 1}
+        return 200
+    }
+    for store in s.family.gateways {
+        if collection_progressing(store) {return 1}
+    }
+    200
+}
+
 fn collections_pending(s:ServerState) -> bool {
     if s.family.gateways.is_empty() {return store_pending(s.store,s.needed)}
     for store in s.family.gateways {
@@ -326,6 +347,7 @@ fn activated_idle(mut s:ServerState,now:u64) -> bool {
 priv fn activated_listener(server:std.os.Fd,gate:std.sync.Mutex<ServerState>) needs {std.sys.Stdio,std.sys.Random,std.sys.Clock,std.os.Libc} {
     loop {
         if (gate.with {mut s=>activated_idle(mut s,std.perf.now_ns())}) {break}
+        gate.with {mut s=>expire_idle_state(mut s)}
         if std.os.term_poll(server.borrow().raw_fd(),std.os.POLLIN,1000)<=0 {continue}
         // Another listener may win the accept after poll. Never block on it.
         let client=std.os.unix_accept(server) ?? continue
@@ -540,11 +562,33 @@ fn ensure_health(mut store:Store,name:str) -> CollectionHealth {
 fn warmer(gate:std.sync.Mutex<ServerState>) needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
     loop {
         if (gate.with {s=>s.stop}) {break}
-        if !warm_tick(gate) {std.time.sleep(std.time.millis(200))}
+        if !warm_tick(gate) {
+            // Progressive pages resume immediately. Retrying or idle
+            // collections keep the normal warmer pause so health readers
+            // are not racing a tight republish loop.
+            let pause=gate.with {s=>warmer_pause_ms(s)}
+            std.time.sleep(std.time.millis(pause.to_i64()))
+        }
+    }
+}
+
+fn expire_idle_state(mut s:ServerState) needs {std.os.Libc} {
+    let now=std.perf.now_ns()
+    if s.family.gateways.is_empty() {
+        let before=report_bytes(s.store.report)
+        expire_store(mut s.store,now)
+        if report_bytes(s.store.report)!=before {republish_health(mut s.store)}
+        return
+    }
+    for i in 0..s.family.gateways.len() {
+        let before=report_bytes(s.family.gateways[i].report)
+        expire_store(mut s.family.gateways[i],now)
+        if report_bytes(s.family.gateways[i].report)!=before {republish_health(mut s.family.gateways[i])}
     }
 }
 
 fn warm_tick(gate:std.sync.Mutex<ServerState>) -> bool needs {std.sys.Random,std.sys.Clock,std.os.Libc} {
+    gate.with {mut s=>expire_idle_state(mut s)}
     let p=gate.with {mut s=>begin_warm(mut s)}
     let .Some(work)=p.job else {return false}
     let before=work.health.step
@@ -562,8 +606,8 @@ fn warm_tick(gate:std.sync.Mutex<ServerState>) -> bool needs {std.sys.Random,std
             if s.activated && collections_pending(s) {s.idle_until=0}
         }
         if status!=207 && status!=200 && !recovering(work) {s.warm_skip.insert(key.clone(),now+1)}
-        if s.family.gateways.is_empty() {complete_scan(mut s.store,work)}
-        else {complete_scan(mut s.family.gateways[p.tenant],work)}
+        if s.family.gateways.is_empty() {complete_scan(mut s.store,mut work)}
+        else {complete_scan(mut s.family.gateways[p.tenant],mut work)}
     }
     status==207 || status==200 || recovering(work)
 }
@@ -677,8 +721,8 @@ fn handle_request(gate:std.sync.Mutex<ServerState>,req:Request,body:str) -> str 
     let key="${p.tenant}:${work.health.name}"
     gate.with {mut s=>
         let _=s.active.remove(key)
-        if s.family.gateways.is_empty() {complete_scan(mut s.store,work)}
-        else {complete_scan(mut s.family.gateways[p.tenant],work)}
+        if s.family.gateways.is_empty() {complete_scan(mut s.store,mut work)}
+        else {complete_scan(mut s.family.gateways[p.tenant],mut work)}
     }
     reply
 }

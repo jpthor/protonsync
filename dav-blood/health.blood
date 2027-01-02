@@ -18,6 +18,8 @@ struct CollectionHealth {
     error:str="",
     step:u64=0,
     pages:u64=0,
+    cache_bytes:u64=0,
+    report_bytes:u64=0,
 }
 
 fn scanned(mut state:CollectionHealth,snapshot:Store,parent:str,now:i64) {
@@ -82,6 +84,8 @@ fn health_record(data:Vec<CollectionHealth>,marker:str) -> str {
         body.push(",\"step\":${s.step},\"pages\":${s.pages},\"error\":\"$err\",\"retry\":${s.retry},\"blocked\":${s.blocked},\"groups\":${s.groups},\"conflicts\":${std.json.encode(s.conflicts)}")
         body.push(",\"failed\":${s.faults.len()},\"overflow\":${s.overflow},\"recent\":[${std.text.join(recent,",")}]")
         if s.name!="contacts" {body.push(",\"all_dates\":${s.all_dates}")}
+        body.push(",\"cache_bytes\":${s.cache_bytes}")
+        if s.name=="contacts" {body.push(",\"report_bytes\":${s.report_bytes}")}
         rows.push("${std.json.encode(s.name)}:{$body}")
     }
     "{\"instance\":\"$marker\",\"collections\":{${std.text.join(rows,",")}}}"
@@ -96,21 +100,35 @@ fn gateway(mut pending:Pending,mut index:Store,request:Request,body:str) -> str 
     reply
 }
 
-fn publish_health(mut index:Store,health:CollectionHealth) needs {std.os.Libc} {
+fn refresh_cache_health(mut index:Store) {
     for i in 0..index.health.len() {
-        if index.health[i].name==health.name {index.health[i]=health.clone();break}
+        index.health[i].cache_bytes=cache_bytes(index,index.health[i].name)
+        if index.health[i].name=="contacts" {index.health[i].report_bytes=report_bytes(index.report)}
     }
+}
+
+fn write_health(mut index:Store) needs {std.os.Libc} {
     let marker=index.instance.clone()
-    // Activity timestamps have second precision. Avoid repeated atomic
-    // renames of identical health data while holding the gateway lock.
     let record=health_record(index.health,marker)
     if record==index.published_health {return}
     if replace_record(index.config_dir,"health",record) ?? false {
         index.published_health=move record
     } else {
-        // A failed rename may have an uncertain outcome. Retry next time.
         index.published_health=""
     }
+}
+
+fn publish_health(mut index:Store,health:CollectionHealth) needs {std.os.Libc} {
+    for i in 0..index.health.len() {
+        if index.health[i].name==health.name {index.health[i]=health.clone();break}
+    }
+    refresh_cache_health(mut index)
+    write_health(mut index)
+}
+
+fn republish_health(mut index:Store) needs {std.os.Libc} {
+    refresh_cache_health(mut index)
+    write_health(mut index)
 }
 
 test "health records deduplicate failed writes and never store resource paths" {
@@ -135,4 +153,11 @@ test "retrying health reports the exact inventory fault" {
     let h=CollectionHealth {name:"contacts",phase:"retrying",error:"size_limit",step:0}
     let text=health_record([h],"instance")
     assert text.contains("\"error\":\"size_limit\"") && !text.contains("\"error\":\"inventory\"")
+}
+
+test "health reports retained cache sizes without record bodies" {
+    let h=CollectionHealth {name:"contacts",phase:"ready",records:2,cache_bytes:40,report_bytes:12}
+    let text=health_record([h],"instance")
+    assert text.contains("\"cache_bytes\":40") && text.contains("\"report_bytes\":12")
+    assert !text.contains("BEGIN:VCARD")
 }
